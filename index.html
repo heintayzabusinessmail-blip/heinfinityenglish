@@ -4,18 +4,50 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <script>
-      try {
-        var desc = Object.getOwnPropertyDescriptor(window, 'fetch');
-        if (desc && desc.get && !desc.set && desc.configurable) {
-          var currentFetch = window.fetch;
-          Object.defineProperty(window, 'fetch', {
-            configurable: true,
-            enumerable: true,
-            get: function () { return currentFetch; },
-            set: function (fn) { if (typeof fn === 'function') currentFetch = fn; }
-          });
-        }
-      } catch (e) {}
+      (function () {
+        try {
+          window.addEventListener(
+            'error',
+            function (e) {
+              var file = (e && e.filename) || '';
+              var msg = (e && e.message) || '';
+              if (
+                file.indexOf('chrome-extension://') === 0 ||
+                msg.indexOf('Cannot set property fetch of #<Window>') !== -1
+              ) {
+                e.stopImmediatePropagation();
+                e.preventDefault();
+                return true;
+              }
+            },
+            true
+          );
+        } catch (e) {}
+
+        try {
+          var currentFetch = window.fetch ? window.fetch.bind(window) : undefined;
+          if (currentFetch) {
+            try {
+              Object.defineProperty(window, 'fetch', {
+                configurable: true,
+                enumerable: true,
+                writable: true,
+                value: currentFetch,
+              });
+            } catch (e1) {}
+            try {
+              if (typeof Window !== 'undefined' && Window.prototype) {
+                Object.defineProperty(Window.prototype, 'fetch', {
+                  configurable: true,
+                  enumerable: true,
+                  writable: true,
+                  value: currentFetch,
+                });
+              }
+            } catch (e2) {}
+          }
+        } catch (e) {}
+      })();
     </script>
     <title>Heinfinity English — Online English School</title>
     <meta name="description" content="Complete online English school management system for Heinfinity English — classes, join codes, lessons, practice tracking, attendance, and role-locked portals." />
