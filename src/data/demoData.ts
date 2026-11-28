@@ -388,7 +388,7 @@ export function buildDemoDataset(ownerUid = 'demo_owner_hein'): DemoDataset {
     { id: 'B1', code: 'B1', name: 'Intermediate (CEFR B1)', description: 'Independent speaking, workplace communication, opinions, and structured writing.', order: 3, unitCount: 10, published: true },
     { id: 'B1P', code: 'B1+', name: 'Upper-Intermediate Bridge (B1+)', description: 'Fluency acceleration bridging everyday English into nuanced academic & professional expression.', order: 4, unitCount: 10, published: true },
     { id: 'B2', code: 'B2', name: 'Upper-Intermediate (CEFR B2)', description: 'Empower B2 full mastery: debating, natural idioms, essay writing, and confident accuracy.', order: 5, unitCount: 10, published: true },
-    { id: 'C1', code: 'C1', name: 'Advanced & IELTS (CEFR C1)', description: 'High-band IELTS Academic/General & advanced discourse precision with Teacher Hein.', order: 6, unitCount: 10, published: true },
+    { id: 'C1', code: 'C1', name: 'Advanced (CEFR C1)', description: 'Empower C1 advanced communication, academic writing, and discourse precision with Teacher Hein.', order: 6, unitCount: 10, published: true },
   ];
 
   const courses: Course[] = [
@@ -455,13 +455,13 @@ export function buildDemoDataset(ownerUid = 'demo_owner_hein'): DemoDataset {
     {
       id: 'course_c1_ielts_1on1',
       levelId: 'C1',
-      title: '1-on-1 IELTS Intensive (20-Hour Package)',
-      courseType: 'IELTS / Exam Prep',
+      title: 'Empower C1 Advanced 1-on-1 Coaching (20-Hour Package)',
+      courseType: '1-on-1',
       durationWeeks: 10,
       priceMmk: 450000,
       pricePlanType: 'Hour Package',
       scheduleSummary: 'Flexible · Asia/Yangon',
-      description: 'Personalized Band 7.5+ IELTS Writing & Speaking coaching with hour-package tracking.',
+      description: 'Personalized C1 Advanced Writing & Speaking coaching with hour-package tracking.',
       published: true,
     },
   ];

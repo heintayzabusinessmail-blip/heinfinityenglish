@@ -1949,7 +1949,7 @@ export function ClassWizardModal({
                             setNewTopicText('');
                           }
                         }}
-                        placeholder="Add custom topic (e.g. Midterm Review or IELTS Speaking)"
+                        placeholder="Add custom topic (e.g. Midterm Review or Exam prep)"
                         className="flex-1 rounded-xl border border-black/15 px-3 py-2 text-xs"
                       />
                       <button

@@ -104,8 +104,8 @@ export const DEFAULT_CANDO_BY_LEVEL: Record<string, string[]> = {
     'Self-correct pronunciation stress and intonation during extended speaking.',
   ],
   C1: [
-    'Deliver Band 7.5+ IELTS Speaking Part 3 answers on abstract global issues.',
-    'Write cohesive Band 7.5+ Task 2 essays with precise academic lexical resource.',
+    'Deliver fluent, structured answers on abstract global and professional issues.',
+    'Write cohesive academic and professional essays with precise lexical resource.',
     'Synthesize arguments from complex academic texts and spoken debates.',
     'Communicate flexibly and persuasively in international professional settings.',
   ],
@@ -316,24 +316,26 @@ export function calculateStudentGradeSummary(params: {
   attendance: AttendanceRecord[];
   rubricConfig: RubricConfig;
 }): StudentGradeSummary {
-  const { grades, unitProgress, attendance, rubricConfig } = params;
+  const { grades, attendance, rubricConfig } = params;
+
+  // Report cards & certificates use confirmed grades only; practice attempts never count toward report cards.
+  // Progress Test, Midterm, and Final grades count only after teacher/admin confirmation (recordedBy != studentId).
+  const isConfirmedMajorGrade = (g: Grade) =>
+    !g.recordedBy || g.recordedBy !== g.studentId;
 
   const continuousScores: number[] = grades
     .filter((g) => g.category === 'continuous')
     .map((g) => g.scorePct);
 
-  // Include practice website best scores as continuous work if not already duplicated
-  for (const up of unitProgress) {
-    if (typeof up.bestScorePct === 'number' && up.completionPct > 0) {
-      continuousScores.push(up.bestScorePct);
-    }
-  }
-
   const progressTestScores = grades
-    .filter((g) => g.category === 'progress_test')
+    .filter((g) => g.category === 'progress_test' && isConfirmedMajorGrade(g))
     .map((g) => g.scorePct);
-  const midtermScores = grades.filter((g) => g.category === 'midterm').map((g) => g.scorePct);
-  const finalScores = grades.filter((g) => g.category === 'final').map((g) => g.scorePct);
+  const midtermScores = grades
+    .filter((g) => g.category === 'midterm' && isConfirmedMajorGrade(g))
+    .map((g) => g.scorePct);
+  const finalScores = grades
+    .filter((g) => g.category === 'final' && isConfirmedMajorGrade(g))
+    .map((g) => g.scorePct);
 
   const continuousPct = avg(continuousScores);
   const progressTestsPct = avg(progressTestScores);

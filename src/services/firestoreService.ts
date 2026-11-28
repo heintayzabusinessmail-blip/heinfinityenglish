@@ -385,14 +385,14 @@ export async function redeemJoinCode(
   const enrId = sanitizeId(`enr_${user.uid}_${joinCodeDoc.classId}`);
   const batch = writeBatch(db);
 
-  // If user is currently 'pending', upgrade to 'student' using the valid joinCode
+  // If user is currently 'pending', upgrade to 'student' using the valid joinCode and lock activeLevelIds to the joinCode's levelId
   if (user.role === 'pending') {
-    const nextLevels = Array.from(new Set([...(user.levelHistory || []), joinCodeDoc.levelId]));
     batch.update(doc(db, 'users', user.uid), {
       role: 'student',
       status: 'Active',
       joinedWithCode: code,
-      levelHistory: nextLevels,
+      activeLevelIds: [joinCodeDoc.levelId],
+      levelHistory: [joinCodeDoc.levelId],
       updatedAt: now,
     });
   }
@@ -559,6 +559,22 @@ export async function adminEnrollStudent(
       studentIds: nextStudents,
       guardianIds: nextGuardians,
       enrolledCount: nextStudents.length,
+      updatedAt: now,
+    });
+  }
+
+  // Update student's activeLevelIds and levelHistory when Owner/Admin enrolls them
+  if (finalStatus === 'Active') {
+    const nextActiveLevels = Array.from(
+      new Set([...(student.activeLevelIds || student.levelHistory || []), cohort.levelId])
+    ).slice(0, 12);
+    const nextLevelHistory = Array.from(
+      new Set([...(student.levelHistory || []), cohort.levelId])
+    ).slice(0, 12);
+    batch.update(doc(db, 'users', student.uid), {
+      activeLevelIds: nextActiveLevels,
+      levelHistory: nextLevelHistory,
+      status: 'Active',
       updatedAt: now,
     });
   }
@@ -1421,8 +1437,9 @@ export async function submitQuizAttempt(params: {
   batch.set(doc(db, 'quizAttempts', attemptId), cleanAttempt);
 
   let grade: Grade | undefined;
-  // Part 7 rule: tests ALWAYS count; practice quizzes count ONLY if countsTowardGrade is explicitly true
-  const shouldRecordGrade = attempt.mode === 'test' || Boolean(params.countsTowardGrade);
+  // Section 10 rule: students may NOT create grades with assessmentType in ['Progress Test', 'Midterm', 'Final'] or category != 'continuous'.
+  // Progress Test, Midterm, and Final grades count only after teacher/admin confirmation.
+  const shouldRecordGrade = attempt.mode !== 'test' && Boolean(params.countsTowardGrade);
   if (shouldRecordGrade) {
     const gradeId = makeId('grd');
     grade = {
@@ -1434,8 +1451,8 @@ export async function submitQuizAttempt(params: {
       className: (params.className || '').slice(0, 140),
       levelId: attempt.levelId,
       teacherIds: attempt.teacherIds || [],
-      category: attempt.mode === 'test' ? 'progress_test' : 'continuous',
-      assessmentType: attempt.mode === 'test' ? 'Progress Test' : 'Auto Quiz',
+      category: 'continuous',
+      assessmentType: 'Auto Quiz',
       title: attempt.quizTitle,
       score: attempt.score,
       maxScore: attempt.maxScore,

@@ -77,6 +77,24 @@ service cloud.firestore {
       return isOwnerOrAdmin() || isTeacher();
     }
 
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveStudent() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        userDoc().role == 'student' &&
+        userDoc().status == 'Active';
+    }
+
+    function isStudentLevelAllowed(levelId) {
+      return isActiveStudent() && (
+        ('activeLevelIds' in userDoc() && userDoc().activeLevelIds is list && levelId in userDoc().activeLevelIds)
+        || (!('activeLevelIds' in userDoc()) && 'levelHistory' in userDoc() && userDoc().levelHistory is list && levelId in userDoc().levelHistory)
+      );
+    }
+
     function isValidString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
@@ -105,7 +123,7 @@ service cloud.firestore {
           'uid', 'email', 'displayName', 'nickname', 'photoUrl', 'role', 'phoneTelegram',
           'city', 'country', 'countryName', 'timeZone', 'timeZoneConfirmed', 'language',
           'ageGroup', 'isVolunteer', 'trustedTeacher', 'hourlyRateMmk', 'linkedStudentId',
-          'guardianUid', 'referralCode', 'joinedWithCode', 'levelHistory',
+          'guardianUid', 'referralCode', 'joinedWithCode', 'levelHistory', 'activeLevelIds',
           'teacherTitle', 'bio', 'credentials', 'languages', 'availableTrialTimes',
           'privateNotes', 'notes', 'customFields', 'status', 'createdAt', 'updatedAt'
         ])
@@ -132,6 +150,7 @@ service cloud.firestore {
         && isOptionalString(data, 'referralCode', 32)
         && isOptionalString(data, 'joinedWithCode', 32)
         && (!('levelHistory' in data) || isBoundedStringList(data.levelHistory, 12))
+        && (!('activeLevelIds' in data) || isBoundedStringList(data.activeLevelIds, 12))
         && isOptionalString(data, 'teacherTitle', 120)
         && isOptionalString(data, 'bio', 1200)
         && (!('credentials' in data) || isBoundedStringList(data.credentials, 15))
@@ -1706,10 +1725,10 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'nickname', 'phoneTelegram', 'city', 'country', 'countryName',
             'timeZone', 'timeZoneConfirmed', 'language', 'ageGroup',
-            'guardianUid', 'levelHistory', 'privateNotes', 'notes', 'status', 'updatedAt'
+            'guardianUid', 'levelHistory', 'activeLevelIds', 'privateNotes', 'notes', 'status', 'updatedAt'
           ])
         )
-        // Tier 3: Pending user redeeming a valid active Join Code to become 'student' (NEVER higher!)
+        // Tier 3: Pending user redeeming a valid active Join Code to become 'student' (activeLevelIds strictly set from the join code's levelId!)
         || (
           request.auth.uid == userId
           && existing().role == 'pending'
@@ -1722,8 +1741,10 @@ service cloud.firestore {
           && isValidCode(incoming().joinedWithCode)
           && exists(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode))
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.active == true
+          && 'activeLevelIds' in incoming()
+          && incoming().activeLevelIds == [get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId]
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'role', 'status', 'joinedWithCode', 'levelHistory', 'updatedAt'
+            'role', 'status', 'joinedWithCode', 'levelHistory', 'activeLevelIds', 'updatedAt'
           ])
         )
         // Tier 3b: Pending user claiming an active owner-issued email invite in /roles/{email}
@@ -1811,9 +1832,13 @@ service cloud.firestore {
           request.auth.uid in existing().teacherIds
           && incoming().diff(existing()).affectedKeys().hasOnly(['lessonNotes', 'updatedAt'])
         )
-        // Student joining via valid active join code atomically appends self to studentIds
+        // Student joining via valid active join code for this exact class atomically appends self to studentIds
         || (
           existing().joinCodeActive == true
+          && isValidCode(existing().joinCode)
+          && exists(/databases/$(database)/documents/joinCodes/$(existing().joinCode))
+          && get(/databases/$(database)/documents/joinCodes/$(existing().joinCode)).data.active == true
+          && get(/databases/$(database)/documents/joinCodes/$(existing().joinCode)).data.classId == classId
           && !(request.auth.uid in existing().studentIds)
           && request.auth.uid in incoming().studentIds
           && incoming().studentIds.size() == existing().studentIds.size() + 1
@@ -1910,27 +1935,45 @@ service cloud.firestore {
       allow delete: if isValidId(waitlistId) && isOwnerOrAdmin();
     }
 
-    // /units/{unitId}
+    // /units/{unitId} — Strictly staff or active students in their activeLevelIds (pending & strangers blocked)
     match /units/{unitId} {
-      allow get: if isValidId(unitId) && isVerified() && (existing().published == true || isStaff());
-      allow list: if isVerified() && (resource.data.published == true || isStaff());
+      allow get: if isValidId(unitId) && isVerified() && (
+        isStaff()
+        || (existing().published == true && isStudentLevelAllowed(existing().levelId))
+      );
+      allow list: if isVerified() && (
+        isStaff()
+        || (resource.data.published == true && isStudentLevelAllowed(resource.data.levelId))
+      );
       allow create, update: if isValidId(unitId) && isStaff() && isValidUnit(incoming());
       allow delete: if isValidId(unitId) && isOwnerOrAdmin();
     }
 
-    // /lessonItems/{itemId}
+    // /lessonItems/{itemId} — Strictly staff or active students in their activeLevelIds (pending & strangers blocked)
     match /lessonItems/{itemId} {
       allow get: if isValidId(itemId) && isVerified() && (
         isOwnerOrAdmin()
-        || (existing().published == true && existing().scope == 'level')
         || ('teacherIds' in existing() && request.auth.uid in existing().teacherIds)
-        || ('studentIds' in existing() && request.auth.uid in existing().studentIds)
+        || (
+          existing().published == true
+          && isStudentLevelAllowed(existing().levelId)
+          && (
+            existing().scope == 'level'
+            || ('studentIds' in existing() && request.auth.uid in existing().studentIds)
+          )
+        )
       );
       allow list: if isVerified() && (
         isOwnerOrAdmin()
-        || (resource.data.published == true && resource.data.scope == 'level')
         || ('teacherIds' in resource.data && request.auth.uid in resource.data.teacherIds)
-        || ('studentIds' in resource.data && request.auth.uid in resource.data.studentIds)
+        || (
+          resource.data.published == true
+          && isStudentLevelAllowed(resource.data.levelId)
+          && (
+            resource.data.scope == 'level'
+            || ('studentIds' in resource.data && request.auth.uid in resource.data.studentIds)
+          )
+        )
       );
       allow create, update: if isValidId(itemId) && isStaff() && isValidLessonItem(incoming());
       allow delete: if isValidId(itemId) && isStaff();
@@ -2040,7 +2083,7 @@ service cloud.firestore {
       allow delete: if isValidId(attendanceId) && isOwner();
     }
 
-    // /settings/{settingId} — 'public' & 'translations' readable by anyone (zero PII); 'general' & 'finance' by verified users; 'security' strictly owner/admin only
+    // /settings/{settingId} — 'public' & 'translations' readable by anyone (zero PII); 'general' & 'finance' by verified users; 'security' strictly owner/admin only (adminPinHash ONLY allowed in settings/security)
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && (
         settingId == 'public'
@@ -2054,7 +2097,8 @@ service cloud.firestore {
         ))
       );
       allow list: if isOwner();
-      allow create, update: if isValidId(settingId) && isOwner() && isValidSettings(incoming());
+      allow create, update: if isValidId(settingId) && isOwner() && isValidSettings(incoming())
+        && (settingId == 'security' || !('adminPinHash' in incoming()));
       allow delete: if false;
     }
 
@@ -2084,21 +2128,16 @@ service cloud.firestore {
       allow delete: if isValidId(reqId) && isOwner();
     }
 
-    // /quizzes/{quizId} — Published auto-graded quizzes & lesson practice sets (level-locked for students when levelHistory is set)
+    // /quizzes/{quizId} — Published auto-graded quizzes & lesson practice sets (strictly level-locked by activeLevelIds for active students; pending & strangers blocked)
     match /quizzes/{quizId} {
       allow get: if isValidId(quizId) && isVerified() && (
         isStaff()
-        || (
-          existing().published == true
-          && (
-            !exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            || !('levelHistory' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
-            || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.levelHistory.size() == 0
-            || existing().levelId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.levelHistory
-          )
-        )
+        || (existing().published == true && isStudentLevelAllowed(existing().levelId))
       );
-      allow list: if isVerified() && (resource.data.published == true || isStaff());
+      allow list: if isVerified() && (
+        isStaff()
+        || (resource.data.published == true && isStudentLevelAllowed(resource.data.levelId))
+      );
       allow create, update: if isValidId(quizId) && isStaff() && isValidQuiz(incoming());
       allow delete: if isValidId(quizId) && isStaff();
     }
@@ -2185,7 +2224,7 @@ service cloud.firestore {
       allow delete: if isValidId(submissionId) && isOwner();
     }
 
-    // /grades/{gradeId} — Student reads own; student can create own Auto Quiz or Progress Test grade; assigned teacher & admin manage grades
+    // /grades/{gradeId} — Student reads own; students may NOT create grades with assessmentType in ['Progress Test', 'Midterm', 'Final'] or category != 'continuous'
     match /grades/{gradeId} {
       allow get: if isValidId(gradeId) && isVerified() && (
         isOwnerOrAdmin()
@@ -2203,9 +2242,11 @@ service cloud.firestore {
         isOwnerOrAdmin()
         || (isTeacher() && request.auth.uid in incoming().teacherIds)
         || (
-          incoming().studentId == request.auth.uid
-          && incoming().assessmentType in ['Auto Quiz', 'Progress Test']
-          && incoming().category in ['continuous', 'progress_test']
+          isActiveStudent()
+          && incoming().studentId == request.auth.uid
+          && !(incoming().assessmentType in ['Progress Test', 'Midterm', 'Final'])
+          && incoming().assessmentType == 'Auto Quiz'
+          && incoming().category == 'continuous'
         )
       );
       allow update: if isValidId(gradeId) && isVerified() && isValidGrade(incoming()) && (
@@ -2224,10 +2265,10 @@ service cloud.firestore {
       allow delete: if isValidId(gradeId) && isOwnerOrAdmin();
     }
 
-    // /rubrics/{rubricId} — Editable by Owner, readable by verified users
+    // /rubrics/{rubricId} — Editable by Owner, readable by Staff or Active Students (pending & strangers blocked)
     match /rubrics/{rubricId} {
-      allow get: if isValidId(rubricId) && isVerified();
-      allow list: if isStaff() || (isVerified() && resource.data.passMarkPct >= 0);
+      allow get: if isValidId(rubricId) && (isStaff() || isActiveStudent());
+      allow list: if isStaff() || (isActiveStudent() && resource.data.passMarkPct >= 0);
       allow create, update: if isValidId(rubricId) && isOwner() && isValidRubricConfig(incoming());
       allow delete: if isValidId(rubricId) && isOwner();
     }
@@ -2492,25 +2533,39 @@ service cloud.firestore {
       allow delete: if isValidId(reqId) && isOwnerOrAdmin();
     }
 
-    // /announcements/{announcementId} — Targeted school/level/class/individual announcements with read receipts
+    // /announcements/{announcementId} — Students see ONLY targetScope == 'all', or their level, or their class, or their own uid (pending & strangers blocked)
     match /announcements/{announcementId} {
       allow get: if isValidId(announcementId) && isVerified() && (
         isStaff()
-        || existing().targetScope in ['all', 'level', 'class']
-        || existing().targetStudentId == request.auth.uid
+        || (
+          isActiveStudent()
+          && (
+            existing().targetScope == 'all'
+            || (existing().targetScope == 'level' && 'targetLevelId' in existing() && isStudentLevelAllowed(existing().targetLevelId))
+            || (existing().targetScope == 'class' && 'targetClassId' in existing() && isValidId(existing().targetClassId) && exists(/databases/$(database)/documents/classes/$(existing().targetClassId)) && request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().targetClassId)).data.studentIds)
+            || existing().targetStudentId == request.auth.uid
+          )
+        )
       );
       allow list: if isVerified() && (
         isStaff()
-        || resource.data.targetScope in ['all', 'level', 'class']
-        || resource.data.targetStudentId == request.auth.uid
+        || (
+          isActiveStudent()
+          && (
+            resource.data.targetScope == 'all'
+            || (resource.data.targetScope == 'level' && 'targetLevelId' in resource.data && isStudentLevelAllowed(resource.data.targetLevelId))
+            || resource.data.targetStudentId == request.auth.uid
+          )
+        )
       );
       allow create: if isValidId(announcementId) && isStaff() && isValidAnnouncement(incoming())
         && incoming().authorUid == request.auth.uid;
       allow update: if isValidId(announcementId) && isVerified() && isValidAnnouncement(incoming()) && (
         isStaff()
-        // Any verified reader can mark themselves in readBy (append-only self UID)
+        // Active student reader can mark themselves in readBy (append-only self UID)
         || (
-          incoming().diff(existing()).affectedKeys().hasOnly(['readBy'])
+          isActiveStudent()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['readBy'])
           && request.auth.uid in incoming().readBy
           && incoming().readBy.size() <= existing().readBy.size() + 1
         )
@@ -2642,17 +2697,17 @@ service cloud.firestore {
       allow delete: if isValidId(quizId) && isStaff();
     }
 
-    // /contentTree/{lessonId} — Content Studio block-based lessons; students see ONLY published; teachers draft/submit own; trusted teachers publish own unlocked; Owner/Admin full control
+    // /contentTree/{lessonId} — Content Studio block-based lessons; students see ONLY published in their activeLevelIds; teachers draft/submit own; trusted teachers publish own unlocked; Owner/Admin full control
     match /contentTree/{lessonId} {
       allow get: if isValidId(lessonId) && isVerified() && (
         isOwnerOrAdmin()
         || (isTeacher() && (existing().status == 'published' || existing().authorUid == request.auth.uid))
-        || existing().status == 'published'
+        || (existing().status == 'published' && isStudentLevelAllowed(existing().levelId))
       );
       allow list: if isVerified() && (
         isOwnerOrAdmin()
-        || resource.data.status == 'published'
-        || resource.data.authorUid == request.auth.uid
+        || (isTeacher() && (resource.data.status == 'published' || resource.data.authorUid == request.auth.uid))
+        || (resource.data.status == 'published' && isStudentLevelAllowed(resource.data.levelId))
       );
       allow create: if isValidId(lessonId) && isVerified() && isValidContentLesson(incoming()) && (
         isOwnerOrAdmin()
@@ -2701,17 +2756,17 @@ service cloud.firestore {
       );
     }
 
-    // /assessments/{assessmentId} — Content Studio 4-skill & multi-section assessments; students see ONLY published; teachers draft/submit own; trusted teachers publish own unlocked; Owner/Admin full control
+    // /assessments/{assessmentId} — Content Studio multi-section assessments; students see ONLY published in their activeLevelIds; teachers draft/submit own; trusted teachers publish own unlocked; Owner/Admin full control
     match /assessments/{assessmentId} {
       allow get: if isValidId(assessmentId) && isVerified() && (
         isOwnerOrAdmin()
         || (isTeacher() && (existing().status == 'published' || existing().authorUid == request.auth.uid))
-        || existing().status == 'published'
+        || (existing().status == 'published' && isStudentLevelAllowed(existing().levelId))
       );
       allow list: if isVerified() && (
         isOwnerOrAdmin()
-        || resource.data.status == 'published'
-        || resource.data.authorUid == request.auth.uid
+        || (isTeacher() && (resource.data.status == 'published' || resource.data.authorUid == request.auth.uid))
+        || (resource.data.status == 'published' && isStudentLevelAllowed(resource.data.levelId))
       );
       allow create: if isValidId(assessmentId) && isVerified() && isValidStudioAssessment(incoming()) && (
         isOwnerOrAdmin()

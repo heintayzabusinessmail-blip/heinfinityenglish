@@ -22,7 +22,12 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../firebase/config';
-import { useAuth } from '../context/AuthContext';
+import {
+  getDashboardPathForRole,
+  POST_LOGIN_REDIRECT_KEY,
+  useAuth,
+} from '../context/AuthContext';
+import { isKeyLikeString } from '../i18n';
 import { LanguageSwitch } from '../components/LanguageSwitch';
 import { buildDemoDataset } from '../data/demoData';
 import {
@@ -59,6 +64,20 @@ import {
 import liveClassroomImg from '../assets/images/heinfinity_live_classroom_1795795245998.jpg';
 import practiceDeskImg from '../assets/images/heinfinity_practice_desk_1795795245315.jpg';
 
+const LEGACY_INVENTED_TESTIMONIAL_IDS = new Set(['test_01', 'test_02', 'test_03', 'test_04']);
+
+function isLegacyOrInvalidText(val?: string): boolean {
+  if (!val || !val.trim()) return true;
+  if (isKeyLikeString(val)) return true;
+  if (/\bielts\b|4-skill|4 skill|bangkok,\s*tokyo,\s*singapore/i.test(val)) return true;
+  return false;
+}
+
+function cleanPublicText(customVal: string | undefined, fallbackVal: string): string {
+  if (!customVal || isLegacyOrInvalidText(customVal)) return fallbackVal;
+  return customVal;
+}
+
 function parseScheduleSummaryForConversion(summary?: string): {
   days: string[];
   time24: string;
@@ -79,21 +98,82 @@ function parseScheduleSummaryForConversion(summary?: string): {
 
 function mergeLandingConfig(partial?: Partial<LandingPageConfig>): LandingPageConfig {
   if (!partial) return DEFAULT_LANDING_CONFIG;
+
+  const cleanedMetrics = Array.isArray(partial.trustMetrics)
+    ? partial.trustMetrics.filter(
+        (m) =>
+          m &&
+          m.value?.trim() &&
+          m.label?.trim() &&
+          !/1,200\+|14 countries|\bielts\b|Cambridge Empower & IELTS|Average cohort attendance/i.test(
+            `${m.value} ${m.label}`
+          )
+      )
+    : [];
+
+  const cleanedCredentials =
+    Array.isArray(partial.aboutCredentials) &&
+    partial.aboutCredentials.length > 0 &&
+    !partial.aboutCredentials.some((c) => isLegacyOrInvalidText(c))
+      ? partial.aboutCredentials
+      : DEFAULT_LANDING_CONFIG.aboutCredentials;
+
+  const cleanedTiers =
+    Array.isArray(partial.pricingTiers) &&
+    partial.pricingTiers.length > 0 &&
+    !partial.pricingTiers.some(
+      (tier) =>
+        isLegacyOrInvalidText(tier.summary) ||
+        tier.features?.some((f) => isLegacyOrInvalidText(f))
+    )
+      ? partial.pricingTiers
+      : DEFAULT_LANDING_CONFIG.pricingTiers;
+
+  const studentsFrom = Array.isArray(partial.studentsFrom)
+    ? partial.studentsFrom.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+
   return {
     ...DEFAULT_LANDING_CONFIG,
     ...partial,
-    trustMetrics:
-      partial.trustMetrics && partial.trustMetrics.length > 0
-        ? partial.trustMetrics
-        : DEFAULT_LANDING_CONFIG.trustMetrics,
-    aboutCredentials:
-      partial.aboutCredentials && partial.aboutCredentials.length > 0
-        ? partial.aboutCredentials
-        : DEFAULT_LANDING_CONFIG.aboutCredentials,
-    pricingTiers:
-      partial.pricingTiers && partial.pricingTiers.length > 0
-        ? partial.pricingTiers
-        : DEFAULT_LANDING_CONFIG.pricingTiers,
+    announcementText: cleanPublicText(
+      partial.announcementText,
+      DEFAULT_LANDING_CONFIG.announcementText || ''
+    ),
+    heroKicker: cleanPublicText(partial.heroKicker, DEFAULT_LANDING_CONFIG.heroKicker),
+    heroHeadline: cleanPublicText(partial.heroHeadline, DEFAULT_LANDING_CONFIG.heroHeadline),
+    heroHighlight: cleanPublicText(partial.heroHighlight, DEFAULT_LANDING_CONFIG.heroHighlight),
+    heroSubheadline: cleanPublicText(
+      partial.heroSubheadline,
+      DEFAULT_LANDING_CONFIG.heroSubheadline
+    ),
+    heroPrimaryCtaLabel: cleanPublicText(
+      partial.heroPrimaryCtaLabel,
+      DEFAULT_LANDING_CONFIG.heroPrimaryCtaLabel
+    ),
+    heroSecondaryCtaLabel: cleanPublicText(
+      partial.heroSecondaryCtaLabel,
+      DEFAULT_LANDING_CONFIG.heroSecondaryCtaLabel
+    ),
+    heroCaptionTitle: cleanPublicText(
+      partial.heroCaptionTitle,
+      DEFAULT_LANDING_CONFIG.heroCaptionTitle
+    ),
+    heroCaptionBody: cleanPublicText(
+      partial.heroCaptionBody,
+      DEFAULT_LANDING_CONFIG.heroCaptionBody
+    ),
+    studentsFrom,
+    trustMetrics: cleanedMetrics,
+    aboutTitle: cleanPublicText(partial.aboutTitle, DEFAULT_LANDING_CONFIG.aboutTitle),
+    aboutBio: cleanPublicText(partial.aboutBio, DEFAULT_LANDING_CONFIG.aboutBio),
+    aboutCredentials: cleanedCredentials,
+    pricingHeading: cleanPublicText(partial.pricingHeading, DEFAULT_LANDING_CONFIG.pricingHeading),
+    pricingSubheading: cleanPublicText(
+      partial.pricingSubheading,
+      DEFAULT_LANDING_CONFIG.pricingSubheading
+    ),
+    pricingTiers: cleanedTiers,
   };
 }
 
@@ -161,6 +241,12 @@ export const LandingPage: React.FC = () => {
   const [inqError, setInqError] = useState('');
   const [inqDone, setInqDone] = useState(false);
 
+  const dashboardPath = useMemo(
+    () => getDashboardPathForRole(effectiveRole, ownerViewMode),
+    [effectiveRole, ownerViewMode]
+  );
+  const isSignedIn = Boolean(!loading && effectiveProfile && effectiveRole);
+
   // Persist pending join code across Google Sign-In
   useEffect(() => {
     if (initialJoin) {
@@ -180,21 +266,42 @@ export const LandingPage: React.FC = () => {
     let active = true;
     async function loadPublicSite() {
       const demo = buildDemoDataset();
+      const filterPublicCourses = (list: Course[]) =>
+        list.filter(
+          (c) =>
+            c.courseType !== 'IELTS / Exam Prep' &&
+            !/\bielts\b/i.test(`${c.title} ${c.description}`)
+        );
+      const sanitizePublicLevels = (list: Level[]) =>
+        list.map((lvl) => ({
+          ...lvl,
+          name: lvl.name.replace(/\s*&\s*IELTS/gi, '').replace(/\bIELTS\b/gi, '').trim(),
+          description: (lvl.description || '')
+            .replace(/High-band IELTS Academic\/General\s*&\s*/gi, 'Empower C1 ')
+            .replace(/\bIELTS\b/gi, 'Empower'),
+        }));
+
       try {
         const [lvlSnap, crsSnap, pubSnap, genSnap] = await Promise.all([
-          getDocs(query(collection(db, 'levels'), where('published', '==', true))),
-          getDocs(query(collection(db, 'courses'), where('published', '==', true))),
+          getDocs(query(collection(db, 'levels'), where('published', '==', true))).catch(() => null),
+          getDocs(query(collection(db, 'courses'), where('published', '==', true))).catch(() => null),
           getDoc(doc(db, 'settings', 'public')),
           getDoc(doc(db, 'settings', 'general')).catch(() => null),
         ]);
         if (!active) return;
 
-        const loadedLevels = lvlSnap.docs
-          .map((d) => d.data() as Level)
-          .sort((a, b) => a.order - b.order);
-        const loadedCourses = crsSnap.docs.map((d) => d.data() as Course);
-        setLevels(loadedLevels.length > 0 ? loadedLevels : demo.levels);
-        setCourses(loadedCourses.length > 0 ? loadedCourses : demo.courses);
+        const loadedLevels = lvlSnap
+          ? lvlSnap.docs.map((d) => d.data() as Level).sort((a, b) => a.order - b.order)
+          : [];
+        const loadedCourses = crsSnap ? crsSnap.docs.map((d) => d.data() as Course) : [];
+
+        setLevels(
+          sanitizePublicLevels(loadedLevels.length > 0 ? loadedLevels : demo.levels)
+        );
+        const publicCourses = filterPublicCourses(
+          loadedCourses.length > 0 ? loadedCourses : demo.courses
+        );
+        setCourses(publicCourses.length > 0 ? publicCourses : filterPublicCourses(demo.courses));
 
         if (genSnap && genSnap.exists()) {
           const genData = genSnap.data() as Partial<GeneralSettings>;
@@ -210,18 +317,29 @@ export const LandingPage: React.FC = () => {
         if (pubSnap.exists()) {
           const cfg = pubSnap.data() as Partial<PublicSiteConfig>;
           setLanding(mergeLandingConfig(cfg.landingConfig));
-          if (cfg.testimonials && cfg.testimonials.length > 0) setTestimonials(cfg.testimonials);
+          if (Array.isArray(cfg.testimonials)) {
+            const realTestimonials = cfg.testimonials.filter(
+              (item) =>
+                item &&
+                !LEGACY_INVENTED_TESTIMONIAL_IDS.has(item.id) &&
+                !/\bielts\b/i.test(`${item.levelLabel} ${item.quote} ${item.resultBadge || ''}`)
+            );
+            setTestimonials(realTestimonials);
+          }
           if (cfg.faqs && cfg.faqs.length > 0) {
-            setFaqs(cfg.faqs);
-            setOpenFaqId(cfg.faqs[0].id);
+            const cleanFaqs = cfg.faqs.filter(
+              (f) => !/\bielts\b/i.test(`${f.question} ${f.answer}`)
+            );
+            setFaqs(cleanFaqs.length > 0 ? cleanFaqs : DEFAULT_FAQS);
+            setOpenFaqId((cleanFaqs[0] || DEFAULT_FAQS[0])?.id || '');
           }
           if (cfg.privacyPolicy) setPrivacyPolicy(cfg.privacyPolicy);
           if (cfg.termsOfService) setTermsOfService(cfg.termsOfService);
         }
       } catch {
         if (!active) return;
-        setLevels(demo.levels);
-        setCourses(demo.courses);
+        setLevels(sanitizePublicLevels(demo.levels));
+        setCourses(filterPublicCourses(demo.courses));
       }
     }
     loadPublicSite();
@@ -230,24 +348,26 @@ export const LandingPage: React.FC = () => {
     };
   }, []);
 
-  // Auto-redirect authenticated users to their portal once onAuthStateChanged & users/{uid} finish
+  // Section 1: Redirect to role dashboard ONLY right after the user signs in.
+  // If an already signed-in user opens "/", stay on "/" and show "Go to my dashboard" (no logout).
   useEffect(() => {
     if (!loading && effectiveProfile && effectiveRole) {
-      const target =
-        effectiveRole === 'owner'
-          ? ownerViewMode === 'teacher'
-            ? '/teach'
-            : '/admin'
-          : effectiveRole === 'admin'
-            ? '/admin'
-            : effectiveRole === 'teacher'
-              ? '/teach'
-              : effectiveRole === 'student' || effectiveRole === 'guardian'
-                ? '/app'
-                : '/pending';
-      navigate(target, { replace: true });
+      let shouldRedirectAfterSignIn = false;
+      try {
+        shouldRedirectAfterSignIn = sessionStorage.getItem(POST_LOGIN_REDIRECT_KEY) === '1';
+      } catch {
+        shouldRedirectAfterSignIn = false;
+      }
+      if (shouldRedirectAfterSignIn) {
+        try {
+          sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
+        } catch {
+          // Ignore
+        }
+        navigate(dashboardPath, { replace: true });
+      }
     }
-  }, [loading, effectiveProfile, effectiveRole, ownerViewMode, navigate]);
+  }, [loading, effectiveProfile, effectiveRole, dashboardPath, navigate]);
 
   const handleJoinAndSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -261,7 +381,7 @@ export const LandingPage: React.FC = () => {
     e.preventDefault();
     setInqError('');
     if (!inqName.trim() || !inqContact.trim()) {
-      setInqError('Please enter your name and phone number or Telegram handle.');
+      setInqError(t('landing.inquiryErrorMissing'));
       return;
     }
     setInqSubmitting(true);
@@ -284,9 +404,7 @@ export const LandingPage: React.FC = () => {
       setInqContact('');
       setInqGoal('');
     } catch {
-      setInqError(
-        'Could not send right now. Please message Teacher Hein directly on Telegram below.'
-      );
+      setInqError(t('landing.inquiryErrorFailed'));
     } finally {
       setInqSubmitting(false);
     }
@@ -324,27 +442,27 @@ export const LandingPage: React.FC = () => {
               to="/placement"
               className="underline underline-offset-4 font-semibold text-[#FFD23F] hover:text-white transition-colors whitespace-nowrap"
             >
-              Start level test →
+              {t('landing.startLevelTest')}
             </Link>
           </div>
         </div>
       )}
 
-      {/* SECTION 1: STRICT 3-ZONE STICKY TOP NAVIGATION */}
+      {/* SECTION 1: STRICT 3-ZONE STICKY TOP NAVIGATION (no overflow at 1440, 1280, 1024, 768, 390) */}
       <header className="sticky top-0 z-40 min-h-[72px] bg-[#FAF5F4]/92 dark:bg-[#141113]/92 backdrop-blur-md border-b border-[#EFE5E3] dark:border-[#2E272B]">
-        <div className="max-w-[1200px] min-h-[72px] mx-auto px-4 sm:px-8 flex items-center justify-between gap-4 sm:gap-6">
+        <div className="max-w-[1200px] min-h-[72px] mx-auto px-3.5 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
           {/* Zone 1: Wordmark */}
           <Link
             to="/"
-            className="font-heading text-lg font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] whitespace-nowrap shrink-0"
+            className="font-heading text-base sm:text-lg font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] whitespace-nowrap shrink-0"
           >
             Heinfinity <span className="text-[#8A1F31] dark:text-[#E0596F]">English</span>
           </Link>
 
-          {/* Zone 2: 5 Single-Line Links */}
+          {/* Zone 2: Single-Line Links */}
           <nav
             aria-label="Main navigation"
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-[#5C5256] dark:text-[#C4B9BD]"
+            className="hidden lg:flex items-center gap-3.5 xl:gap-5 text-xs xl:text-sm font-medium text-[#5C5256] dark:text-[#C4B9BD] min-w-0"
           >
             <a
               href="#courses"
@@ -358,42 +476,53 @@ export const LandingPage: React.FC = () => {
             >
               {t('nav.method')}
             </a>
-            <a
-              href="#results"
-              className="whitespace-nowrap shrink-0 hover:text-[#1F1A1C] dark:hover:text-white transition-colors"
-            >
-              {t('nav.results')}
-            </a>
+            {landing.showTestimonials && testimonials.length > 0 && (
+              <a
+                href="#results"
+                className="whitespace-nowrap shrink-0 hover:text-[#1F1A1C] dark:hover:text-white transition-colors"
+              >
+                {t('nav.results')}
+              </a>
+            )}
             <a
               href="#pricing"
               className="whitespace-nowrap shrink-0 hover:text-[#1F1A1C] dark:hover:text-white transition-colors"
             >
               {t('nav.pricing')}
             </a>
-            <button
-              type="button"
-              onClick={scrollToSignIn}
-              className="whitespace-nowrap shrink-0 hover:text-[#8A1F31] dark:hover:text-[#E0596F] transition-colors cursor-pointer"
-            >
-              {t('nav.signIn')}
-            </button>
+            {isSignedIn ? (
+              <Link
+                to={dashboardPath}
+                className="whitespace-nowrap shrink-0 font-semibold text-[#8A1F31] dark:text-[#E0596F] hover:underline transition-colors"
+              >
+                {t('landing.goToDashboard')}
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={scrollToSignIn}
+                className="whitespace-nowrap shrink-0 hover:text-[#8A1F31] dark:hover:text-[#E0596F] transition-colors cursor-pointer"
+              >
+                {t('nav.signIn')}
+              </button>
+            )}
           </nav>
 
           {/* Zone 3: Language Switch + Single Primary CTA + Mobile Toggle */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <LanguageSwitch compact />
             <Link
               to="/placement"
-              className="hq-btn-primary text-xs sm:text-sm py-2.5 px-3.5 sm:px-4 whitespace-nowrap shrink-0"
+              className="hq-btn-primary text-xs sm:text-[13px] py-2 px-2.5 sm:px-3.5 whitespace-nowrap shrink-0"
             >
-              {t('landing.takeFreeTest')}
-              <ArrowRight className="w-4 h-4 shrink-0" />
+              <span className="hidden xl:inline">{t('landing.takeFreeTest')}</span>
+              <span className="inline xl:hidden">{t('landing.takeFreeTestShort')}</span>
             </Link>
             <button
               type="button"
               onClick={() => setMobileNavOpen((v) => !v)}
-              aria-label="Toggle menu"
-              className="md:hidden w-10 h-10 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] flex items-center justify-center text-[#1F1A1C] dark:text-[#F4EDEF] cursor-pointer"
+              aria-label={t('common.toggleMenu')}
+              className="lg:hidden w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] flex items-center justify-center text-[#1F1A1C] dark:text-[#F4EDEF] cursor-pointer shrink-0"
             >
               {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
@@ -402,11 +531,13 @@ export const LandingPage: React.FC = () => {
 
         {/* Mobile Drawer */}
         {mobileNavOpen && (
-          <div className="md:hidden bg-white dark:bg-[#1B171A] border-b border-[#EFE5E3] dark:border-[#2E272B] px-5 py-4 space-y-2 shadow-lg">
+          <div className="lg:hidden bg-white dark:bg-[#1B171A] border-b border-[#EFE5E3] dark:border-[#2E272B] px-5 py-4 space-y-2 shadow-lg">
             {[
               { href: '#courses', label: t('landing.coursesKicker') },
               { href: '#method', label: t('landing.methodKicker') },
-              { href: '#results', label: t('nav.results') },
+              ...(landing.showTestimonials && testimonials.length > 0
+                ? [{ href: '#results', label: t('nav.results') }]
+                : []),
               { href: '#pricing', label: t('landing.pricingKicker') },
               { href: '#faq', label: t('landing.faqKicker') },
             ].map((item) => (
@@ -426,13 +557,24 @@ export const LandingPage: React.FC = () => {
               <LanguageSwitch compact />
             </div>
             <div className="pt-1 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={scrollToSignIn}
-                className="hq-btn-secondary text-xs flex-1"
-              >
-                {t('landing.studentStaffSignIn')}
-              </button>
+              {isSignedIn ? (
+                <Link
+                  to={dashboardPath}
+                  onClick={() => setMobileNavOpen(false)}
+                  className="hq-btn-primary text-xs flex-1 justify-center"
+                >
+                  {t('landing.goToDashboard')}
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={scrollToSignIn}
+                  className="hq-btn-secondary text-xs flex-1"
+                >
+                  {t('landing.studentStaffSignIn')}
+                </button>
+              )}
               <Link
                 to="/trial"
                 onClick={() => setMobileNavOpen(false)}
@@ -453,31 +595,31 @@ export const LandingPage: React.FC = () => {
             <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
               <div className="space-y-4">
                 <p className="text-xs sm:text-[13px] font-medium text-[#8A1F31] dark:text-[#E0596F] tracking-wide">
-                  {language === 'my' ? t('landing.heroKicker') : landing.heroKicker}
+                  {t('landing.heroKicker')}
                 </p>
 
                 <h1 className="font-heading text-4xl sm:text-5xl lg:text-[54px] font-bold leading-[1.08] tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] [text-wrap:balance]">
-                  {language === 'my' ? t('landing.heroHeadline') : landing.heroHeadline}{' '}
+                  {t('landing.heroHeadline')}{' '}
                   <span className="block mt-1 text-[#8A1F31] dark:text-[#E0596F]">
                     <span className="hq-gold-underline">
-                      {language === 'my' ? t('landing.heroHighlight') : landing.heroHighlight}
+                      {t('landing.heroHighlight')}
                     </span>
                   </span>
                 </h1>
 
                 <p className="text-base sm:text-[17px] text-[#5C5256] dark:text-[#C5B8BC] max-w-[58ch] leading-relaxed">
-                  {language === 'my' ? t('landing.heroSubheadline') : landing.heroSubheadline}
+                  {t('landing.heroSubheadline')}
                 </p>
 
                 {/* Primary & Secondary Conversion Actions */}
                 <div className="flex flex-wrap items-center gap-3 pt-1">
                   <Link to="/placement" className="hq-btn-primary text-sm sm:text-[15px] py-3 px-5">
                     <ClipboardCheck className="w-4 h-4 shrink-0" />
-                    {language === 'my' ? t('landing.heroPrimaryCta') : landing.heroPrimaryCtaLabel}
+                    {t('landing.heroPrimaryCta')}
                   </Link>
                   <Link to="/trial" className="hq-btn-secondary text-sm sm:text-[15px] py-3 px-5">
                     <Calendar className="w-4 h-4 text-[#8A1F31] dark:text-[#E0596F] shrink-0" />
-                    {language === 'my' ? t('landing.heroSecondaryCta') : landing.heroSecondaryCtaLabel}
+                    {t('landing.heroSecondaryCta')}
                   </Link>
                 </div>
               </div>
@@ -491,28 +633,41 @@ export const LandingPage: React.FC = () => {
                   <div className="text-xs font-medium text-[#5C5256] dark:text-[#C4B9BD]">
                     {t('landing.alreadyEnrolled')}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setSignInPanelOpen((v) => !v)}
-                    className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F] hover:underline cursor-pointer"
-                  >
-                    {signInPanelOpen ? t('landing.hideJoinCode') : t('landing.haveJoinCode')}
-                  </button>
+                  {!isSignedIn && (
+                    <button
+                      type="button"
+                      onClick={() => setSignInPanelOpen((v) => !v)}
+                      className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F] hover:underline cursor-pointer"
+                    >
+                      {signInPanelOpen ? t('landing.hideJoinCode') : t('landing.haveJoinCode')}
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={signInWithGoogle}
-                    disabled={Boolean(firebaseUser && loading)}
-                    className="hq-btn-primary text-xs sm:text-sm py-2.5 px-4"
-                  >
-                    <GraduationCap className="w-4 h-4 shrink-0" />
-                    {firebaseUser && loading
-                      ? t('landing.openingPortal')
-                      : t('landing.signInWithGoogle')}
-                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                  </button>
+                  {isSignedIn ? (
+                    <Link
+                      to={dashboardPath}
+                      className="hq-btn-primary text-xs sm:text-sm py-2.5 px-4"
+                    >
+                      <GraduationCap className="w-4 h-4 shrink-0" />
+                      {t('landing.goToDashboard')}
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={signInWithGoogle}
+                      disabled={Boolean(firebaseUser && loading)}
+                      className="hq-btn-primary text-xs sm:text-sm py-2.5 px-4"
+                    >
+                      <GraduationCap className="w-4 h-4 shrink-0" />
+                      {firebaseUser && loading
+                        ? t('landing.openingPortal')
+                        : t('landing.signInWithGoogle')}
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                    </button>
+                  )}
                   <Link to="/enroll" className="hq-btn-ghost text-xs sm:text-sm py-2.5">
                     {t('landing.enrollDirectly')}
                   </Link>
@@ -524,7 +679,7 @@ export const LandingPage: React.FC = () => {
                   </div>
                 )}
 
-                {signInPanelOpen && (
+                {!isSignedIn && signInPanelOpen && (
                   <form
                     onSubmit={handleJoinAndSignIn}
                     className="pt-3 border-t border-[#EFE5E3] dark:border-[#2E272B] space-y-2"
@@ -557,11 +712,11 @@ export const LandingPage: React.FC = () => {
             </div>
 
             {/* Right Portrait Column */}
-            <div className="lg:col-span-5 flex">
+            <div className="lg:col-span-5 flex flex-col">
               <div className="w-full rounded-3xl overflow-hidden bg-[#261E21] border border-[#EFE5E3] dark:border-[#2E272B] shadow-[0_14px_40px_rgba(31,26,28,0.12)] relative min-h-[380px] sm:min-h-[440px]">
                 <img
                   src={heroImgSrc}
-                  alt="Teacher Hein, Founder of Heinfinity English"
+                  alt={t('landing.heroAlt')}
                   referrerPolicy="no-referrer"
                   onError={() => {
                     if (heroImgSrc !== TEACHER_HEIN_AVATAR) setHeroImgSrc(TEACHER_HEIN_AVATAR);
@@ -571,19 +726,36 @@ export const LandingPage: React.FC = () => {
                 <div className="absolute inset-0 bg-gradient-to-t from-[#1F1A1C]/90 via-[#1F1A1C]/25 to-transparent" />
                 <div className="absolute bottom-0 inset-x-0 p-6 sm:p-7 text-white space-y-1.5">
                   <div className="text-xs font-semibold uppercase tracking-wider text-[#FFD23F]">
-                    {landing.heroCaptionTitle}
+                    {t('landing.teacherCardTitle')}
                   </div>
                   <p className="text-sm text-white/90 leading-relaxed max-w-[38ch]">
-                    {landing.heroCaptionBody}
+                    {t('landing.teacherCardText')}
                   </p>
                 </div>
               </div>
+
+              {/* Optional Owner-configured "Students from: ..." chips (hidden if empty) */}
+              {landing.studentsFrom && landing.studentsFrom.length > 0 && (
+                <div className="mt-3 flex flex-wrap items-center gap-1.5 px-1">
+                  <span className="text-xs font-semibold text-[#6E6468] dark:text-[#A89CA0]">
+                    {t('landing.studentsFrom')}:
+                  </span>
+                  {landing.studentsFrom.map((place, idx) => (
+                    <span
+                      key={`${place}-${idx}`}
+                      className="inline-flex items-center rounded-md bg-white dark:bg-[#1E191C] border border-[#E6DAD6] dark:border-[#2E272B] px-2.5 py-0.5 text-xs font-medium text-[#1F1A1C] dark:text-[#F4EDEF]"
+                    >
+                      {place}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </section>
 
-        {/* SECTION 3: 4-COLUMN TRUST & OUTCOME METRICS STRIP */}
-        {landing.showMetrics && (
+        {/* SECTION 3: 4-COLUMN TRUST & OUTCOME METRICS STRIP (shown only when Owner enters metrics) */}
+        {landing.showMetrics && landing.trustMetrics && landing.trustMetrics.length > 0 && (
           <section
             aria-label="School outcomes"
             className="border-y border-[#E6DAD6] dark:border-[#2E272B] py-8 sm:py-10"

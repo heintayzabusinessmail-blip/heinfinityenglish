@@ -345,7 +345,7 @@ export function evaluatePlacementResult(
   if (pct >= 88) {
     recommendedLevel = 'C1';
     recommendedLevelId = 'C1';
-    levelSummary = 'Strong advanced command! Ready for IELTS Band 7.5+ coaching and nuanced C1 discourse.';
+    levelSummary = 'Strong advanced command! Ready for Empower C1 advanced communication, academic writing, and nuanced discourse.';
   } else if (pct >= 72) {
     recommendedLevel = 'B2';
     recommendedLevelId = 'B2';
@@ -375,51 +375,14 @@ export function evaluatePlacementResult(
   };
 }
 
-export const DEFAULT_TESTIMONIALS: TestimonialItem[] = [
-  {
-    id: 'test_01',
-    studentName: 'Aung Ko Min',
-    city: 'Yangon',
-    levelLabel: 'Upper-Intermediate (B2) Graduate',
-    quote:
-      'Before joining Heinfinity English, I could understand English videos, but I was shy to speak at work. Teacher Hein helped us speak out loud in every class—now I lead weekly meetings with confidence!',
-    resultBadge: 'Promoted to Team Lead',
-  },
-  {
-    id: 'test_02',
-    studentName: 'Nandar Win',
-    city: 'Bago',
-    levelLabel: '1-on-1 IELTS Class',
-    quote:
-      'The clear teacher feedback on my Writing and Speaking helped me improve fast. I moved from Band 6.0 to Band 7.5 in 10 weeks and passed my UK scholarship interview.',
-    resultBadge: 'IELTS Band 7.5',
-  },
-  {
-    id: 'test_03',
-    studentName: 'Daw Khin Mar',
-    city: 'Taunggyi',
-    levelLabel: 'Parent of Teen Student (A2)',
-    quote:
-      'As a parent, I love checking my son’s attendance and report cards anytime on Heinfinity English. Tr. Su Myat and Teacher Hein are so kind—he really looks forward to class.',
-    resultBadge: '96% Attendance',
-  },
-  {
-    id: 'test_04',
-    studentName: 'May Thu Zar',
-    city: 'Mandalay',
-    levelLabel: 'B2 Evening Class',
-    quote:
-      'The online practice saves my scores automatically, and our small class feels warm and friendly. Worth every Kyat.',
-    resultBadge: 'B2 Distinction',
-  },
-];
+export const DEFAULT_TESTIMONIALS: TestimonialItem[] = [];
 
 export const DEFAULT_FAQS: FaqItem[] = [
   {
     id: 'faq_01',
     question: 'How do I know which English level to join?',
     answer:
-      'Take our free 10-minute online level test (30 short questions). You will see your suggested level right away, from Beginner (A1) to Advanced (C1). You can also book a free 20-minute speaking trial with Teacher Hein or one of our teachers.',
+      'Take our free 10-minute online level test (30 short questions). You will see your suggested level right away, from Beginner (A1) to Advanced (C1). You can also book a free trial lesson with Teacher Hein or one of our teachers.',
   },
   {
     id: 'faq_02',
@@ -431,7 +394,7 @@ export const DEFAULT_FAQS: FaqItem[] = [
     id: 'faq_03',
     question: 'What timezone are live classes in?',
     answer:
-      'All class times use Myanmar Time (Asia/Yangon, MMT). We offer weekday evening and weekend classes for students in Yangon, Mandalay, Taunggyi, and Myanmar learners living abroad.',
+      'All class times use Myanmar Time (Asia/Yangon, MMT) and are automatically shown in your own local time zone.',
   },
   {
     id: 'faq_04',
@@ -475,7 +438,7 @@ export const DEFAULT_MYANMAR_HOLIDAYS: MyanmarHoliday[] = [
 export const DEFAULT_PRIVACY_POLICY = `Heinfinity English — Privacy Policy (Effective 2026)
 
 1. Information We Collect
-We collect only the information needed to deliver your English courses: full name, email address, phone/Telegram handle, Myanmar city, age group, learning goals, attendance logs, quiz/homework grades, and manual payment transfer proofs (MMK).
+We collect only the information needed to deliver your English courses: full name, email address, phone/Telegram handle, city, age group, learning goals, attendance logs, quiz/homework grades, and manual payment transfer proofs (MMK).
 
 2. How We Protect Your Data
 Heinfinity English enforces strict role-based security rules. Other students can never view your profile, phone number, grades, messages, or invoices. Teachers see only students enrolled in their assigned classes.
@@ -502,34 +465,30 @@ Heinfinity English is a respectful, speaking-first community ("Say it out loud."
 
 export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
   announcementEnabled: false,
-  announcementText: 'New B2 Upper-Intermediate & IELTS cohorts open now — reserve your seat or take the free 10-minute level test.',
-  heroKicker: 'CELTA & TESOL Certified · Live Small-Group & 1-on-1 Online Classes',
-  heroHeadline: 'Say it out loud.',
-  heroHighlight: 'Speak English clearly in real life.',
+  announcementText: 'New Cambridge Empower (A1–C1) cohorts open now — reserve your seat or take the free 10-minute level test.',
+  heroKicker: 'Heinfinity English · Live classes A1 to C1',
+  heroHeadline: 'Speak real English.',
+  heroHighlight: 'With confidence.',
   heroSubheadline:
-    'Join small live online English classes from Beginner (A1) to Advanced (C1) with Teacher Hein. Structured Cambridge Empower & IELTS lessons, daily 4-skill practice, and clear personal feedback—built for Myanmar learners at home and abroad.',
-  heroPrimaryCtaLabel: 'Take free 10-min level test',
-  heroSecondaryCtaLabel: 'Book a free 20-min trial',
+    'Live small-group and 1-on-1 classes with Teacher Hein and CELTA & TESOL certified teachers. Built on Cambridge Empower (A1–C1), with interactive practice after every lesson and all class times shown in your own time zone.',
+  heroPrimaryCtaLabel: 'Take the free 10-minute level test',
+  heroSecondaryCtaLabel: 'Book a free trial lesson',
   heroPhotoUrl: '',
-  heroCaptionTitle: 'Teacher Hein · Founder',
+  heroCaptionTitle: 'Teacher Hein · Founder & Lead Teacher',
   heroCaptionBody:
-    'CELTA & TESOL certified instructor helping learners across Yangon, Mandalay, Bangkok, Tokyo, Singapore, and beyond speak without hesitation.',
-  trustMetrics: [
-    { value: '1,200+', label: 'Learners taught across 14 countries' },
-    { value: 'Max 6', label: 'Students per live speaking group' },
-    { value: 'A1 – C1', label: 'Cambridge Empower & IELTS tracks' },
-    { value: '94%', label: 'Average cohort attendance & completion' },
-  ],
-  aboutTitle: 'Taught by Teacher Hein, built for speaking confidence',
+    'Cambridge CELTA & TESOL · Teaching students in Myanmar and abroad.',
+  studentsFrom: [],
+  trustMetrics: [],
+  aboutTitle: 'Meet Teacher Hein',
   aboutBio:
     'Many learners study English grammar for years yet freeze the moment a meeting, interview, or conversation begins. At Heinfinity English, every lesson is built around guided speaking airtime, practical vocabulary, and direct pronunciation coaching—backed by an organized online hub so you always know what to practice next.',
   aboutCredentials: [
-    'Cambridge CELTA & TESOL Certified English Teacher',
-    'Structured Cambridge Empower (A1–C1) & IELTS Academic/General syllabus',
-    'Small live online rooms where every student speaks in every session',
-    'Verifiable completion certificates & A4 progress report cards',
+    'Cambridge CELTA',
+    'TESOL',
+    'Cambridge TKT',
+    '8+ years teaching experience',
   ],
-  pricingHeading: 'Simple, clear tuition with no hidden fees',
+  pricingHeading: 'Simple plans with local Myanmar & international payments',
   pricingSubheading:
     'All course fees are listed upfront in Myanmar Kyats (MMK). Pay via KBZPay, WavePay, AYA Pay, CB Pay, or bank transfer—with optional overseas methods for students studying abroad.',
   pricingTiers: [
@@ -541,7 +500,7 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
       summary: 'Best for steady progress from A1 to C1 in a friendly room of 4–6 learners.',
       features: [
         '2–3 live online speaking classes per week',
-        'Full access to lesson slides, notes & 4-skill practice hub',
+        'Full access to lesson slides, notes & interactive practice hub',
         'Unit progress tests & written teacher feedback',
         'Official A4 report card & verifiable completion certificate',
       ],
@@ -554,10 +513,10 @@ export const DEFAULT_LANDING_CONFIG: LandingPageConfig = {
       name: '1-on-1 Coaching',
       priceLabel: 'From 240,000 Ks',
       cadence: 'flexible 10-hour package',
-      summary: 'Custom schedule & curriculum for IELTS Band 7+, job interviews, or busy schedules.',
+      summary: 'Custom schedule & curriculum for A1–C1 speaking, job interviews, academic writing, or busy schedules.',
       features: [
         'Private 60-minute sessions scheduled in your local time zone',
-        'Tailored speaking mock tests & essay marking with rubric',
+        'Tailored speaking practice & essay marking with rubric',
         'Flexible rescheduling with 12-hour notice',
         'Direct Telegram & portal feedback between lessons',
       ],

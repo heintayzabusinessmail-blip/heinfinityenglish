@@ -174,7 +174,7 @@ export function generateJoinCode(levelCode: string, label: string): string {
   const cleanLabel = label.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 3) || 'HQ';
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let suffix = '';
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 6; i++) {
     suffix += chars[Math.floor(Math.random() * chars.length)];
   }
   return `${cleanLevel}-${cleanLabel}-${suffix}`;

@@ -55,6 +55,19 @@ import {
 export type PreviewRole = 'none' | 'owner' | 'teacher' | 'student' | 'guardian';
 export type OwnerViewMode = 'owner' | 'teacher';
 const OWNER_VIEW_MODE_KEY = 'heinfinity_owner_view_mode';
+export const POST_LOGIN_REDIRECT_KEY = 'heinfinity_post_login_redirect';
+
+export function getDashboardPathForRole(
+  role: UserRole | null | undefined,
+  ownerViewMode: OwnerViewMode = 'owner'
+): string {
+  if (role === 'owner') return ownerViewMode === 'teacher' ? '/teach' : '/admin';
+  if (role === 'admin') return '/admin';
+  if (role === 'teacher') return '/teach';
+  if (role === 'student' || role === 'guardian') return '/app';
+  if (role === 'pending') return '/pending';
+  return '/';
+}
 
 function mergeById<T extends { id: string }>(existing: T[], incoming: T[], preserveEdited = false): T[] {
   const existingMap = new Map<string, T>();
@@ -407,20 +420,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [firebaseUser, isDemoSandbox, profile?.uid]
   );
 
-  // Resolve any pending mobile redirect sign-in result on startup
-  useEffect(() => {
-    getRedirectResult(auth).catch((err) => {
-      console.error('[Heinfinity Auth] getRedirectResult error:', err);
-      const msg = err instanceof Error ? err.message : 'Google redirect sign-in failed.';
-      setAuthError(msg);
-    });
-  }, []);
-
   // Sync Firebase Auth & User Profile document
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
     let unsubSec: (() => void) | null = null;
     let currentAuthUid: string | null = null;
+    let redirectCheckComplete = false;
+
+    authPersistenceReady
+      .then(() => getRedirectResult(auth))
+      .then((result) => {
+        if (result?.user) {
+          try {
+            sessionStorage.setItem(POST_LOGIN_REDIRECT_KEY, '1');
+          } catch {
+            // Ignore storage error
+          }
+        }
+      })
+      .catch((err) => {
+        console.error('[Heinfinity Auth] getRedirectResult error:', err);
+        const msg = err instanceof Error ? err.message : 'Google redirect sign-in failed.';
+        setAuthError(msg);
+      })
+      .finally(() => {
+        redirectCheckComplete = true;
+        if (!auth.currentUser) {
+          setLoading(false);
+        }
+      });
 
     const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
       if (unsubProfile) {
@@ -438,7 +466,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (!fbUser) {
         setProfile(null);
-        setLoading(false);
+        if (redirectCheckComplete) {
+          setLoading(false);
+        }
         return;
       }
 
@@ -451,6 +481,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const isOwnerEmail = emailLower === OWNER_EMAIL;
       const userRef = doc(db, 'users', fbUser.uid);
       let resolvedInitialProfile: UserProfile | null = null;
+
+      // Immediately guarantee Owner profile even while Firestore doc is loading
+      if (isOwnerEmail) {
+        const immediateOwner = buildUserProfileFromAuth(fbUser, {
+          assignedRole: 'owner',
+          status: 'Active',
+        });
+        resolvedInitialProfile = immediateOwner;
+        setProfile((prev) =>
+          prev && prev.uid === fbUser.uid
+            ? { ...prev, role: 'owner', status: 'Active' }
+            : immediateOwner
+        );
+      }
 
       try {
         const snap = await getDoc(userRef);
@@ -501,8 +545,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else {
           let existingProfile = snap.data() as UserProfile;
 
-          // Owner email is always recognised as 'owner'
-          if (isOwnerEmail && existingProfile.role !== 'owner') {
+          // Owner email is always recognised as 'owner' and 'Active'
+          if (isOwnerEmail && (existingProfile.role !== 'owner' || existingProfile.status !== 'Active')) {
             const now = new Date().toISOString();
             existingProfile = {
               ...existingProfile,
@@ -583,7 +627,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (docSnap.exists()) {
             const raw = docSnap.data() as UserProfile;
             const p: UserProfile =
-              isOwnerEmail && raw.role !== 'owner'
+              isOwnerEmail && (raw.role !== 'owner' || raw.status !== 'Active')
                 ? { ...raw, role: 'owner', status: 'Active' }
                 : raw;
             setProfile(p);
@@ -665,6 +709,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
     try {
+      try {
+        sessionStorage.setItem(POST_LOGIN_REDIRECT_KEY, '1');
+      } catch {
+        // Ignore storage error
+      }
       await authPersistenceReady;
       await setPersistence(auth, browserLocalPersistence);
       setLoading(true);
@@ -685,6 +734,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         } catch (redirectErr) {
           console.error('[Heinfinity Auth] signInWithRedirect fallback error:', redirectErr);
+          try {
+            sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
+          } catch {
+            // Ignore
+          }
           setLoading(false);
           setAuthError(
             redirectErr instanceof Error ? redirectErr.message : 'Google redirect sign-in failed.'
@@ -693,6 +747,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
+      try {
+        sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
+      } catch {
+        // Ignore
+      }
       if (!auth.currentUser) {
         setLoading(false);
       }
@@ -711,6 +770,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setPreviewRoleState('none');
     try {
       sessionStorage.removeItem('heinfinity_admin_pin_ok');
+      sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
     } catch {
       // Ignore
     }
@@ -772,10 +832,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   // Determine effective profile & role:
-  // REAL students/teachers/guardians/pending NEVER get role-switching!
-  // And when the REAL Owner switches to "Teacher view", effectiveProfile stays their real Owner profile (role: 'owner', uid: profile.uid)
-  // so they see ONLY their own assigned classes in TeacherPortal while keeping full owner rights!
+  // Owner (heintayzabusinessmail@gmail.com) is ALWAYS recognised as role = 'owner' and status = 'Active',
+  // even while the Firestore users/{uid} document is still loading.
   let effectiveProfile: UserProfile | null = profile;
+  const isGuaranteedOwner =
+    !isDemoSandbox &&
+    Boolean(firebaseUser) &&
+    (firebaseUser?.email || '').trim().toLowerCase() === OWNER_EMAIL;
+
+  if (isGuaranteedOwner && !effectiveProfile && firebaseUser) {
+    effectiveProfile = buildUserProfileFromAuth(firebaseUser, {
+      assignedRole: 'owner',
+      status: 'Active',
+    });
+  } else if (
+    isGuaranteedOwner &&
+    effectiveProfile &&
+    (effectiveProfile.role !== 'owner' || effectiveProfile.status !== 'Active')
+  ) {
+    effectiveProfile = {
+      ...effectiveProfile,
+      role: 'owner',
+      status: 'Active',
+    };
+  }
+
   if (isDemoSandbox) {
     if (previewRole === 'teacher') {
       effectiveProfile = demoData.users.find((u) => u.role === 'teacher') || demoData.users[1];
@@ -786,11 +867,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } else {
       effectiveProfile = demoData.users[0];
     }
-  } else if (profile?.role === 'owner' && (previewRole === 'student' || previewRole === 'guardian')) {
+  } else if (
+    effectiveProfile?.role === 'owner' &&
+    (previewRole === 'student' || previewRole === 'guardian')
+  ) {
     if (previewRole === 'student') {
-      effectiveProfile = demoData.users.find((u) => u.uid === 'demo_stu_aung') || profile;
+      effectiveProfile = demoData.users.find((u) => u.uid === 'demo_stu_aung') || effectiveProfile;
     } else if (previewRole === 'guardian') {
-      effectiveProfile = demoData.users.find((u) => u.role === 'guardian') || profile;
+      effectiveProfile =
+        demoData.users.find((u) => u.role === 'guardian') || effectiveProfile;
     }
   }
 

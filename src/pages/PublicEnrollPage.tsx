@@ -69,8 +69,15 @@ export const PublicEnrollPage: React.FC = () => {
           getDoc(doc(db, 'settings', 'public')),
         ]);
         if (!active) return;
-        const loadedCourses = crsSnap.docs.map((d) => d.data() as Course);
-        const finalCourses = loadedCourses.length > 0 ? loadedCourses : demo.courses;
+        const filterPublicCourses = (list: Course[]) =>
+          list.filter(
+            (c) =>
+              c.courseType !== 'IELTS / Exam Prep' &&
+              !/\bielts\b/i.test(c.title || '') &&
+              !/\bielts\b/i.test(c.description || '')
+          );
+        const loadedCourses = filterPublicCourses(crsSnap.docs.map((d) => d.data() as Course));
+        const finalCourses = loadedCourses.length > 0 ? loadedCourses : filterPublicCourses(demo.courses);
         setCourses(finalCourses);
         if (!presetCourseId) {
           const match = presetLevel
@@ -85,8 +92,14 @@ export const PublicEnrollPage: React.FC = () => {
         }
       } catch {
         if (!active) return;
-        setCourses(demo.courses);
-        if (!presetCourseId && demo.courses[0]) setChosenCourseId(demo.courses[0].id);
+        const fallbackCourses = demo.courses.filter(
+          (c) =>
+            c.courseType !== 'IELTS / Exam Prep' &&
+            !/\bielts\b/i.test(c.title || '') &&
+            !/\bielts\b/i.test(c.description || '')
+        );
+        setCourses(fallbackCourses);
+        if (!presetCourseId && fallbackCourses[0]) setChosenCourseId(fallbackCourses[0].id);
       }
     }
     loadPublic();
@@ -295,7 +308,7 @@ export const PublicEnrollPage: React.FC = () => {
                 rows={3}
                 value={goals}
                 onChange={(e) => setGoals(e.target.value)}
-                placeholder="Tell Teacher Hein what you want to achieve (e.g. speak confidently at work, IELTS Band 7.5, scholarship interview)..."
+                placeholder="Tell Teacher Hein what you want to achieve (e.g. speak confidently at work, pass international interviews, scholarship preparation)..."
                 className="hq-input"
               />
             </div>

@@ -524,7 +524,7 @@ export const BookTrialPage: React.FC = () => {
                   rows={3}
                   value={goals}
                   onChange={(e) => setGoals(e.target.value)}
-                  placeholder="e.g. Speak confidently at work, prepare for IELTS Band 7.5, improve teen school English..."
+                  placeholder="e.g. Speak confidently at work, prepare for international university or scholarship interviews, improve teen school English..."
                   className="hq-input"
                 />
               </div>

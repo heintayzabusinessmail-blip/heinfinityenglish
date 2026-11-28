@@ -27,6 +27,7 @@
         "referralCode": { "type": "string", "maxLength": 32 },
         "joinedWithCode": { "type": "string", "maxLength": 32 },
         "levelHistory": { "type": "array", "description": "Bounded list of up to 12 level codes" },
+        "activeLevelIds": { "type": "array", "description": "Bounded list of up to 12 active enrolled level codes" },
         "teacherTitle": { "type": "string", "maxLength": 120 },
         "bio": { "type": "string", "maxLength": 1200 },
         "credentials": { "type": "array", "description": "Up to 15 teacher credentials" },

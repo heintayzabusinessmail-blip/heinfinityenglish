@@ -125,13 +125,25 @@ export const BASE_MY_FLAT: Record<string, string> = flattenTranslationObject(
   myTranslations as Record<string, unknown>
 );
 
+export function isKeyLikeString(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return /^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$/.test(trimmed);
+}
+
 export function applyMyanmarOverrides(overrides?: Record<string, string> | null): void {
   const mergedFlat: Record<string, string> = { ...BASE_MY_FLAT };
   if (overrides && typeof overrides === 'object') {
     for (const [k, v] of Object.entries(overrides)) {
-      if (typeof v === 'string' && v.trim().length > 0) {
+      if (typeof v === 'string' && v.trim().length > 0 && !isKeyLikeString(v)) {
         mergedFlat[k] = v;
       }
+    }
+  }
+  // Ensure any missing or empty Myanmar entry falls back to English text
+  for (const [k, enVal] of Object.entries(BASE_EN_FLAT)) {
+    if (!mergedFlat[k] || !mergedFlat[k].trim() || isKeyLikeString(mergedFlat[k])) {
+      mergedFlat[k] = enVal;
     }
   }
   const nested = unflattenTranslationObject(mergedFlat);
@@ -155,6 +167,17 @@ if (!i18n.isInitialized) {
       escapeValue: false,
     },
     returnEmptyString: false,
+    returnNull: false,
+    parseMissingKeyHandler: (key: string) => {
+      if (BASE_EN_FLAT[key] && !isKeyLikeString(BASE_EN_FLAT[key])) {
+        return BASE_EN_FLAT[key];
+      }
+      const lastSegment = key.split('.').pop() || key;
+      return lastSegment
+        .replace(/([A-Z])/g, ' $1')
+        .replace(/^./, (c) => c.toUpperCase())
+        .trim();
+    },
   });
 }
 

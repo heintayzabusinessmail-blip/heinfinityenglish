@@ -1304,7 +1304,7 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
                 onChange={(e) =>
                   setLandingDraft((prev) => ({ ...prev, announcementText: e.target.value }))
                 }
-                placeholder="e.g. New B2 & IELTS cohorts starting next Monday — free 10-minute level test open."
+                placeholder="e.g. New Empower B2 & C1 cohorts starting next Monday — free 10-minute level test open."
                 className="hq-input text-xs"
               />
             </div>
@@ -1411,51 +1411,108 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
                     className="hq-input text-xs"
                   />
                 </div>
+                <div className="sm:col-span-2">
+                  <label className="font-semibold block mb-1">
+                    Where my students are from (comma-separated — shown as chips under the hero card; leave empty to hide)
+                  </label>
+                  <input
+                    type="text"
+                    value={(landingDraft.studentsFrom || []).join(', ')}
+                    onChange={(e) =>
+                      setLandingDraft((prev) => ({
+                        ...prev,
+                        studentsFrom: e.target.value
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      }))
+                    }
+                    placeholder="Leave empty to hide, or enter cities/countries separated by commas"
+                    className="hq-input text-xs"
+                  />
+                </div>
               </div>
             </div>
 
             {/* Trust Metrics Strip */}
             <div className="space-y-3 pt-4 border-t border-[#EFE5E3] dark:border-[#2E272B]">
-              <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
-                Trust &amp; Outcome Numbers (4 columns below hero)
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                {landingDraft.trustMetrics.slice(0, 4).map((metric, idx) => (
-                  <div
-                    key={idx}
-                    className="p-3 rounded-xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] space-y-2"
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Trust &amp; Outcome Numbers (hidden on landing page when empty)
+                </div>
+                {landingDraft.trustMetrics.length < 4 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLandingDraft((prev) => ({
+                        ...prev,
+                        trustMetrics: [...prev.trustMetrics, { value: '', label: '' }],
+                      }))
+                    }
+                    className="hq-btn-secondary text-xs py-1 px-2.5"
                   >
-                    <input
-                      type="text"
-                      value={metric.value}
-                      onChange={(e) =>
-                        setLandingDraft((prev) => ({
-                          ...prev,
-                          trustMetrics: prev.trustMetrics.map((m, i) =>
-                            i === idx ? { ...m, value: e.target.value } : m
-                          ),
-                        }))
-                      }
-                      placeholder="Value (e.g. 1,200+)"
-                      className="hq-input text-xs font-semibold"
-                    />
-                    <input
-                      type="text"
-                      value={metric.label}
-                      onChange={(e) =>
-                        setLandingDraft((prev) => ({
-                          ...prev,
-                          trustMetrics: prev.trustMetrics.map((m, i) =>
-                            i === idx ? { ...m, label: e.target.value } : m
-                          ),
-                        }))
-                      }
-                      placeholder="Label"
-                      className="hq-input text-xs"
-                    />
-                  </div>
-                ))}
+                    + Add metric
+                  </button>
+                )}
               </div>
+              {landingDraft.trustMetrics.length === 0 ? (
+                <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                  No trust metrics added — this strip is currently hidden on the public landing page.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {landingDraft.trustMetrics.slice(0, 4).map((metric, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3 rounded-xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-[#6E6468]">Metric #{idx + 1}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLandingDraft((prev) => ({
+                              ...prev,
+                              trustMetrics: prev.trustMetrics.filter((_, i) => i !== idx),
+                            }))
+                          }
+                          className="text-[11px] text-[#C4342D] hover:underline cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={metric.value}
+                        onChange={(e) =>
+                          setLandingDraft((prev) => ({
+                            ...prev,
+                            trustMetrics: prev.trustMetrics.map((m, i) =>
+                              i === idx ? { ...m, value: e.target.value } : m
+                            ),
+                          }))
+                        }
+                        placeholder="Value (e.g. A1 – C1)"
+                        className="hq-input text-xs font-semibold"
+                      />
+                      <input
+                        type="text"
+                        value={metric.label}
+                        onChange={(e) =>
+                          setLandingDraft((prev) => ({
+                            ...prev,
+                            trustMetrics: prev.trustMetrics.map((m, i) =>
+                              i === idx ? { ...m, label: e.target.value } : m
+                            ),
+                          }))
+                        }
+                        placeholder="Label"
+                        className="hq-input text-xs"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Meet Teacher Hein */}

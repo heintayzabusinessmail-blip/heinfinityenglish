@@ -23,6 +23,7 @@ export interface UserProfile {
   referralCode?: string;
   joinedWithCode?: string;
   levelHistory?: string[];
+  activeLevelIds?: string[];
   privateNotes?: string;
   customFields?: Record<string, string | number | boolean>;
   bio?: string;
@@ -1176,6 +1177,7 @@ export interface LandingPageConfig {
   heroPhotoUrl?: string;
   heroCaptionTitle: string;
   heroCaptionBody: string;
+  studentsFrom?: string[];
   trustMetrics: LandingMetricItem[];
   aboutTitle: string;
   aboutBio: string;

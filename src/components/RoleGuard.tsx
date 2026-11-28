@@ -37,7 +37,7 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({
 
   // Wait for BOTH onAuthStateChanged AND the users/{uid} profile before redirecting
   const isWaitingForAuthOrProfile =
-    loading || (Boolean(firebaseUser) && !isDemoSandbox && !effectiveProfile && !authError);
+    loading || (Boolean(firebaseUser) && !isDemoSandbox && !effectiveProfile);
 
   useEffect(() => {
     if (isWaitingForAuthOrProfile) return;

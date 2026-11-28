@@ -70,7 +70,12 @@ export const PlacementTestPage: React.FC = () => {
         if (!active || !snap.exists()) return;
         const data = snap.data() as Partial<PublicSiteConfig>;
         if (data.placementQuestions && data.placementQuestions.length >= 10) {
-          setQuestions(data.placementQuestions);
+          setQuestions(
+            data.placementQuestions.map((q) => ({
+              ...q,
+              prompt: (q.prompt || '').replace(/\bIELTS\b/gi, 'English proficiency'),
+            }))
+          );
         }
       } catch {
         // fallback to default 30-question bank
