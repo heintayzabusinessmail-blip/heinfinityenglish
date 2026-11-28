@@ -1,0 +1,1591 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Database,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  Flag,
+  Globe,
+  HelpCircle,
+  LayoutTemplate,
+  MessageSquare,
+  Plus,
+  RotateCcw,
+  Save,
+  Settings,
+  Shield,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import {
+  AuditLogEntry,
+  GeneralSettings,
+  InternationalCurrencyOption,
+  InternationalPaymentMethod,
+  LandingPageConfig,
+  MessageTemplate,
+  PublicSiteConfig,
+} from '../types/hq';
+import { DEFAULT_LANDING_CONFIG } from '../data/placementBank';
+import {
+  deleteMessageTemplate,
+  saveGeneralSettings,
+  saveMessageTemplate,
+  savePublicSiteConfig,
+} from '../services/firestoreService';
+import {
+  DEFAULT_SCHOOL_TIMEZONE,
+  getCityLabelForTimeZone,
+  getTimeZoneOffsetSummary,
+  normalizeTimeZone,
+  WORLD_COUNTRIES,
+} from '../utils/worldTime';
+
+interface SettingsExportsWorkspaceProps {
+  generalSettings: GeneralSettings;
+  publicSiteConfig: PublicSiteConfig;
+  templates: MessageTemplate[];
+  fullExportData: Record<string, unknown>;
+  csvTables: Record<string, Record<string, unknown>[]>;
+  actor: { uid: string; email: string; role: string };
+  isDemoSandbox: boolean;
+  onDemoSaveGeneral: (s: GeneralSettings) => void;
+  onDemoSavePublic: (c: PublicSiteConfig) => void;
+  onDemoSaveTemplate: (t: MessageTemplate) => void;
+  onDemoDeleteTemplate: (id: string) => void;
+  onToast: (msg: string) => void;
+  auditLog?: AuditLogEntry[];
+}
+
+function downloadBlob(content: string, filename: string, mime: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function toCsv(rows: Record<string, unknown>[]): string {
+  if (!rows.length) return 'No data\n';
+  const keys = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
+  const esc = (v: unknown) => {
+    const s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    return `"${s.replace(/"/g, '""')}"`;
+  };
+  return [keys.join(','), ...rows.map((r) => keys.map((k) => esc(r[k])).join(','))].join('\n');
+}
+
+export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> = ({
+  generalSettings,
+  publicSiteConfig,
+  templates,
+  fullExportData,
+  csvTables,
+  actor,
+  isDemoSandbox,
+  onDemoSaveGeneral,
+  onDemoSavePublic,
+  onDemoSaveTemplate,
+  onDemoDeleteTemplate,
+  onToast,
+  auditLog = [],
+}) => {
+  const [section, setSection] = useState<'profile' | 'intl_payments' | 'holidays' | 'public' | 'templates' | 'legal' | 'ai_usage' | 'exports'>('profile');
+
+  const aiUsageEntries = auditLog.filter(
+    (entry) =>
+      entry.entityType === 'ai_assistant' ||
+      String(entry.action || '').startsWith('AI_')
+  );
+
+  // Local editable drafts
+  const [schoolName, setSchoolName] = useState(generalSettings.schoolName);
+  const [tagline, setTagline] = useState(generalSettings.tagline);
+  const [schoolTimezone, setSchoolTimezone] = useState(
+    normalizeTimeZone(generalSettings.timezone || DEFAULT_SCHOOL_TIMEZONE)
+  );
+  const [domainsText, setDomainsText] = useState((generalSettings.allowedPracticeDomains || []).join('\n'));
+
+  // Optional International Payments (OFF by default)
+  const [intlEnabled, setIntlEnabled] = useState<boolean>(
+    Boolean(generalSettings.internationalPaymentsEnabled)
+  );
+  const [intlCurrencies, setIntlCurrencies] = useState<InternationalCurrencyOption[]>(
+    generalSettings.internationalCurrencies || [
+      { code: 'USD', symbol: '$', label: 'US Dollar (USD)', rateFromMmk: 3600, enabled: true },
+      { code: 'THB', symbol: '฿', label: 'Thai Baht (THB)', rateFromMmk: 105, enabled: true },
+      { code: 'SGD', symbol: 'S$', label: 'Singapore Dollar (SGD)', rateFromMmk: 2700, enabled: true },
+      { code: 'JPY', symbol: '¥', label: 'Japanese Yen (JPY)', rateFromMmk: 24, enabled: true },
+    ]
+  );
+  const [intlMethods, setIntlMethods] = useState<InternationalPaymentMethod[]>(
+    generalSettings.internationalPaymentMethods || [
+      {
+        id: 'intl_wise',
+        name: 'Wise International Transfer',
+        type: 'Wise',
+        currency: 'USD',
+        accountName: 'Heinfinity English International',
+        accountDetails: 'wise.com/pay/heinfinity-english',
+        instructions: 'Include your invoice number in the Wise reference.',
+        countries: ['ALL_INTL'],
+        enabled: true,
+      },
+      {
+        id: 'intl_paypal',
+        name: 'PayPal',
+        type: 'PayPal',
+        currency: 'USD',
+        accountName: 'payments@heinfinityenglish.com',
+        accountDetails: 'paypal.me/heinfinityenglish',
+        instructions: 'For students paying outside Myanmar.',
+        countries: ['ALL_INTL'],
+        enabled: true,
+      },
+    ]
+  );
+  const [newCurrCode, setNewCurrCode] = useState('');
+  const [newCurrSymbol, setNewCurrSymbol] = useState('');
+  const [newCurrRate, setNewCurrRate] = useState(3600);
+  const [newMethodName, setNewMethodName] = useState('');
+  const [newMethodType, setNewMethodType] = useState<InternationalPaymentMethod['type']>('Bank Transfer');
+  const [newMethodCurrency, setNewMethodCurrency] = useState('USD');
+  const [newMethodAccount, setNewMethodAccount] = useState('');
+  const [newMethodDetails, setNewMethodDetails] = useState('');
+  const [newMethodCountries, setNewMethodCountries] = useState('ALL_INTL');
+
+  const [pubDraft, setPubDraft] = useState<PublicSiteConfig>(publicSiteConfig);
+  const [landingDraft, setLandingDraft] = useState<LandingPageConfig>(() => ({
+    ...DEFAULT_LANDING_CONFIG,
+    ...(publicSiteConfig.landingConfig || {}),
+    trustMetrics:
+      publicSiteConfig.landingConfig?.trustMetrics && publicSiteConfig.landingConfig.trustMetrics.length > 0
+        ? publicSiteConfig.landingConfig.trustMetrics
+        : DEFAULT_LANDING_CONFIG.trustMetrics,
+    aboutCredentials:
+      publicSiteConfig.landingConfig?.aboutCredentials && publicSiteConfig.landingConfig.aboutCredentials.length > 0
+        ? publicSiteConfig.landingConfig.aboutCredentials
+        : DEFAULT_LANDING_CONFIG.aboutCredentials,
+    pricingTiers:
+      publicSiteConfig.landingConfig?.pricingTiers && publicSiteConfig.landingConfig.pricingTiers.length > 0
+        ? publicSiteConfig.landingConfig.pricingTiers
+        : DEFAULT_LANDING_CONFIG.pricingTiers,
+  }));
+
+  useEffect(() => {
+    setPubDraft(publicSiteConfig);
+    setLandingDraft({
+      ...DEFAULT_LANDING_CONFIG,
+      ...(publicSiteConfig.landingConfig || {}),
+      trustMetrics:
+        publicSiteConfig.landingConfig?.trustMetrics && publicSiteConfig.landingConfig.trustMetrics.length > 0
+          ? publicSiteConfig.landingConfig.trustMetrics
+          : DEFAULT_LANDING_CONFIG.trustMetrics,
+      aboutCredentials:
+        publicSiteConfig.landingConfig?.aboutCredentials && publicSiteConfig.landingConfig.aboutCredentials.length > 0
+          ? publicSiteConfig.landingConfig.aboutCredentials
+          : DEFAULT_LANDING_CONFIG.aboutCredentials,
+      pricingTiers:
+        publicSiteConfig.landingConfig?.pricingTiers && publicSiteConfig.landingConfig.pricingTiers.length > 0
+          ? publicSiteConfig.landingConfig.pricingTiers
+          : DEFAULT_LANDING_CONFIG.pricingTiers,
+    });
+  }, [publicSiteConfig]);
+
+  const [newHolDate, setNewHolDate] = useState('');
+  const [newHolName, setNewHolName] = useState('');
+
+  // New Testimonial
+  const [newTestName, setNewTestName] = useState('');
+  const [newTestCity, setNewTestCity] = useState('Yangon');
+  const [newTestLevel, setNewTestLevel] = useState('Empower B2');
+  const [newTestQuote, setNewTestQuote] = useState('');
+
+  // New FAQ
+  const [newFaqQ, setNewFaqQ] = useState('');
+  const [newFaqA, setNewFaqA] = useState('');
+
+  // New Template
+  const [tplCat, setTplCat] = useState<MessageTemplate['category']>('Welcome');
+  const [tplTitle, setTplTitle] = useState('');
+  const [tplBody, setTplBody] = useState('');
+
+  const [busy, setBusy] = useState(false);
+
+  const allSchoolTimeZones = React.useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ tz: string; label: string }> = [];
+    for (const c of WORLD_COUNTRIES) {
+      for (const tz of c.timeZones) {
+        if (seen.has(tz.tz)) continue;
+        seen.add(tz.tz);
+        list.push({
+          tz: tz.tz,
+          label: `${c.flag} ${c.name} — ${tz.city} (${tz.tz} · ${getTimeZoneOffsetSummary(tz.tz)})`,
+        });
+      }
+    }
+    return list;
+  }, []);
+
+  const persistGeneralSettings = async (next: GeneralSettings, toastMsg: string) => {
+    setBusy(true);
+    try {
+      if (isDemoSandbox) {
+        onDemoSaveGeneral(next);
+      } else {
+        await saveGeneralSettings(next, actor);
+      }
+      onToast(toastMsg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveGeneral = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const updated: GeneralSettings = {
+      ...generalSettings,
+      schoolName: schoolName.trim() || 'Heinfinity English',
+      tagline: tagline.trim() || 'Say it out loud.',
+      timezone: normalizeTimeZone(schoolTimezone),
+      allowedPracticeDomains: domainsText
+        .split('\n')
+        .map((d) => d.trim())
+        .filter(Boolean)
+        .slice(0, 30),
+      internationalPaymentsEnabled: intlEnabled,
+      internationalCurrencies: intlCurrencies,
+      internationalPaymentMethods: intlMethods,
+      updatedAt: new Date().toISOString(),
+    };
+    await persistGeneralSettings(
+      updated,
+      `School profile saved! Default school time zone: ${getCityLabelForTimeZone(updated.timezone)} (${updated.timezone}).`
+    );
+  };
+
+  const handleSaveInternationalPayments = async () => {
+    const updated: GeneralSettings = {
+      ...generalSettings,
+      schoolName: schoolName.trim() || generalSettings.schoolName,
+      tagline: tagline.trim() || generalSettings.tagline,
+      timezone: normalizeTimeZone(schoolTimezone),
+      internationalPaymentsEnabled: intlEnabled,
+      internationalCurrencies: intlCurrencies,
+      internationalPaymentMethods: intlMethods,
+      updatedAt: new Date().toISOString(),
+    };
+    await persistGeneralSettings(
+      updated,
+      intlEnabled
+        ? 'International payments enabled and saved!'
+        : 'International payments turned off — Myanmar MMK setup remains default.'
+    );
+  };
+
+  const persistPublicConfig = async (nextCfg: PublicSiteConfig, msg: string) => {
+    setBusy(true);
+    setPubDraft(nextCfg);
+    try {
+      if (isDemoSandbox) {
+        onDemoSavePublic({ ...nextCfg, updatedAt: new Date().toISOString() });
+      } else {
+        await savePublicSiteConfig(nextCfg, actor);
+      }
+      onToast(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddHoliday = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newHolDate || !newHolName.trim()) return;
+    const next: PublicSiteConfig = {
+      ...pubDraft,
+      holidays: [...pubDraft.holidays, { id: `hol_${Date.now()}`, date: newHolDate, name: newHolName.trim() }].sort((a, b) =>
+        a.date.localeCompare(b.date)
+      ),
+    };
+    setNewHolDate('');
+    setNewHolName('');
+    await persistPublicConfig(next, 'Myanmar public holiday added!');
+  };
+
+  const handleAddTestimonial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTestName.trim() || !newTestQuote.trim()) return;
+    const next: PublicSiteConfig = {
+      ...pubDraft,
+      testimonials: [
+        ...pubDraft.testimonials,
+        {
+          id: `test_${Date.now()}`,
+          studentName: newTestName.trim(),
+          city: newTestCity.trim() || 'Yangon',
+          levelLabel: newTestLevel.trim() || 'Heinfinity Learner',
+          quote: newTestQuote.trim(),
+        },
+      ],
+    };
+    setNewTestName('');
+    setNewTestQuote('');
+    await persistPublicConfig(next, 'Testimonial added to Landing Page!');
+  };
+
+  const handleAddFaq = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newFaqQ.trim() || !newFaqA.trim()) return;
+    const next: PublicSiteConfig = {
+      ...pubDraft,
+      faqs: [...pubDraft.faqs, { id: `faq_${Date.now()}`, question: newFaqQ.trim(), answer: newFaqA.trim() }],
+    };
+    setNewFaqQ('');
+    setNewFaqA('');
+    await persistPublicConfig(next, 'FAQ added to Landing Page!');
+  };
+
+  const handleSaveTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tplTitle.trim() || !tplBody.trim()) return;
+    setBusy(true);
+    const now = new Date().toISOString();
+    const tpl: MessageTemplate = {
+      id: `tpl_${Date.now()}`,
+      category: tplCat,
+      title: tplTitle.trim(),
+      body: tplBody.trim(),
+      updatedAt: now,
+    };
+    try {
+      if (isDemoSandbox) {
+        onDemoSaveTemplate(tpl);
+      } else {
+        await saveMessageTemplate(tpl, actor);
+      }
+      setTplTitle('');
+      setTplBody('');
+      onToast('Message template saved!');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportFullJson = () => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadBlob(
+      JSON.stringify({ exportedAt: new Date().toISOString(), school: schoolName, ...fullExportData }, null, 2),
+      `heinfinity-english-full-backup-${stamp}.json`,
+      'application/json'
+    );
+    onToast('Downloaded full Heinfinity English JSON backup!');
+  };
+
+  const handleExportCsv = (tableName: string) => {
+    const rows = csvTables[tableName] || [];
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadBlob(toCsv(rows), `heinfinity-${tableName}-${stamp}.csv`, 'text/csv;charset=utf-8;');
+    onToast(`Exported ${tableName} CSV (${rows.length} rows).`);
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Sub-navigation */}
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            { id: 'profile', label: 'School Profile', icon: Settings },
+            { id: 'intl_payments', label: `International Payments (${intlEnabled ? 'ON' : 'OFF'})`, icon: Globe },
+            { id: 'holidays', label: 'Myanmar Holidays', icon: Flag },
+            { id: 'public', label: 'Website & Landing Page', icon: LayoutTemplate },
+            { id: 'templates', label: 'Message Templates', icon: MessageSquare },
+            { id: 'legal', label: 'Privacy & Terms', icon: Shield },
+            { id: 'ai_usage', label: `AI Usage Log (${aiUsageEntries.length})`, icon: Sparkles },
+            { id: 'exports', label: 'JSON & CSV Exports', icon: Database },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = section === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSection(tab.id)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-1.5 cursor-pointer ${
+                active ? 'bg-[#8A1F31] text-white border-[#1B1B1F]' : 'bg-white dark:bg-[#1F1A1D] border-[#1B1B1F]/25'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 1. SCHOOL PROFILE */}
+      {section === 'profile' && (
+        <form onSubmit={handleSaveGeneral} className="hq-card p-6 space-y-4 text-xs">
+          <h3 className="font-heading text-lg">School Profile, School Time Zone & Practice Domains</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="font-bold block mb-1">School Name</label>
+              <input type="text" value={schoolName} onChange={(e) => setSchoolName(e.target.value)} className="hq-input text-xs" />
+            </div>
+            <div>
+              <label className="font-bold block mb-1">Slogan / Tagline</label>
+              <input type="text" value={tagline} onChange={(e) => setTagline(e.target.value)} className="hq-input text-xs" />
+            </div>
+            <div>
+              <label className="font-bold block mb-1">School Time Zone (Default: Asia/Yangon)</label>
+              <select
+                value={schoolTimezone}
+                onChange={(e) => setSchoolTimezone(e.target.value)}
+                className="hq-input text-xs"
+              >
+                {allSchoolTimeZones.map((opt) => (
+                  <option key={opt.tz} value={opt.tz}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-[#6E6468] mt-1">
+                All classes, sessions, and deadlines are saved in UTC and shown in each student’s own local time automatically.
+              </p>
+            </div>
+            <div>
+              <label className="font-bold block mb-1">Base Currency (Default)</label>
+              <input type="text" disabled value="MMK (Ks) · Optional extra currencies in International Payments" className="hq-input text-xs opacity-75" />
+            </div>
+          </div>
+          <div>
+            <label className="font-bold block mb-1">Allowed Practice Website Origins (one URL origin per line)</label>
+            <textarea
+              rows={4}
+              value={domainsText}
+              onChange={(e) => setDomainsText(e.target.value)}
+              className="hq-input font-mono text-xs"
+            />
+          </div>
+          <button type="submit" disabled={busy} className="hq-btn-primary text-xs">
+            <Save className="w-4 h-4" />
+            Save School Settings
+          </button>
+        </form>
+      )}
+
+      {/* 1B. INTERNATIONAL PAYMENTS (OFF BY DEFAULT) */}
+      {section === 'intl_payments' && (
+        <div className="hq-card p-6 space-y-5 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#EFE5E3] dark:border-[#2E272B]">
+            <div>
+              <h3 className="font-heading text-lg flex items-center gap-2">
+                <Globe className="w-5 h-5 text-[#8A1F31]" />
+                International Payments
+              </h3>
+              <p className="text-xs text-[#6E6468] dark:text-[#A99EA2] mt-0.5">
+                Keep OFF to use your Myanmar MMK setup (KBZPay, WavePay, AYA Pay, CB Pay) only. Turn ON when you want to accept international currencies and methods for students abroad.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={intlEnabled}
+                onChange={(e) => setIntlEnabled(e.target.checked)}
+                className="w-4 h-4 accent-[#8A1F31]"
+              />
+              <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                Enable international payments
+              </span>
+            </label>
+          </div>
+
+          {!intlEnabled ? (
+            <div className="p-4 rounded-2xl bg-[#FFF2EC] dark:bg-[#221A1D] border border-[#EFE5E3] dark:border-[#2E272B] text-xs text-[#5C5256] dark:text-[#C4B9BD]">
+              International payments are currently <strong>OFF</strong>. All students see your standard Myanmar MMK invoices and Myanmar payment methods. Toggle the switch above and save whenever you are ready to offer USD, THB, SGD, JPY, Wise, PayPal, or overseas bank transfers.
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {/* Extra Currencies */}
+              <div className="space-y-3">
+                <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Extra Currencies ({intlCurrencies.length})
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {intlCurrencies.map((c) => (
+                    <div
+                      key={c.code}
+                      className="p-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold">
+                          {c.symbol} {c.code}
+                        </span>
+                        <label className="inline-flex items-center gap-1 text-[11px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={c.enabled}
+                            onChange={(e) =>
+                              setIntlCurrencies((prev) =>
+                                prev.map((x) => (x.code === c.code ? { ...x, enabled: e.target.checked } : x))
+                              )
+                            }
+                            className="accent-[#8A1F31]"
+                          />
+                          Active
+                        </label>
+                      </div>
+                      <div className="text-[11px] text-[#6E6468]">MMK per 1 {c.code}:</div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={1}
+                          value={c.rateFromMmk}
+                          onChange={(e) =>
+                            setIntlCurrencies((prev) =>
+                              prev.map((x) =>
+                                x.code === c.code ? { ...x, rateFromMmk: Math.max(1, Number(e.target.value) || 1) } : x
+                              )
+                            )
+                          }
+                          className="hq-input text-xs py-1"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setIntlCurrencies((prev) => prev.filter((x) => x.code !== c.code))}
+                          className="text-[#C4342D] p-1 cursor-pointer"
+                          title="Remove currency"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
+                  <input
+                    type="text"
+                    placeholder="Code (e.g. GBP)"
+                    value={newCurrCode}
+                    onChange={(e) => setNewCurrCode(e.target.value.toUpperCase())}
+                    className="hq-input text-xs uppercase"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Symbol (e.g. £)"
+                    value={newCurrSymbol}
+                    onChange={(e) => setNewCurrSymbol(e.target.value)}
+                    className="hq-input text-xs"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="MMK per 1 unit"
+                    value={newCurrRate}
+                    onChange={(e) => setNewCurrRate(Number(e.target.value) || 1)}
+                    className="hq-input text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const code = newCurrCode.trim().toUpperCase();
+                      if (!code || intlCurrencies.some((c) => c.code === code)) return;
+                      setIntlCurrencies((prev) => [
+                        ...prev,
+                        {
+                          code,
+                          symbol: newCurrSymbol.trim() || code,
+                          label: code,
+                          rateFromMmk: Math.max(1, newCurrRate),
+                          enabled: true,
+                        },
+                      ]);
+                      setNewCurrCode('');
+                      setNewCurrSymbol('');
+                    }}
+                    className="hq-btn-secondary text-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add currency
+                  </button>
+                </div>
+              </div>
+
+              {/* International Payment Methods */}
+              <div className="space-y-3 pt-4 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+                <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  International Payment Methods ({intlMethods.length})
+                </div>
+                <p className="text-[11px] text-[#6E6468]">
+                  Students outside Myanmar see only the methods enabled for their country (use ISO codes like <code>TH, SG, JP, US</code> or <code>ALL_INTL</code> for all countries outside Myanmar).
+                </p>
+
+                <div className="space-y-2">
+                  {intlMethods.map((m) => (
+                    <div
+                      key={m.id}
+                      className="p-3.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-semibold">
+                          {m.name} · {m.currency} ({m.type})
+                        </div>
+                        <div className="text-[11px] text-[#6E6468]">
+                          {m.accountName} · <span className="font-mono">{m.accountDetails}</span>
+                        </div>
+                        <div className="text-[11px] text-[#8A1F31] dark:text-[#FF9EB0]">
+                          Countries: {m.countries.join(', ')}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={m.enabled}
+                            onChange={(e) =>
+                              setIntlMethods((prev) =>
+                                prev.map((x) => (x.id === m.id ? { ...x, enabled: e.target.checked } : x))
+                              )
+                            }
+                            className="accent-[#8A1F31]"
+                          />
+                          Enabled
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setIntlMethods((prev) => prev.filter((x) => x.id !== m.id))}
+                          className="text-[#C4342D] cursor-pointer"
+                          title="Remove method"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-[#FFF2EC]/70 dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Method name (e.g. Wise, DBS PayNow)"
+                    value={newMethodName}
+                    onChange={(e) => setNewMethodName(e.target.value)}
+                    className="hq-input text-xs"
+                  />
+                  <select
+                    value={newMethodType}
+                    onChange={(e) => setNewMethodType(e.target.value as InternationalPaymentMethod['type'])}
+                    className="hq-input text-xs"
+                  >
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="Wise">Wise</option>
+                    <option value="PayPal">PayPal</option>
+                    <option value="Local Wallet">Local Wallet</option>
+                    <option value="Card / Link">Card / Link</option>
+                  </select>
+                  <input
+                    type="text"
+                    placeholder="Currency (e.g. USD, THB, SGD)"
+                    value={newMethodCurrency}
+                    onChange={(e) => setNewMethodCurrency(e.target.value.toUpperCase())}
+                    className="hq-input text-xs uppercase"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Account name"
+                    value={newMethodAccount}
+                    onChange={(e) => setNewMethodAccount(e.target.value)}
+                    className="hq-input text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Account number / PayPal or Wise link"
+                    value={newMethodDetails}
+                    onChange={(e) => setNewMethodDetails(e.target.value)}
+                    className="hq-input text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Countries (e.g. TH, SG or ALL_INTL)"
+                    value={newMethodCountries}
+                    onChange={(e) => setNewMethodCountries(e.target.value.toUpperCase())}
+                    className="hq-input text-xs font-mono"
+                  />
+                  <div className="sm:col-span-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newMethodName.trim() || !newMethodDetails.trim()) return;
+                        const countries = newMethodCountries
+                          .split(',')
+                          .map((c) => c.trim().toUpperCase())
+                          .filter(Boolean);
+                        setIntlMethods((prev) => [
+                          ...prev,
+                          {
+                            id: `intl_${Date.now()}`,
+                            name: newMethodName.trim(),
+                            type: newMethodType,
+                            currency: newMethodCurrency.trim().toUpperCase() || 'USD',
+                            accountName: newMethodAccount.trim() || schoolName,
+                            accountDetails: newMethodDetails.trim(),
+                            countries: countries.length ? countries : ['ALL_INTL'],
+                            enabled: true,
+                          },
+                        ]);
+                        setNewMethodName('');
+                        setNewMethodAccount('');
+                        setNewMethodDetails('');
+                      }}
+                      className="hq-btn-secondary text-xs"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add international payment method
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="pt-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleSaveInternationalPayments}
+              className="hq-btn-primary text-xs"
+            >
+              <Save className="w-4 h-4" />
+              Save International Payment Settings
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 2. MYANMAR PUBLIC HOLIDAYS */}
+      {section === 'holidays' && (
+        <div className="hq-card p-6 space-y-4 text-xs">
+          <h3 className="font-heading text-lg">Myanmar Public Holidays ({pubDraft.holidays.length})</h3>
+          <form onSubmit={handleAddHoliday} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <input type="date" required value={newHolDate} onChange={(e) => setNewHolDate(e.target.value)} className="hq-input text-xs" />
+            <input type="text" required placeholder="Holiday Name (e.g. Thingyan)" value={newHolName} onChange={(e) => setNewHolName(e.target.value)} className="hq-input text-xs" />
+            <button type="submit" disabled={busy} className="hq-btn-primary text-xs">
+              <Plus className="w-4 h-4" />
+              Add Holiday
+            </button>
+          </form>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {pubDraft.holidays.map((h) => (
+              <div key={h.id} className="p-3 rounded-xl bg-[#FFF2EC] dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between">
+                <div>
+                  <span className="font-mono font-bold text-[#8A1F31] dark:text-[#E0596F] mr-2">{h.date}</span>
+                  <span className="font-bold">{h.name}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    persistPublicConfig(
+                      { ...pubDraft, holidays: pubDraft.holidays.filter((x) => x.id !== h.id) },
+                      'Removed holiday.'
+                    )
+                  }
+                  className="text-[#C4342D] cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 3. WEBSITE & LANDING PAGE EDITOR + TESTIMONIALS & FAQS */}
+      {section === 'public' && (
+        <div className="space-y-6 text-xs">
+          {/* Full Landing Page Config Editor */}
+          <div className="hq-card p-6 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#EFE5E3] dark:border-[#2E272B]">
+              <div>
+                <h3 className="font-heading text-lg flex items-center gap-2 text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  <LayoutTemplate className="w-5 h-5 text-[#8A1F31] dark:text-[#E0596F]" />
+                  Public Website &amp; Landing Page
+                </h3>
+                <p className="text-xs text-[#6E6468] dark:text-[#A99EA2] mt-0.5">
+                  Edit your public home page headlines, hero photo, announcement strip, metrics, Teacher Hein bio, tuition tiers, and contact links. Changes go live immediately after saving.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <a
+                  href="/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hq-btn-ghost text-xs"
+                >
+                  Open live site
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setLandingDraft(DEFAULT_LANDING_CONFIG);
+                    onToast('Reset draft to defaults — click Save Website Changes to publish.');
+                  }}
+                  className="hq-btn-secondary text-xs"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset defaults
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    persistPublicConfig(
+                      { ...pubDraft, landingConfig: landingDraft },
+                      'Website & landing page changes published!'
+                    )
+                  }
+                  className="hq-btn-primary text-xs"
+                >
+                  <Save className="w-4 h-4" />
+                  Save Website Changes
+                </button>
+              </div>
+            </div>
+
+            {/* Announcement Banner */}
+            <div className="p-4 rounded-2xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Top Announcement Strip
+                </div>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={landingDraft.announcementEnabled}
+                    onChange={(e) =>
+                      setLandingDraft((prev) => ({ ...prev, announcementEnabled: e.target.checked }))
+                    }
+                    className="w-4 h-4 accent-[#8A1F31]"
+                  />
+                  <span className="font-medium">Show announcement bar above navigation</span>
+                </label>
+              </div>
+              <input
+                type="text"
+                value={landingDraft.announcementText}
+                onChange={(e) =>
+                  setLandingDraft((prev) => ({ ...prev, announcementText: e.target.value }))
+                }
+                placeholder="e.g. New B2 & IELTS cohorts starting next Monday — free 10-minute level test open."
+                className="hq-input text-xs"
+              />
+            </div>
+
+            {/* Hero Copy & Photo */}
+            <div className="space-y-3">
+              <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                Hero Section
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="font-semibold block mb-1">Top Kicker Line</label>
+                  <input
+                    type="text"
+                    value={landingDraft.heroKicker}
+                    onChange={(e) => setLandingDraft((prev) => ({ ...prev, heroKicker: e.target.value }))}
+                    className="hq-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Main Headline</label>
+                  <input
+                    type="text"
+                    value={landingDraft.heroHeadline}
+                    onChange={(e) => setLandingDraft((prev) => ({ ...prev, heroHeadline: e.target.value }))}
+                    className="hq-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Highlighted Second Line</label>
+                  <input
+                    type="text"
+                    value={landingDraft.heroHighlight}
+                    onChange={(e) => setLandingDraft((prev) => ({ ...prev, heroHighlight: e.target.value }))}
+                    className="hq-input text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="font-semibold block mb-1">Hero Description</label>
+                  <textarea
+                    rows={3}
+                    value={landingDraft.heroSubheadline}
+                    onChange={(e) =>
+                      setLandingDraft((prev) => ({ ...prev, heroSubheadline: e.target.value }))
+                    }
+                    className="hq-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Primary Button Label (links to /placement)</label>
+                  <input
+                    type="text"
+                    value={landingDraft.heroPrimaryCtaLabel}
+                    onChange={(e) =>
+                      setLandingDraft((prev) => ({ ...prev, heroPrimaryCtaLabel: e.target.value }))
+                    }
+                    className="hq-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Secondary Button Label (links to /trial)</label>
+                  <input
+                    type="text"
+                    value={landingDraft.heroSecondaryCtaLabel}
+                    onChange={(e) =>
+                      setLandingDraft((prev) => ({ ...prev, heroSecondaryCtaLabel: e.target.value }))
+                    }
+                    className="hq-input text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="font-semibold block mb-1">
+                    Hero Portrait Photo URL (optional — leave blank to keep Teacher Hein’s default portrait)
+                  </label>
+                  <input
+                    type="url"
+                    value={landingDraft.heroPhotoUrl || ''}
+                    onChange={(e) =>
+                      setLandingDraft((prev) => ({ ...prev, heroPhotoUrl: e.target.value }))
+                    }
+                    placeholder="https://... (leave empty for default portrait)"
+                    className="hq-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Portrait Caption Title</label>
+                  <input
+                    type="text"
+                    value={landingDraft.heroCaptionTitle}
+                    onChange={(e) =>
+                      setLandingDraft((prev) => ({ ...prev, heroCaptionTitle: e.target.value }))
+                    }
+                    className="hq-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Portrait Caption Text</label>
+                  <input
+                    type="text"
+                    value={landingDraft.heroCaptionBody}
+                    onChange={(e) =>
+                      setLandingDraft((prev) => ({ ...prev, heroCaptionBody: e.target.value }))
+                    }
+                    className="hq-input text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Trust Metrics Strip */}
+            <div className="space-y-3 pt-4 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+              <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                Trust &amp; Outcome Numbers (4 columns below hero)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {landingDraft.trustMetrics.slice(0, 4).map((metric, idx) => (
+                  <div
+                    key={idx}
+                    className="p-3 rounded-xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] space-y-2"
+                  >
+                    <input
+                      type="text"
+                      value={metric.value}
+                      onChange={(e) =>
+                        setLandingDraft((prev) => ({
+                          ...prev,
+                          trustMetrics: prev.trustMetrics.map((m, i) =>
+                            i === idx ? { ...m, value: e.target.value } : m
+                          ),
+                        }))
+                      }
+                      placeholder="Value (e.g. 1,200+)"
+                      className="hq-input text-xs font-semibold"
+                    />
+                    <input
+                      type="text"
+                      value={metric.label}
+                      onChange={(e) =>
+                        setLandingDraft((prev) => ({
+                          ...prev,
+                          trustMetrics: prev.trustMetrics.map((m, i) =>
+                            i === idx ? { ...m, label: e.target.value } : m
+                          ),
+                        }))
+                      }
+                      placeholder="Label"
+                      className="hq-input text-xs"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Meet Teacher Hein */}
+            <div className="space-y-3 pt-4 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+              <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                Meet Teacher Hein Section
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <label className="font-semibold block">Section Heading</label>
+                  <input
+                    type="text"
+                    value={landingDraft.aboutTitle}
+                    onChange={(e) => setLandingDraft((prev) => ({ ...prev, aboutTitle: e.target.value }))}
+                    className="hq-input text-xs"
+                  />
+                  <label className="font-semibold block pt-1">Founder Story / Bio</label>
+                  <textarea
+                    rows={4}
+                    value={landingDraft.aboutBio}
+                    onChange={(e) => setLandingDraft((prev) => ({ ...prev, aboutBio: e.target.value }))}
+                    className="hq-input text-xs"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <label className="font-semibold block">Credentials &amp; Highlights (one per line)</label>
+                  <textarea
+                    rows={7}
+                    value={landingDraft.aboutCredentials.join('\n')}
+                    onChange={(e) =>
+                      setLandingDraft((prev) => ({
+                        ...prev,
+                        aboutCredentials: e.target.value
+                          .split('\n')
+                          .map((line) => line.trim())
+                          .filter(Boolean),
+                      }))
+                    }
+                    className="hq-input text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Tuition & Pricing Tiers */}
+            <div className="space-y-3 pt-4 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+              <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                Tuition &amp; Learning Tracks
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold block mb-1">Pricing Section Heading</label>
+                  <input
+                    type="text"
+                    value={landingDraft.pricingHeading}
+                    onChange={(e) =>
+                      setLandingDraft((prev) => ({ ...prev, pricingHeading: e.target.value }))
+                    }
+                    className="hq-input text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Pricing Subheading</label>
+                  <input
+                    type="text"
+                    value={landingDraft.pricingSubheading}
+                    onChange={(e) =>
+                      setLandingDraft((prev) => ({ ...prev, pricingSubheading: e.target.value }))
+                    }
+                    className="hq-input text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                {landingDraft.pricingTiers.map((tier, idx) => (
+                  <div
+                    key={tier.id}
+                    className="p-3.5 rounded-xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#8A1F31] dark:text-[#E0596F]">
+                        Track {idx + 1}
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(tier.highlighted)}
+                          onChange={(e) =>
+                            setLandingDraft((prev) => ({
+                              ...prev,
+                              pricingTiers: prev.pricingTiers.map((t, i) =>
+                                i === idx ? { ...t, highlighted: e.target.checked } : t
+                              ),
+                            }))
+                          }
+                          className="accent-[#8A1F31]"
+                        />
+                        Featured
+                      </label>
+                    </div>
+                    <input
+                      type="text"
+                      value={tier.name}
+                      onChange={(e) =>
+                        setLandingDraft((prev) => ({
+                          ...prev,
+                          pricingTiers: prev.pricingTiers.map((t, i) =>
+                            i === idx ? { ...t, name: e.target.value } : t
+                          ),
+                        }))
+                      }
+                      placeholder="Track name"
+                      className="hq-input text-xs font-semibold"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={tier.priceLabel}
+                        onChange={(e) =>
+                          setLandingDraft((prev) => ({
+                            ...prev,
+                            pricingTiers: prev.pricingTiers.map((t, i) =>
+                              i === idx ? { ...t, priceLabel: e.target.value } : t
+                            ),
+                          }))
+                        }
+                        placeholder="Price (e.g. 150,000 Ks)"
+                        className="hq-input text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={tier.cadence}
+                        onChange={(e) =>
+                          setLandingDraft((prev) => ({
+                            ...prev,
+                            pricingTiers: prev.pricingTiers.map((t, i) =>
+                              i === idx ? { ...t, cadence: e.target.value } : t
+                            ),
+                          }))
+                        }
+                        placeholder="Per course / package"
+                        className="hq-input text-xs"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      value={tier.summary}
+                      onChange={(e) =>
+                        setLandingDraft((prev) => ({
+                          ...prev,
+                          pricingTiers: prev.pricingTiers.map((t, i) =>
+                            i === idx ? { ...t, summary: e.target.value } : t
+                          ),
+                        }))
+                      }
+                      placeholder="Short summary"
+                      className="hq-input text-xs"
+                    />
+                    <textarea
+                      rows={4}
+                      value={tier.features.join('\n')}
+                      onChange={(e) =>
+                        setLandingDraft((prev) => ({
+                          ...prev,
+                          pricingTiers: prev.pricingTiers.map((t, i) =>
+                            i === idx
+                              ? {
+                                  ...t,
+                                  features: e.target.value
+                                    .split('\n')
+                                    .map((line) => line.trim())
+                                    .filter(Boolean),
+                                }
+                              : t
+                          ),
+                        }))
+                      }
+                      placeholder="One bullet per line"
+                      className="hq-input text-xs"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Social & Contact Links + Visibility */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-4 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+              <div className="space-y-2.5">
+                <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Contact &amp; Social Channels
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="font-semibold block mb-1">Telegram Label</label>
+                    <input
+                      type="text"
+                      value={landingDraft.telegramLabel}
+                      onChange={(e) =>
+                        setLandingDraft((prev) => ({ ...prev, telegramLabel: e.target.value }))
+                      }
+                      className="hq-input text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">Telegram URL</label>
+                    <input
+                      type="url"
+                      value={landingDraft.telegramUrl}
+                      onChange={(e) =>
+                        setLandingDraft((prev) => ({ ...prev, telegramUrl: e.target.value }))
+                      }
+                      className="hq-input text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">TikTok URL</label>
+                    <input
+                      type="url"
+                      value={landingDraft.tiktokUrl}
+                      onChange={(e) =>
+                        setLandingDraft((prev) => ({ ...prev, tiktokUrl: e.target.value }))
+                      }
+                      className="hq-input text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">YouTube URL</label>
+                    <input
+                      type="url"
+                      value={landingDraft.youtubeUrl}
+                      onChange={(e) =>
+                        setLandingDraft((prev) => ({ ...prev, youtubeUrl: e.target.value }))
+                      }
+                      className="hq-input text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Landing Page Sections Visibility
+                </div>
+                <div className="grid grid-cols-2 gap-2 p-3.5 rounded-xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B]">
+                  {(
+                    [
+                      ['showMetrics', 'Trust metrics strip'],
+                      ['showPracticeShowcase', 'Student hub showcase'],
+                      ['showPricing', 'Tuition & tracks'],
+                      ['showQuickInquiry', 'Quick inquiry form'],
+                      ['showTestimonials', 'Student stories'],
+                      ['showFaqs', 'Common questions'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="inline-flex items-center gap-2 cursor-pointer py-1">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(landingDraft[key])}
+                        onChange={(e) =>
+                          setLandingDraft((prev) => ({ ...prev, [key]: e.target.checked }))
+                        }
+                        className="w-4 h-4 accent-[#8A1F31]"
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-2 flex justify-end">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  persistPublicConfig(
+                    { ...pubDraft, landingConfig: landingDraft },
+                    'Website & landing page changes published!'
+                  )
+                }
+                className="hq-btn-primary text-xs"
+              >
+                <Save className="w-4 h-4" />
+                Save Website Changes
+              </button>
+            </div>
+          </div>
+
+          {/* Testimonials & FAQs Editors */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="hq-card p-5 space-y-4">
+              <h3 className="font-heading text-base flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-[#8A1F31]" />
+                Landing Page Testimonials ({pubDraft.testimonials.length})
+              </h3>
+            <form onSubmit={handleAddTestimonial} className="space-y-2">
+              <div className="grid grid-cols-3 gap-2">
+                <input type="text" required placeholder="Name" value={newTestName} onChange={(e) => setNewTestName(e.target.value)} className="hq-input text-xs" />
+                <input type="text" placeholder="City" value={newTestCity} onChange={(e) => setNewTestCity(e.target.value)} className="hq-input text-xs" />
+                <input type="text" placeholder="Level" value={newTestLevel} onChange={(e) => setNewTestLevel(e.target.value)} className="hq-input text-xs" />
+              </div>
+              <textarea rows={2} required placeholder="Student/parent quote..." value={newTestQuote} onChange={(e) => setNewTestQuote(e.target.value)} className="hq-input text-xs" />
+              <button type="submit" disabled={busy} className="hq-btn-primary text-xs">Add Testimonial</button>
+            </form>
+            <div className="space-y-2 max-h-72 overflow-y-auto">
+              {pubDraft.testimonials.map((t) => (
+                <div key={t.id} className="p-3 rounded-xl bg-[#FFF2EC] dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] flex justify-between gap-2">
+                  <div>
+                    <div className="font-semibold">{t.studentName} ({t.city}) · {t.levelLabel}</div>
+                    <p className="opacity-80 mt-0.5">“{t.quote}”</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      persistPublicConfig(
+                        { ...pubDraft, testimonials: pubDraft.testimonials.filter((x) => x.id !== t.id) },
+                        'Testimonial removed.'
+                      )
+                    }
+                    className="text-[#C4342D] shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="hq-card p-5 space-y-4">
+            <h3 className="font-heading text-base flex items-center gap-2">
+              <HelpCircle className="w-4 h-4 text-[#8A1F31]" />
+              Landing Page FAQs ({pubDraft.faqs.length})
+            </h3>
+            <form onSubmit={handleAddFaq} className="space-y-2">
+              <input type="text" required placeholder="Question *" value={newFaqQ} onChange={(e) => setNewFaqQ(e.target.value)} className="hq-input text-xs" />
+              <textarea rows={2} required placeholder="Answer *" value={newFaqA} onChange={(e) => setNewFaqA(e.target.value)} className="hq-input text-xs" />
+              <button type="submit" disabled={busy} className="hq-btn-primary text-xs">Add FAQ</button>
+            </form>
+            <div className="space-y-2 max-h-72 overflow-y-auto">
+              {pubDraft.faqs.map((f) => (
+                <div key={f.id} className="p-3 rounded-xl bg-[#FFF2EC] dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] flex justify-between gap-2">
+                  <div>
+                    <div className="font-semibold">{f.question}</div>
+                    <p className="opacity-80 mt-0.5">{f.answer}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      persistPublicConfig(
+                        { ...pubDraft, faqs: pubDraft.faqs.filter((x) => x.id !== f.id) },
+                        'FAQ removed.'
+                      )
+                    }
+                    className="text-[#C4342D] shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+          </div>
+        </div>
+      )}
+
+      {/* 4. MESSAGE TEMPLATES */}
+      {section === 'templates' && (
+        <div className="hq-card p-6 space-y-4 text-xs">
+          <h3 className="font-heading text-lg">Telegram & Message Templates ({templates.length})</h3>
+          <p className="text-[#6E6468]">Use placeholders: <code>{`{name}`}</code>, <code>{`{class}`}</code>, <code>{`{amount}`}</code>, <code>{`{dueDate}`}</code>, <code>{`{date}`}</code>, <code>{`{time}`}</code>.</p>
+          <form onSubmit={handleSaveTemplate} className="space-y-2.5 p-4 rounded-2xl bg-[#FFF2EC] dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B]">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <select value={tplCat} onChange={(e) => setTplCat(e.target.value as MessageTemplate['category'])} className="hq-input text-xs">
+                {(['Welcome', 'Payment reminder', 'Missed class', 'Congratulations', 'Renewal', 'Custom'] as const).map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+              <input type="text" required placeholder="Template Title" value={tplTitle} onChange={(e) => setTplTitle(e.target.value)} className="hq-input text-xs sm:col-span-2" />
+            </div>
+            <textarea rows={3} required placeholder="Message body with {name}, {class}, {amount}..." value={tplBody} onChange={(e) => setTplBody(e.target.value)} className="hq-input text-xs" />
+            <button type="submit" disabled={busy} className="hq-btn-primary text-xs">Save New Template</button>
+          </form>
+
+          <div className="space-y-2">
+            {templates.map((t) => (
+              <div key={t.id} className="p-3.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] flex justify-between gap-3">
+                <div>
+                  <div className="font-semibold">[{t.category}] {t.title}</div>
+                  <p className="opacity-80 mt-1 whitespace-pre-wrap">{t.body}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (isDemoSandbox) onDemoDeleteTemplate(t.id);
+                    else await deleteMessageTemplate(t.id, actor);
+                    onToast('Template deleted.');
+                  }}
+                  className="text-[#C4342D] shrink-0 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 5. PRIVACY POLICY & TERMS */}
+      {section === 'legal' && (
+        <div className="hq-card p-6 space-y-4 text-xs">
+          <h3 className="font-heading text-lg">Privacy Policy & Terms of Service</h3>
+          <div>
+            <label className="font-bold block mb-1">Privacy Policy</label>
+            <textarea
+              rows={7}
+              value={pubDraft.privacyPolicy}
+              onChange={(e) => setPubDraft({ ...pubDraft, privacyPolicy: e.target.value })}
+              className="hq-input text-xs"
+            />
+          </div>
+          <div>
+            <label className="font-bold block mb-1">Terms of Service</label>
+            <textarea
+              rows={7}
+              value={pubDraft.termsOfService}
+              onChange={(e) => setPubDraft({ ...pubDraft, termsOfService: e.target.value })}
+              className="hq-input text-xs"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => persistPublicConfig(pubDraft, 'Privacy Policy & Terms updated!')}
+            className="hq-btn-primary text-xs"
+          >
+            <Save className="w-4 h-4" />
+            Save Legal Policies
+          </button>
+        </div>
+      )}
+
+      {/* 5B. AI USAGE LOG (WHO, WHEN, FEATURE) */}
+      {section === 'ai_usage' && (
+        <div className="hq-card p-6 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-heading text-lg flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-[#8A1F31]" />
+                AI Usage Log ({aiUsageEntries.length} calls)
+              </h3>
+              <p className="text-xs text-[#6E6468] dark:text-neutral-300 mt-0.5">
+                Every AI Question Assistant, Quality Check, Draft Feedback, and AI Score Suggestion call is logged here with user, timestamp, and feature.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const stamp = new Date().toISOString().slice(0, 10);
+                downloadBlob(
+                  toCsv(aiUsageEntries as unknown as Record<string, unknown>[]),
+                  `heinfinity-ai-usage-log-${stamp}.csv`,
+                  'text/csv;charset=utf-8;'
+                );
+                onToast(`Exported AI Usage Log (${aiUsageEntries.length} rows).`);
+              }}
+              className="hq-btn-secondary text-xs"
+            >
+              <Download className="w-3.5 h-3.5" /> Export AI Usage CSV
+            </button>
+          </div>
+
+          {aiUsageEntries.length === 0 ? (
+            <div className="p-6 rounded-2xl border border-dashed border-[#DECFC9] text-center text-[#6E6468]">
+              No AI calls logged yet. Generate questions with AI Question Assistant, run Quality Check, or generate Draft Feedback in Marking to see usage logs here.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B]">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#FCF8F7] dark:bg-[#181417] border-b border-[#EFE5E3] dark:border-[#2E272B]">
+                    <th className="p-3 font-semibold">When</th>
+                    <th className="p-3 font-semibold">Who</th>
+                    <th className="p-3 font-semibold">Feature</th>
+                    <th className="p-3 font-semibold">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFE5E3] dark:divide-[#2E272B]">
+                  {aiUsageEntries.map((log) => (
+                    <tr key={log.id} className="hover:bg-[#FAF5F4] dark:hover:bg-white/5">
+                      <td className="p-3 font-mono text-[11px] whitespace-nowrap">
+                        {new Date(log.createdAt).toLocaleString()}
+                      </td>
+                      <td className="p-3 font-medium whitespace-nowrap">
+                        {log.actorEmail || log.actorUid} ({log.actorRole})
+                      </td>
+                      <td className="p-3 font-semibold text-[#8A1F31] dark:text-[#FF9EB0] whitespace-nowrap">
+                        {log.action.replace(/^AI_/, '').replace(/_/g, ' ')}
+                      </td>
+                      <td className="p-3 text-[#6E6468] dark:text-[#C4B9BD]">
+                        {log.newValue || log.oldValue || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 6. FULL DATA EXPORTS (JSON BACKUP + CSV PER TABLE) */}
+      {section === 'exports' && (
+        <div className="hq-card p-6 space-y-5">
+          <div>
+            <h3 className="font-heading text-lg flex items-center gap-2">
+              <Database className="w-5 h-5 text-[#8A1F31]" />
+              Full School Data Exports (JSON Backup & CSV)
+            </h3>
+            <p className="text-xs text-[#6E6468] dark:text-neutral-300 mt-1">
+              Download a complete portable backup of Heinfinity English anytime—zero lock-in.
+            </p>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-[#FFF6E0] dark:bg-[#B7791F]/15 border border-[#EFE5E3] dark:border-[#2E272B] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="font-semibold text-sm">Complete Heinfinity English Snapshot (.JSON)</div>
+              <div className="text-xs text-[#6E6468] dark:text-neutral-300">
+                Includes students, enrollments, attendance, grades, invoices, payments, leads, payroll, and settings.
+              </div>
+            </div>
+            <button type="button" onClick={handleExportFullJson} className="hq-btn-primary text-xs">
+              <Download className="w-4 h-4" />
+              Download Full JSON Backup
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+            {Object.entries(csvTables).map(([tableName, rows]) => (
+              <button
+                key={tableName}
+                type="button"
+                onClick={() => handleExportCsv(tableName)}
+                className="p-3.5 rounded-2xl bg-[#FFF2EC] dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] hover:border-[#8A1F31] text-left transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between">
+                  <FileSpreadsheet className="w-4 h-4 text-[#8A1F31] dark:text-[#E0596F]" />
+                  <span className="text-[11px] font-bold tabular-nums">{rows.length} rows</span>
+                </div>
+                <div className="font-semibold text-xs capitalize mt-2">{tableName} (.csv)</div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

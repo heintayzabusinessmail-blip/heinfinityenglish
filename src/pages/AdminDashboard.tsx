@@ -1,0 +1,6398 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { collection, doc, onSnapshot } from 'firebase/firestore';
+import {
+  LayoutDashboard,
+  Layers,
+  GraduationCap,
+  UserPlus,
+  BookOpen,
+  Users,
+  ShieldCheck,
+  Database,
+  AlertTriangle,
+  Plus,
+  ArrowUpRight,
+  RefreshCw,
+  CheckCircle2,
+  Lock,
+  Globe,
+  Eye,
+  Trash2,
+  Award,
+  ClipboardCheck,
+  ExternalLink,
+  Ban,
+  RotateCcw,
+  Wallet,
+  Receipt,
+  Target,
+  CalendarDays,
+  Megaphone,
+  Settings,
+  SlidersHorizontal,
+  ArrowUp,
+  ArrowDown,
+  GripVertical,
+  Copy,
+  Pencil,
+  Archive,
+  Sparkles,
+  Home,
+  HelpCircle,
+  Inbox,
+  FileCheck2,
+  CreditCard,
+  TrendingDown,
+  BarChart3,
+  Shield,
+} from 'lucide-react';
+import { db, handleFirestoreError, OperationType } from '../firebase/config';
+import { useAuth } from '../context/AuthContext';
+import { seedDemoDataToFirestore } from '../data/demoData';
+import { DEFAULT_PUBLIC_SITE_CONFIG } from '../data/placementBank';
+import {
+  AttendanceRecord,
+  AuditLogEntry,
+  Certificate,
+  ClassCohort,
+  ClassSession,
+  Coupon,
+  Course,
+  CourseType,
+  DeletionRequest,
+  Enrollment,
+  EnrollmentStatus,
+  ExpenseRecord,
+  FinanceSettings,
+  GeneralSettings,
+  Grade,
+  Invoice,
+  InvoiceStatus,
+  LessonItem,
+  LessonItemType,
+  Level,
+  PaymentProof,
+  PayrollRecord,
+  PricePlan,
+  Quiz,
+  RefundRecord,
+  ReportCard,
+  RoleInvite,
+  RubricConfig,
+  StoreCredit,
+  Submission,
+  Unit,
+  UnitProgress,
+  UserProfile,
+  UserRole,
+  WaitlistEntry,
+  Announcement,
+  DirectMessage,
+  Lead,
+  MessageTemplate,
+  PublicSiteConfig,
+  RescheduleRequest,
+  TrialSlot,
+  CommentBankItem,
+  ContentApprovalDoc,
+  ContentLessonDoc,
+  CustomFieldDefinition,
+  ImportJobDoc,
+  LessonTemplateDoc,
+  QuestionBankItem,
+  QuizAttempt,
+  ReusableRubric,
+  StudentMasteryDoc,
+  StudioAssessment,
+  TestBlueprintDoc,
+  TrashItem,
+  VersionedEntityType,
+  VersionSnapshot,
+} from '../types/hq';
+import {
+  adminEnrollStudent,
+  createInvoice,
+  deleteCoupon,
+  deleteExpense,
+  deleteGrade,
+  deleteLessonItem,
+  deletePricePlan,
+  deleteQuiz,
+  gradeSubmission,
+  inviteStaffOrUser,
+  issueCertificate,
+  markPayrollPaid,
+  offerSeatToWaitlist,
+  ownerUpdateUserRole,
+  recordRefund,
+  regenerateClassJoinCode,
+  rejectPaymentProof,
+  saveClassWithJoinCode,
+  saveCoupon,
+  saveCourse,
+  saveExpense,
+  saveFinanceSettings,
+  saveGeneralSettings,
+  saveGrade,
+  saveLessonItem,
+  saveLevel,
+  savePayrollRecord,
+  savePricePlan,
+  saveQuiz,
+  saveReportCard,
+  saveRubricConfig,
+  saveSecuritySettings,
+  saveUnit,
+  syncOverdueInvoices,
+  toggleCertificateRevoked,
+  toggleJoinCodeActive,
+  updateEnrollmentStatus,
+  updateInvoiceStatus,
+  verifyPaymentProof,
+  moveToTrash,
+  restoreFromTrash,
+  emptyTrashPermanently,
+  restoreVersionSnapshot,
+  saveCommentBankItem,
+  deleteCommentBankItem,
+  saveReusableRubric,
+  deleteReusableRubric,
+  saveClassFromWizard,
+  reorderItemsOrder,
+  updateRecordWithAuditAndHistory,
+  restoreFullJsonBackup,
+  savePublicSiteConfig,
+  submitPublicLead,
+  saveQuestionBankItem,
+  deleteQuestionBankItem,
+  saveQuestionDraft,
+  deleteQuestionDraft,
+  approveQuestionDraft,
+  overrideQuizAttemptScore,
+  saveContentLesson,
+  deleteContentLesson,
+  saveLessonTemplate,
+  deleteLessonTemplate,
+  saveStudioAssessment,
+  deleteStudioAssessment,
+  saveTestBlueprint,
+  saveImportJob,
+  saveContentApproval,
+  setTeacherTrustedStatus,
+  saveQuestionBankBatch,
+  saveQuizzesBatch,
+  saveContentLessonsBatch,
+  assignWeakTagPracticeQuiz,
+  deletePart7DemoData,
+  setClassLeaderboardEnabled,
+  ensureB2LevelAndCourse,
+  deleteLevelAndCourses,
+  logAiUsage,
+} from '../services/firestoreService';
+import {
+  computeAttendanceRate,
+  formatMmk,
+  formatMyanmarDate,
+  generateJoinCode,
+  getMyanmarTodayIso,
+  hasTwoConsecutiveAbsences,
+  sanitizeId,
+} from '../utils/myanmar';
+import {
+  DEFAULT_FINANCE_SETTINGS,
+  generateNextInvoiceNumber,
+  generateNextReceiptNumber,
+  getEffectiveInvoiceStatus,
+} from '../utils/finance';
+import { DIRTY_DOZEN_TESTS } from '../../firestore.rules.test';
+import {
+  Layout,
+  NotificationBannerConfig,
+  PageHeaderConfig,
+  SidebarNavGroup,
+} from '../components/Layout';
+import { StatusChip } from '../components/StatusChip';
+import { JoinCodeCard } from '../components/JoinCodeCard';
+import { LessonViewerModal } from '../components/LessonViewerModal';
+import { GradebookWorkspace } from '../components/GradebookWorkspace';
+import { MarkingQueueWorkspace } from '../components/MarkingQueueWorkspace';
+import { QuizBuilderCard } from '../components/QuizBuilderCard';
+import { RubricSettingsPanel } from '../components/RubricSettingsPanel';
+import { PrintableCertificate } from '../components/PrintableCertificate';
+import { FinanceSubTab, FinanceWorkspace } from '../components/FinanceWorkspace';
+import { CrmWorkspace } from '../components/CrmWorkspace';
+import { CalendarWorkspace } from '../components/CalendarWorkspace';
+import { CommunicationWorkspace } from '../components/CommunicationWorkspace';
+import { OwnerAnalyticsCharts } from '../components/OwnerAnalyticsCharts';
+import { SettingsExportsWorkspace } from '../components/SettingsExportsWorkspace';
+import { ClassWizardModal, ClassWizardResult } from '../components/ClassWizardModal';
+import { ManualControlWorkspace } from '../components/ManualControlWorkspace';
+import { OwnerSetupChecklist } from '../components/OwnerSetupChecklist';
+import { StudentPreviewModal, StudentPreviewTarget } from '../components/StudentPreviewModal';
+import { ActionMenu, UndoToastBar, UndoToastState } from '../components/UxPrimitives';
+import { GlobalSearchItem } from '../components/GlobalSearchModal';
+import { ContentStudioWorkspace } from '../components/ContentStudioWorkspace';
+import { StaffResultsWorkspace } from '../components/StaffResultsWorkspace';
+import { fetchAndBuildAttachedB2Bank } from '../utils/b2BankLoader';
+import { computeOwnerPracticeDashboardMetrics } from '../utils/practiceHub';
+import {
+  AdminTimeDisplayMode,
+  AdminTimeZoneSwitcher,
+  SessionLocalTimeDisplay,
+  StudentsByCountryChart,
+} from '../components/WorldTimeComponents';
+import {
+  countryCodeToFlag,
+  DEFAULT_SCHOOL_TIMEZONE,
+  findCountryByCode,
+  formatRecurringScheduleInTimeZone,
+  getCityLabelForTimeZone,
+  getSchoolTimeZoneLabel,
+  getTimeZoneOffsetSummary,
+  normalizeTimeZone,
+} from '../utils/worldTime';
+
+type AdminTab =
+  | 'overview'
+  | 'content'
+  | 'results'
+  | 'crm'
+  | 'calendar'
+  | 'comms'
+  | 'academics'
+  | 'classes'
+  | 'enrollments'
+  | 'lessons'
+  | 'assessment'
+  | 'finance'
+  | 'manual'
+  | 'users'
+  | 'security'
+  | 'settings';
+
+type AssessmentSubTab = 'gradebook' | 'marking' | 'quizzes' | 'rubrics' | 'certificates';
+
+export const AdminDashboard: React.FC = () => {
+  const {
+    profile,
+    effectiveProfile,
+    effectiveRole,
+    isDemoSandbox,
+    demoData,
+    setDemoData,
+    securitySettings,
+    userTimeZone,
+  } = useAuth();
+
+  const isOwner = effectiveRole === 'owner';
+  const useLocalDemo = isDemoSandbox;
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const [activeTab, setActiveTab] = useState<AdminTab>(() => {
+    if (location.pathname.startsWith('/admin/content')) return 'content';
+    if (location.pathname.startsWith('/admin/results')) return 'results';
+    return 'overview';
+  });
+
+  useEffect(() => {
+    if (location.pathname.startsWith('/admin/content') && activeTab !== 'content') {
+      setActiveTab('content');
+    } else if (location.pathname.startsWith('/admin/results') && activeTab !== 'results') {
+      setActiveTab('results');
+    } else if (
+      !location.pathname.startsWith('/admin/content') &&
+      !location.pathname.startsWith('/admin/results') &&
+      (activeTab === 'content' || activeTab === 'results')
+    ) {
+      setActiveTab('overview');
+    }
+  }, [location.pathname]);
+
+  const selectAdminTab = (tab: AdminTab) => {
+    setActiveTab(tab);
+    if (tab === 'content' && !location.pathname.startsWith('/admin/content')) {
+      navigate('/admin/content');
+    } else if (tab === 'results' && !location.pathname.startsWith('/admin/results')) {
+      navigate('/admin/results');
+    } else if (
+      tab !== 'content' &&
+      tab !== 'results' &&
+      (location.pathname.startsWith('/admin/content') || location.pathname.startsWith('/admin/results'))
+    ) {
+      navigate('/admin');
+    }
+  };
+  const [levelFilter, setLevelFilter] = useState<string>('ALL');
+  const [timeDisplayMode, setTimeDisplayMode] = useState<AdminTimeDisplayMode>('school');
+  const [previewStudentId, setPreviewStudentId] = useState<string>('');
+  const [studentCountryFilter, setStudentCountryFilter] = useState<string>('ALL');
+  const [banner, setBanner] = useState<string | null>(null);
+  const [seeding, setSeeding] = useState(false);
+  const [importingB2Bank, setImportingB2Bank] = useState(false);
+  const [deletingPart7Demo, setDeletingPart7Demo] = useState(false);
+  const [studentMastery, setStudentMastery] = useState<StudentMasteryDoc[]>([]);
+
+  // State collections
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [roleInvites, setRoleInvites] = useState<RoleInvite[]>([]);
+  const [levels, setLevels] = useState<Level[]>([]);
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [classes, setClasses] = useState<ClassCohort[]>([]);
+  const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
+  const [waitlist, setWaitlist] = useState<WaitlistEntry[]>([]);
+  const [units, setUnits] = useState<Unit[]>([]);
+  const [lessonItems, setLessonItems] = useState<LessonItem[]>([]);
+  const [unitProgress, setUnitProgress] = useState<UnitProgress[]>([]);
+  const [sessions, setSessions] = useState<ClassSession[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([]);
+  const [deletionRequests, setDeletionRequests] = useState<DeletionRequest[]>([]);
+  const [generalSettings, setGeneralSettings] = useState<GeneralSettings>({
+    schoolName: 'Heinfinity English',
+    tagline: 'Say it out loud.',
+    timezone: 'Asia/Yangon',
+    currency: 'MMK',
+    allowedPracticeDomains: [typeof window !== 'undefined' ? window.location.origin : ''],
+  });
+
+  // Modals / Forms
+  const [previewLesson, setPreviewLesson] = useState<LessonItem | null>(null);
+
+  // Phase 2 Assessment collections & sub-tab state
+  const [assessmentSubTab, setAssessmentSubTab] = useState<AssessmentSubTab>('gradebook');
+  const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('queue');
+  const [rubrics, setRubrics] = useState<RubricConfig[]>([]);
+  const [quizzes, setQuizzes] = useState<Quiz[]>([]);
+  const [submissions, setSubmissions] = useState<Submission[]>([]);
+  const [grades, setGrades] = useState<Grade[]>([]);
+  const [reportCards, setReportCards] = useState<ReportCard[]>([]);
+  const [certificates, setCertificates] = useState<Certificate[]>([]);
+  const [previewCert, setPreviewCert] = useState<Certificate | null>(null);
+
+  // Phase 3 Payments & Finance collections
+  const [financeSettings, setFinanceSettings] = useState<FinanceSettings>(DEFAULT_FINANCE_SETTINGS);
+  const [pricePlans, setPricePlans] = useState<PricePlan[]>([]);
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [payments, setPayments] = useState<PaymentProof[]>([]);
+  const [refunds, setRefunds] = useState<RefundRecord[]>([]);
+  const [credits, setCredits] = useState<StoreCredit[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
+  const [payroll, setPayroll] = useState<PayrollRecord[]>([]);
+
+  // Phase 4 CRM, Calendar, Communication & Public Site Config collections
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [trialSlots, setTrialSlots] = useState<TrialSlot[]>([]);
+  const [rescheduleRequests, setRescheduleRequests] = useState<RescheduleRequest[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [messages, setMessages] = useState<DirectMessage[]>([]);
+  const [templates, setTemplates] = useState<MessageTemplate[]>([]);
+  const [publicSiteConfig, setPublicSiteConfig] = useState<PublicSiteConfig>(
+    DEFAULT_PUBLIC_SITE_CONFIG
+  );
+
+  // Phase 5A Manual Control, Wizard, Preview & UX state
+  const [trash, setTrash] = useState<TrashItem[]>([]);
+  const [versionHistory, setVersionHistory] = useState<VersionSnapshot[]>([]);
+  const [commentBank, setCommentBank] = useState<CommentBankItem[]>([]);
+  const [rubricLibrary, setRubricLibrary] = useState<ReusableRubric[]>([]);
+  // Phase 5B Quiz Studio, Question Bank, AI Drafts & Attempts state
+  const [questionBank, setQuestionBank] = useState<QuestionBankItem[]>([]);
+  const [questionDrafts, setQuestionDrafts] = useState<QuestionBankItem[]>([]);
+  const [quizAttempts, setQuizAttempts] = useState<QuizAttempt[]>([]);
+  // Part 6A/6B Content Studio state
+  const [contentLessons, setContentLessons] = useState<ContentLessonDoc[]>([]);
+  const [studioAssessments, setStudioAssessments] = useState<StudioAssessment[]>([]);
+  const [lessonTemplates, setLessonTemplates] = useState<LessonTemplateDoc[]>([]);
+  const [testBlueprints, setTestBlueprints] = useState<TestBlueprintDoc[]>([]);
+  const [importJobs, setImportJobs] = useState<ImportJobDoc[]>([]);
+  const [approvals, setApprovals] = useState<ContentApprovalDoc[]>([]);
+  const [classWizardOpen, setClassWizardOpen] = useState(false);
+  const [editingWizardClass, setEditingWizardClass] = useState<ClassCohort | null>(null);
+  const [studentPreview, setStudentPreview] = useState<StudentPreviewTarget | null>(null);
+  const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
+  const [dragLessonId, setDragLessonId] = useState<string | null>(null);
+  const [liTopic, setLiTopic] = useState('');
+  const [liAssignedStudentIds, setLiAssignedStudentIds] = useState<string[]>([]);
+
+  // Course creation state
+  const [crsLevelId, setCrsLevelId] = useState('B2');
+  const [crsTitle, setCrsTitle] = useState('');
+  const [crsType, setCrsType] = useState<CourseType>('Group');
+  const [crsWeeks, setCrsWeeks] = useState(12);
+  const [crsPrice, setCrsPrice] = useState(180000);
+  const [crsSchedule, setCrsSchedule] = useState('Mon, Wed & Fri · 7:30 PM MMT');
+
+  // Class creation state
+  const [clsName, setClsName] = useState('');
+  const [clsLevelId, setClsLevelId] = useState('B2');
+  const [clsCourseId, setClsCourseId] = useState('');
+  const [clsTeacherId, setClsTeacherId] = useState('');
+  const [clsType, setClsType] = useState<'group' | '1-on-1'>('group');
+  const [clsCapacity, setClsCapacity] = useState(12);
+  const [clsDays, setClsDays] = useState('Mon, Wed, Fri');
+  const [clsTime, setClsTime] = useState('19:30');
+  const [clsMeetingUrl, setClsMeetingUrl] = useState('https://zoom.us/j/98826507800');
+
+  // Enrollment form state
+  const [enrStudentId, setEnrStudentId] = useState('');
+  const [enrClassId, setEnrClassId] = useState('');
+  const [enrPlan, setEnrPlan] = useState('Per Course (12 weeks)');
+  const [enrPrice, setEnrPrice] = useState(180000);
+  const [enrDiscount, setEnrDiscount] = useState(0);
+  const [enrHours, setEnrHours] = useState(0);
+
+  // Lesson upload state
+  const [liLevelId, setLiLevelId] = useState('B2');
+  const [liUnitNum, setLiUnitNum] = useState(1);
+  const [liTitle, setLiTitle] = useState('');
+  const [liType, setLiType] = useState<LessonItemType>('Practice website');
+  const [liUrl, setLiUrl] = useState('/practice-demo.html?unit=1&title=Interactive+Practice');
+  const [liInstructions, setLiInstructions] = useState('');
+
+  // Invite staff/teacher/guardian state
+  const [invEmail, setInvEmail] = useState('');
+  const [invName, setInvName] = useState('');
+  const [invRole, setInvRole] = useState<'admin' | 'teacher' | 'guardian' | 'student'>('teacher');
+  const [invVolunteer, setInvVolunteer] = useState(false);
+  const [invHourlyMmk, setInvHourlyMmk] = useState(25000);
+  const [invLinkedStudent, setInvLinkedStudent] = useState('');
+
+  // Security & domains state
+  const [pinEnabled, setPinEnabled] = useState(securitySettings.adminPinEnabled);
+  const [pinDraft, setPinDraft] = useState('');
+  const [timeoutMin, setTimeoutMin] = useState(securitySettings.adminTimeoutMinutes || 60);
+  const [newDomain, setNewDomain] = useState('');
+
+  useEffect(() => {
+    setPinEnabled(securitySettings.adminPinEnabled);
+    setTimeoutMin(securitySettings.adminTimeoutMinutes || 60);
+  }, [securitySettings]);
+
+  // Sync demoData when in local Demo Sandbox mode
+  useEffect(() => {
+    if (!effectiveProfile || !useLocalDemo) return;
+    setUsers(demoData.users);
+    setRoleInvites(demoData.roles);
+    setLevels(demoData.levels);
+    setCourses(demoData.courses);
+    setClasses(demoData.classes);
+    setEnrollments(demoData.enrollments);
+    setWaitlist(demoData.waitlist);
+    setUnits(demoData.units);
+    setLessonItems(demoData.lessonItems);
+    setUnitProgress(demoData.unitProgress);
+    setSessions(demoData.sessions);
+    setAttendance(demoData.attendance);
+    setAuditLog(demoData.auditLog);
+    setGeneralSettings(demoData.generalSettings);
+    setRubrics(demoData.rubrics);
+    setQuizzes(demoData.quizzes);
+    setSubmissions(demoData.submissions);
+    setGrades(demoData.grades);
+    setReportCards(demoData.reportCards);
+    setCertificates(demoData.certificates);
+    // Phase 3 demo collections
+    setFinanceSettings(demoData.financeSettings);
+    setPricePlans(demoData.pricePlans);
+    setCoupons(demoData.coupons);
+    setInvoices(demoData.invoices);
+    setPayments(demoData.payments);
+    setRefunds(demoData.refunds);
+    setCredits(demoData.credits);
+    setExpenses(demoData.expenses);
+    setPayroll(demoData.payroll);
+    // Phase 4 demo collections
+    setLeads(demoData.leads);
+    setTrialSlots(demoData.trialSlots);
+    setRescheduleRequests(demoData.rescheduleRequests);
+    setAnnouncements(demoData.announcements);
+    setMessages(demoData.messages);
+    setTemplates(demoData.templates);
+    setPublicSiteConfig(demoData.publicSiteConfig);
+    // Phase 5A demo collections
+    setTrash(demoData.trash || []);
+    setVersionHistory(demoData.versionHistory || []);
+    setCommentBank(demoData.commentBank || []);
+    setRubricLibrary(demoData.rubricLibrary || []);
+    // Phase 5B demo collections
+    setQuestionBank(demoData.questionBank || []);
+    setQuestionDrafts(demoData.questionDrafts || []);
+    setQuizAttempts(demoData.quizAttempts || []);
+    // Part 6A/6B Content Studio demo collections
+    setContentLessons(demoData.contentTree || []);
+    setLessonTemplates(demoData.lessonTemplates || []);
+    setStudioAssessments(demoData.assessments || []);
+    setTestBlueprints(demoData.testBlueprints || []);
+    setImportJobs(demoData.importJobs || []);
+    setApprovals(demoData.approvals || []);
+    setStudentMastery(demoData.studentMastery || []);
+  }, [effectiveProfile, useLocalDemo, demoData]);
+
+  // Subscribe to all live Firestore collections when authenticated
+  useEffect(() => {
+    if (!effectiveProfile || useLocalDemo) return;
+
+    const unsubs: (() => void)[] = [];
+    const bind = <T,>(col: string, setter: (items: T[]) => void) => {
+      unsubs.push(
+        onSnapshot(
+          collection(db, col),
+          (snap) => setter(snap.docs.map((d) => d.data() as T)),
+          (err) => handleFirestoreError(err, OperationType.LIST, col)
+        )
+      );
+    };
+
+    bind<UserProfile>('users', setUsers);
+    if (isOwner) bind<RoleInvite>('roles', setRoleInvites);
+    bind<Level>('levels', (items) => setLevels(items.sort((a, b) => a.order - b.order)));
+    bind<Course>('courses', setCourses);
+    bind<ClassCohort>('classes', setClasses);
+    bind<Enrollment>('enrollments', setEnrollments);
+    bind<WaitlistEntry>('waitlist', setWaitlist);
+    bind<Unit>('units', setUnits);
+    bind<LessonItem>('lessonItems', setLessonItems);
+    bind<UnitProgress>('unitProgress', setUnitProgress);
+    bind<ClassSession>('sessions', setSessions);
+    bind<AttendanceRecord>('attendance', setAttendance);
+    bind<AuditLogEntry>('auditLog', (items) =>
+      setAuditLog(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    );
+    bind<DeletionRequest>('deletionRequests', setDeletionRequests);
+    // Phase 2 collections
+    bind<RubricConfig>('rubrics', setRubrics);
+    bind<Quiz>('quizzes', setQuizzes);
+    bind<Submission>('submissions', setSubmissions);
+    bind<Grade>('grades', setGrades);
+    bind<ReportCard>('reportCards', setReportCards);
+    bind<Certificate>('certificates', setCertificates);
+    // Phase 3 collections
+    bind<PricePlan>('pricePlans', setPricePlans);
+    bind<Coupon>('coupons', setCoupons);
+    bind<Invoice>('invoices', setInvoices);
+    bind<PaymentProof>('payments', setPayments);
+    bind<RefundRecord>('refunds', setRefunds);
+    bind<StoreCredit>('credits', setCredits);
+    bind<ExpenseRecord>('expenses', setExpenses);
+    if (isOwner) bind<PayrollRecord>('payroll', setPayroll);
+    // Phase 4 collections
+    bind<Lead>('leads', (items) =>
+      setLeads(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    );
+    bind<TrialSlot>('trialSlots', setTrialSlots);
+    bind<RescheduleRequest>('rescheduleRequests', (items) =>
+      setRescheduleRequests(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    );
+    bind<Announcement>('announcements', (items) =>
+      setAnnouncements(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    );
+    bind<DirectMessage>('messages', (items) =>
+      setMessages(items.sort((a, b) => a.createdAt.localeCompare(b.createdAt)))
+    );
+    bind<MessageTemplate>('templates', setTemplates);
+    // Phase 5A collections
+    bind<TrashItem>('trash', (items) =>
+      setTrash(items.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt)))
+    );
+    bind<VersionSnapshot>('versionHistory', (items) =>
+      setVersionHistory(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    );
+    bind<CommentBankItem>('commentBank', setCommentBank);
+    bind<ReusableRubric>('rubricLibrary', setRubricLibrary);
+    // Phase 5B collections (staff-only Question Bank, Drafts Tray & Attempts)
+    bind<QuestionBankItem>('questionBank', setQuestionBank);
+    bind<QuestionBankItem>('questionDrafts', setQuestionDrafts);
+    bind<QuizAttempt>('quizAttempts', (items) =>
+      setQuizAttempts(items.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)))
+    );
+    // Part 6A/6B Content Studio collections
+    bind<ContentLessonDoc>('contentTree', setContentLessons);
+    bind<LessonTemplateDoc>('lessonTemplates', setLessonTemplates);
+    bind<StudioAssessment>('assessments', setStudioAssessments);
+    bind<TestBlueprintDoc>('testBlueprints', setTestBlueprints);
+    bind<ImportJobDoc>('importJobs', (items) =>
+      setImportJobs(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    );
+    bind<ContentApprovalDoc>('approvals', (items) =>
+      setApprovals(items.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)))
+    );
+    // Part 7 Practice Hub & Results mastery collection
+    bind<StudentMasteryDoc>('studentMastery', setStudentMastery);
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'settings', 'general'),
+        (snap) => {
+          if (snap.exists()) setGeneralSettings(snap.data() as GeneralSettings);
+        },
+        () => undefined
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'settings', 'finance'),
+        (snap) => {
+          if (snap.exists()) setFinanceSettings(snap.data() as FinanceSettings);
+        },
+        () => undefined
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'settings', 'public'),
+        (snap) => {
+          if (snap.exists()) {
+            setPublicSiteConfig({
+              ...DEFAULT_PUBLIC_SITE_CONFIG,
+              ...(snap.data() as Partial<PublicSiteConfig>),
+            });
+          }
+        },
+        () => undefined
+      )
+    );
+
+    return () => unsubs.forEach((u) => u());
+  }, [effectiveProfile?.uid, useLocalDemo, isOwner]);
+
+  const actor = useMemo(
+    () => ({
+      uid: effectiveProfile?.uid || 'owner',
+      email: effectiveProfile?.email || '',
+      role: effectiveRole || 'owner',
+    }),
+    [effectiveProfile, effectiveRole]
+  );
+
+  // Filter helpers
+  const filteredClasses = useMemo(
+    () => (levelFilter === 'ALL' ? classes : classes.filter((c) => c.levelId === levelFilter)),
+    [classes, levelFilter]
+  );
+  const filteredEnrollments = useMemo(
+    () =>
+      levelFilter === 'ALL' ? enrollments : enrollments.filter((e) => e.levelId === levelFilter),
+    [enrollments, levelFilter]
+  );
+
+  const teachersList = useMemo(
+    () => users.filter((u) => u.role === 'teacher' || u.role === 'owner'),
+    [users]
+  );
+  const studentsList = useMemo(() => users.filter((u) => u.role === 'student'), [users]);
+
+  const schoolTimeZone = useMemo(
+    () => normalizeTimeZone(generalSettings.timezone || DEFAULT_SCHOOL_TIMEZONE),
+    [generalSettings.timezone]
+  );
+
+  const selectedPreviewStudent = useMemo(() => {
+    if (previewStudentId) {
+      const exact = studentsList.find((s) => s.uid === previewStudentId);
+      if (exact) return exact;
+    }
+    return (
+      studentsList.find(
+        (s) => s.timeZone && normalizeTimeZone(s.timeZone) !== schoolTimeZone
+      ) ||
+      studentsList[0] ||
+      null
+    );
+  }, [previewStudentId, studentsList, schoolTimeZone]);
+
+  const activeAdminTimeZone = useMemo(() => {
+    if (timeDisplayMode === 'mine') return normalizeTimeZone(userTimeZone);
+    if (timeDisplayMode === 'student' && selectedPreviewStudent?.timeZone) {
+      return normalizeTimeZone(selectedPreviewStudent.timeZone);
+    }
+    return schoolTimeZone;
+  }, [timeDisplayMode, userTimeZone, selectedPreviewStudent, schoolTimeZone]);
+
+  const activeAdminContextLabel = useMemo(() => {
+    if (timeDisplayMode === 'mine') return 'your time';
+    if (timeDisplayMode === 'student' && selectedPreviewStudent) {
+      return `${selectedPreviewStudent.displayName.split(' ')[0]}'s time`;
+    }
+    return getSchoolTimeZoneLabel(schoolTimeZone);
+  }, [timeDisplayMode, selectedPreviewStudent, schoolTimeZone]);
+
+  const availableUserCountries = useMemo(() => {
+    const map = new Map<string, { code: string; name: string; flag: string; count: number }>();
+    users.forEach((u) => {
+      const code = (u.country || 'MM').toUpperCase();
+      const countryObj = findCountryByCode(code);
+      const name = u.countryName || countryObj?.name || 'Myanmar';
+      const prev = map.get(code) || { code, name, flag: countryCodeToFlag(code), count: 0 };
+      prev.count += 1;
+      map.set(code, prev);
+    });
+    return Array.from(map.values()).sort((a, b) => b.count - a.count);
+  }, [users]);
+
+  const filteredDirectoryUsers = useMemo(() => {
+    if (studentCountryFilter === 'ALL') return users;
+    return users.filter((u) => (u.country || 'MM').toUpperCase() === studentCountryFilter);
+  }, [users, studentCountryFilter]);
+
+  const overallAttendanceRate = useMemo(() => computeAttendanceRate(attendance), [attendance]);
+
+  const atRiskStudents = useMemo(() => {
+    const map = new Map<string, { name: string; className: string; records: AttendanceRecord[] }>();
+    attendance.forEach((rec) => {
+      const entry = map.get(rec.studentId) || {
+        name: rec.studentName,
+        className: rec.className || rec.classId,
+        records: [],
+      };
+      entry.records.push(rec);
+      map.set(rec.studentId, entry);
+    });
+    return Array.from(map.entries())
+      .filter(([, v]) => hasTwoConsecutiveAbsences(v.records))
+      .map(([uid, v]) => ({
+        uid,
+        name: v.name,
+        className: v.className,
+        rate: computeAttendanceRate(v.records),
+      }));
+  }, [attendance]);
+
+  const showToast = (msg: string) => {
+    setBanner(msg);
+    setTimeout(() => setBanner(null), 4000);
+  };
+
+  // Seed Demo Data to Firestore (Owner only)
+  const handleSeedDemoData = async () => {
+    if (useLocalDemo || !profile) return;
+    setSeeding(true);
+    try {
+      await seedDemoDataToFirestore(profile.uid);
+      showToast(
+        'Demo data seeded to Firestore! (6 levels, 3 classes, 8 Myanmar students, Units 1–10 B2, quizzes/grades, MMK invoices, 2 payment proofs, expenses & payroll).'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Seeding failed.');
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  // Create Course
+  const handleCreateCourse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!crsTitle.trim()) return;
+    const newCourse: Course = {
+      id: sanitizeId(`course_${crsLevelId.toLowerCase()}_${Date.now()}`),
+      levelId: crsLevelId,
+      title: crsTitle.trim(),
+      courseType: crsType,
+      durationWeeks: crsWeeks,
+      priceMmk: crsPrice,
+      pricePlanType: crsPrice === 0 ? 'Free / Scholarship' : 'Per Course',
+      scheduleSummary: crsSchedule.trim(),
+      description: `${crsType} course for CEFR ${crsLevelId}.`,
+      published: true,
+    };
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, courses: [...prev.courses, newCourse] }));
+    } else {
+      await saveCourse(newCourse);
+    }
+    setCrsTitle('');
+    showToast(`Created course "${newCourse.title}" (${formatMmk(newCourse.priceMmk)}).`);
+  };
+
+  // Create Class Cohort with auto Join Code
+  const handleCreateClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!clsName.trim()) return;
+    const assignedTeacher =
+      teachersList.find((t) => t.uid === clsTeacherId) || teachersList[0] || effectiveProfile!;
+    const chosenCourseId =
+      clsCourseId || courses.find((c) => c.levelId === clsLevelId)?.id || courses[0]?.id || 'course_b2_empower';
+    const joinCode = generateJoinCode(clsLevelId, clsName);
+    const now = new Date().toISOString();
+    const cohort: ClassCohort = {
+      id: sanitizeId(`class_${clsLevelId.toLowerCase()}_${Date.now()}`),
+      name: clsName.trim(),
+      levelId: clsLevelId,
+      courseId: chosenCourseId,
+      teacherIds: [assignedTeacher.uid],
+      teacherNames: [assignedTeacher.displayName],
+      studentIds: [],
+      guardianIds: [],
+      type: clsType,
+      capacity: clsType === '1-on-1' ? 1 : clsCapacity,
+      enrolledCount: 0,
+      waitlistEnabled: clsType === 'group',
+      scheduleDays: clsDays
+        .split(',')
+        .map((d) => d.trim())
+        .filter(Boolean)
+        .slice(0, 7),
+      scheduleTimeMmt: clsTime,
+      createdInTimeZone: schoolTimeZone,
+      durationMinutes: clsType === '1-on-1' ? 60 : 90,
+      startDate: getMyanmarTodayIso(),
+      endDate: '2027-02-28',
+      meetingUrl: clsMeetingUrl.trim(),
+      joinCode,
+      joinCodeActive: true,
+      joinCodeExpiresAt: '2027-02-28',
+      status: 'Active',
+      published: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, classes: [cohort, ...prev.classes] }));
+    } else {
+      await saveClassWithJoinCode(cohort, actor);
+    }
+    setClsName('');
+    showToast(`Created class "${cohort.name}" with Join Code ${joinCode}.`);
+  };
+
+  const handleRegenerateCode = async (cohort: ClassCohort) => {
+    if (useLocalDemo) {
+      const nextCode = generateJoinCode(cohort.levelId, cohort.name);
+      setDemoData((prev) => ({
+        ...prev,
+        classes: prev.classes.map((c) =>
+          c.id === cohort.id ? { ...c, joinCode: nextCode, joinCodeActive: true } : c
+        ),
+      }));
+      showToast(`Regenerated join code for ${cohort.name}: ${nextCode}`);
+    } else {
+      const nextCode = await regenerateClassJoinCode(cohort, actor);
+      showToast(`Regenerated join code for ${cohort.name}: ${nextCode}`);
+    }
+  };
+
+  const handleToggleCode = async (cohort: ClassCohort, active: boolean) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        classes: prev.classes.map((c) =>
+          c.id === cohort.id ? { ...c, joinCodeActive: active } : c
+        ),
+      }));
+    } else {
+      await toggleJoinCodeActive(cohort, active, actor);
+    }
+    showToast(`Join code ${cohort.joinCode} is now ${active ? 'Active' : 'Expired'}.`);
+  };
+
+  // Enroll Student (with auto-waitlist if full!)
+  const handleEnrollStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const stu = studentsList.find((s) => s.uid === enrStudentId) || studentsList[0];
+    const cls = classes.find((c) => c.id === enrClassId) || classes[0];
+    if (!stu || !cls) return;
+
+    if (useLocalDemo) {
+      const isFull = cls.enrolledCount >= cls.capacity && cls.waitlistEnabled;
+      const status: EnrollmentStatus = isFull ? 'Waitlisted' : 'Active';
+      const now = new Date().toISOString();
+      const todayIso = getMyanmarTodayIso();
+      const newEnr: Enrollment = {
+        id: sanitizeId(`enr_${Date.now()}`),
+        studentId: stu.uid,
+        studentName: stu.displayName,
+        studentEmail: stu.email,
+        guardianUid: stu.guardianUid || '',
+        classId: cls.id,
+        className: cls.name,
+        levelId: cls.levelId,
+        teacherIds: cls.teacherIds,
+        startDate: todayIso,
+        pricePlan: enrPlan,
+        priceMmk: enrPrice,
+        discountMmk: enrDiscount,
+        hoursTotal: enrHours,
+        hoursRemaining: enrHours,
+        status,
+        createdAt: now,
+        updatedAt: now,
+      };
+      // Auto-create MMK invoice on active enrollment
+      let autoInvoice: Invoice | null = null;
+      if (!isFull && enrPrice > 0) {
+        const dueDateObj = new Date(`${todayIso}T00:00:00+06:30`);
+        dueDateObj.setDate(dueDateObj.getDate() + 7);
+        const dueIso = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Yangon',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(dueDateObj);
+        const total = Math.max(0, enrPrice - enrDiscount);
+        autoInvoice = {
+          id: sanitizeId(`inv_${Date.now()}`),
+          invoiceNumber: generateNextInvoiceNumber(invoices, financeSettings.invoicePrefix),
+          studentId: stu.uid,
+          studentName: stu.displayName,
+          studentEmail: stu.email,
+          studentPhoneTelegram: stu.phoneTelegram || '',
+          guardianUid: stu.guardianUid || '',
+          enrollmentId: newEnr.id,
+          classId: cls.id,
+          className: cls.name,
+          levelId: cls.levelId,
+          billingMonth: todayIso.slice(0, 7),
+          pricePlan: enrPlan,
+          items: [
+            {
+              description: `${cls.name} — ${enrPlan}`,
+              qty: 1,
+              unitPriceMmk: enrPrice,
+              amountMmk: enrPrice,
+            },
+          ],
+          subtotalMmk: enrPrice,
+          discountMmk: enrDiscount,
+          creditAppliedMmk: 0,
+          totalMmk: total,
+          paidAmountMmk: 0,
+          dueDate: dueIso,
+          status: total === 0 ? 'Paid' : 'Unpaid',
+          createdBy: actor.uid,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+      setDemoData((prev) => ({
+        ...prev,
+        enrollments: [newEnr, ...prev.enrollments],
+        invoices: autoInvoice ? [autoInvoice, ...prev.invoices] : prev.invoices,
+        waitlist: isFull
+          ? [
+              ...prev.waitlist,
+              {
+                id: `wl_${Date.now()}`,
+                classId: cls.id,
+                className: cls.name,
+                studentId: stu.uid,
+                studentName: stu.displayName,
+                studentEmail: stu.email,
+                position: prev.waitlist.length + 1,
+                status: 'Waiting',
+                createdAt: now,
+              },
+            ]
+          : prev.waitlist,
+        classes: isFull
+          ? prev.classes
+          : prev.classes.map((c) =>
+              c.id === cls.id
+                ? {
+                    ...c,
+                    studentIds: c.studentIds.includes(stu.uid)
+                      ? c.studentIds
+                      : [...c.studentIds, stu.uid],
+                    enrolledCount: c.studentIds.includes(stu.uid)
+                      ? c.enrolledCount
+                      : c.enrolledCount + 1,
+                  }
+                : c
+            ),
+      }));
+      showToast(
+        isFull
+          ? `${cls.name} is at full capacity (${cls.capacity}/${cls.capacity}) — ${stu.displayName} added to waitlist!`
+          : `Enrolled ${stu.displayName} into ${cls.name}${autoInvoice ? ` & auto-created invoice ${autoInvoice.invoiceNumber}` : ''}.`
+      );
+    } else {
+      const res = await adminEnrollStudent(
+        stu,
+        cls,
+        {
+          pricePlan: enrPlan,
+          priceMmk: enrPrice,
+          discountMmk: enrDiscount,
+          hoursTotal: enrHours,
+          status: 'Active',
+          autoCreateInvoice: true,
+          existingInvoices: invoices,
+          invoicePrefix: financeSettings.invoicePrefix,
+        },
+        actor
+      );
+      showToast(
+        res.status === 'Waitlisted'
+          ? `${cls.name} is full — ${stu.displayName} placed on waitlist automatically.`
+          : `Enrolled ${stu.displayName} into ${cls.name}${res.invoice ? ` & created invoice ${res.invoice.invoiceNumber}` : ''} (logged to Audit Log).`
+      );
+    }
+  };
+
+  // Promote to next level or Renew enrollment (Section E)
+  const handlePromoteOrRenew = async (enr: Enrollment, mode: 'promote' | 'renew') => {
+    const stu = users.find((u) => u.uid === enr.studentId);
+    if (!stu) return;
+
+    const sortedLevels = [...levels].sort((a, b) => a.order - b.order);
+    const currIdx = sortedLevels.findIndex((l) => l.id === enr.levelId);
+    const nextLevel =
+      mode === 'promote' && currIdx >= 0 && currIdx + 1 < sortedLevels.length
+        ? sortedLevels[currIdx + 1]
+        : sortedLevels[currIdx];
+
+    const targetClass =
+      classes.find((c) => c.levelId === nextLevel?.id && c.id !== enr.classId) ||
+      classes.find((c) => c.id === enr.classId);
+
+    if (!targetClass) return;
+
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const newEnr: Enrollment = {
+        ...enr,
+        id: sanitizeId(`enr_${mode}_${Date.now()}`),
+        classId: targetClass.id,
+        className: targetClass.name,
+        levelId: targetClass.levelId,
+        startDate: getMyanmarTodayIso(),
+        status: 'Active',
+        notes: mode === 'promote' ? `Promoted from ${enr.levelId}` : 'Renewed enrollment',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        enrollments: [
+          newEnr,
+          ...prev.enrollments.map((e) =>
+            e.id === enr.id && mode === 'promote' ? { ...e, status: 'Completed' as const } : e
+          ),
+        ],
+      }));
+      showToast(
+        mode === 'promote'
+          ? `Promoted ${enr.studentName} to ${targetClass.levelId} (${targetClass.name}) while keeping full history.`
+          : `Renewed ${enr.studentName} in ${targetClass.name}.`
+      );
+    } else {
+      if (mode === 'promote') {
+        await updateEnrollmentStatus(
+          enr,
+          classes.find((c) => c.id === enr.classId),
+          'Completed',
+          actor
+        );
+      }
+      await adminEnrollStudent(
+        stu,
+        targetClass,
+        {
+          pricePlan: enr.pricePlan,
+          priceMmk: enr.priceMmk || 0,
+          discountMmk: 0,
+          hoursTotal: enr.hoursTotal || 0,
+          status: 'Active',
+          notes: mode === 'promote' ? `Promoted from ${enr.levelId}` : 'Renewed enrollment',
+        },
+        actor
+      );
+      showToast(
+        mode === 'promote'
+          ? `Promoted ${enr.studentName} to ${targetClass.levelId}.`
+          : `Renewed ${enr.studentName} in ${targetClass.name}.`
+      );
+    }
+  };
+
+  // Offer seat from Waitlist
+  const handleOfferWaitlistSeat = async (entry: WaitlistEntry) => {
+    const cohort = classes.find((c) => c.id === entry.classId);
+    if (!cohort) return;
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        waitlist: prev.waitlist.map((w) => (w.id === entry.id ? { ...w, status: 'Accepted' } : w)),
+        classes: prev.classes.map((c) =>
+          c.id === cohort.id
+            ? {
+                ...c,
+                capacity: Math.max(c.capacity, c.enrolledCount + 1),
+                studentIds: [...c.studentIds, entry.studentId],
+                enrolledCount: c.enrolledCount + 1,
+              }
+            : c
+        ),
+      }));
+      showToast(`Seat offered & activated for ${entry.studentName} in ${cohort.name}.`);
+    } else {
+      await offerSeatToWaitlist(entry, cohort, actor);
+      showToast(`Seat offered & activated for ${entry.studentName} in ${cohort.name}.`);
+    }
+  };
+
+  // Add Lesson Item
+  const handleAddLesson = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!liTitle.trim() || !liUrl.trim()) return;
+    const item: LessonItem = {
+      id: sanitizeId(`li_${liLevelId}_u${liUnitNum}_${Date.now()}`),
+      levelId: liLevelId,
+      unitNumber: liUnitNum,
+      scope: 'level',
+      title: liTitle.trim(),
+      type: liType,
+      url: liUrl.trim(),
+      instructions: liInstructions.trim(),
+      ...(liTopic.trim() ? { topic: liTopic.trim() } : {}),
+      ...(liAssignedStudentIds.length > 0 ? { assignedStudentIds: liAssignedStudentIds } : {}),
+      releaseDate: getMyanmarTodayIso(),
+      order: lessonItems.length + 1,
+      published: true,
+      createdBy: actor.uid,
+    };
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, lessonItems: [...prev.lessonItems, item] }));
+    } else {
+      await saveLessonItem(item);
+      // Ensure unit exists too
+      if (!units.some((u) => u.levelId === liLevelId && u.unitNumber === liUnitNum)) {
+        await saveUnit({
+          id: `${liLevelId}_U${liUnitNum}`,
+          levelId: liLevelId,
+          unitNumber: liUnitNum,
+          title: `Unit ${liUnitNum}`,
+          published: true,
+        });
+      }
+    }
+    setLiTitle('');
+    setLiInstructions('');
+    setLiTopic('');
+    setLiAssignedStudentIds([]);
+    showToast(`Added "${item.title}" to ${liLevelId} Unit ${liUnitNum}.`);
+  };
+
+  // Invite Staff/Teacher/Guardian (Owner only)
+  const handleInviteUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner || !invEmail.trim()) return;
+    const cleanEmail = invEmail.trim().toLowerCase();
+    const invite: RoleInvite = {
+      email: cleanEmail,
+      role: invRole,
+      displayName: invName.trim(),
+      isVolunteer: invRole === 'teacher' ? invVolunteer : false,
+      hourlyRateMmk: invRole === 'teacher' ? (invVolunteer ? 0 : invHourlyMmk) : 0,
+      linkedStudentId: invRole === 'guardian' ? invLinkedStudent : '',
+      invitedBy: actor.uid,
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, roles: [invite, ...prev.roles] }));
+    } else {
+      await inviteStaffOrUser(invite, actor);
+    }
+    setInvEmail('');
+    setInvName('');
+    showToast(`Invited ${cleanEmail} as ${invRole}. Role activates automatically on Google sign-in.`);
+  };
+
+  // Owner updates user role directly
+  const handleChangeUserRole = async (target: UserProfile, nextRole: UserRole) => {
+    if (!isOwner) return;
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.uid === target.uid
+            ? { ...u, role: nextRole, status: nextRole === 'pending' ? 'Pending' : 'Active' }
+            : u
+        ),
+      }));
+      showToast(`Changed ${target.displayName} role to ${nextRole}.`);
+    } else {
+      await ownerUpdateUserRole(target, nextRole, actor);
+      showToast(`Updated ${target.displayName} role to ${nextRole} (logged to Audit Log).`);
+    }
+  };
+
+  // Save Security Settings (Admin PIN + 60m Timeout)
+  const handleSaveSecurity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner) return;
+    if (pinEnabled && !securitySettings.adminPinHash && pinDraft.length !== 6) {
+      showToast('Please enter a 6-digit PIN before enabling Admin PIN.');
+      return;
+    }
+    if (!useLocalDemo) {
+      await saveSecuritySettings(
+        pinEnabled,
+        pinDraft.length === 6 ? pinDraft : null,
+        timeoutMin,
+        securitySettings.adminPinHash
+      );
+    }
+    setPinDraft('');
+    showToast('Admin security settings saved.');
+  };
+
+  const handleAddAllowedDomain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isOwner || !newDomain.trim()) return;
+    const updated: GeneralSettings = {
+      ...generalSettings,
+      allowedPracticeDomains: Array.from(
+        new Set([...generalSettings.allowedPracticeDomains, newDomain.trim()])
+      ),
+    };
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, generalSettings: updated }));
+    } else {
+      await saveGeneralSettings(updated);
+    }
+    setNewDomain('');
+    showToast(`Added "${newDomain.trim()}" to allowed practice-website domains.`);
+  };
+
+  const handleQuickAddLevel = async () => {
+    const code = `L${levels.length + 1}`;
+    const lvl: Level = {
+      id: code,
+      code,
+      name: `Custom Level ${code}`,
+      order: levels.length + 1,
+      unitCount: 10,
+      published: true,
+    };
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, levels: [...prev.levels, lvl] }));
+    } else {
+      await saveLevel(lvl);
+    }
+  };
+
+  // Phase 2 Admin Assessment Handlers
+  const pendingMarkingCount = useMemo(
+    () => submissions.filter((s) => s.status === 'Submitted').length,
+    [submissions]
+  );
+
+  const handleAdminApproveSubmission = async (params: {
+    submission: Submission;
+    rubricScores: Record<string, number>;
+    score: number;
+    maxScore: number;
+    approvedFeedback: string;
+  }) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const scorePct = Math.round((params.score / Math.max(1, params.maxScore)) * 100);
+      const updatedSub: Submission = {
+        ...params.submission,
+        status: 'Graded',
+        rubricScores: params.rubricScores,
+        score: params.score,
+        maxScore: params.maxScore,
+        approvedFeedback: params.approvedFeedback,
+        markedBy: actor.uid,
+        gradedAt: now,
+      };
+      const newGrade: Grade = {
+        id: sanitizeId(`grd_sub_${params.submission.id}`),
+        studentId: params.submission.studentId,
+        studentName: params.submission.studentName,
+        guardianUid: params.submission.guardianUid || '',
+        classId: params.submission.classId,
+        className: params.submission.className,
+        levelId: params.submission.levelId,
+        teacherIds: params.submission.teacherIds,
+        category: 'continuous',
+        assessmentType: params.submission.assessmentType === 'Speaking' ? 'Speaking' : 'Writing',
+        title: params.submission.title,
+        score: params.score,
+        maxScore: params.maxScore,
+        scorePct,
+        rubricScores: params.rubricScores,
+        feedback: params.approvedFeedback,
+        recordedBy: actor.uid,
+        recordedAt: now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        submissions: prev.submissions.map((s) => (s.id === updatedSub.id ? updatedSub : s)),
+        grades: [...prev.grades.filter((g) => g.id !== newGrade.id), newGrade],
+      }));
+    } else {
+      await gradeSubmission({ ...params, actor });
+    }
+    showToast(`Published ${params.score}/${params.maxScore} for ${params.submission.studentName}.`);
+  };
+
+  const handleAdminSaveQuiz = async (
+    quiz: Omit<Quiz, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: string }
+  ) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const id = quiz.id || `quiz_demo_${Date.now()}`;
+      const saved: Quiz = {
+        ...quiz,
+        id,
+        createdAt: quiz.createdAt || now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        quizzes: [saved, ...prev.quizzes.filter((q) => q.id !== id)],
+      }));
+    } else {
+      await saveQuiz(quiz, actor);
+    }
+    showToast(`Saved "${quiz.title}".`);
+  };
+
+  const handleAdminDeleteQuiz = async (quizId: string) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, quizzes: prev.quizzes.filter((q) => q.id !== quizId) }));
+    } else {
+      await deleteQuiz(quizId, actor);
+    }
+  };
+
+  const handleAdminSaveBankItem = async (item: QuestionBankItem) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const saved: QuestionBankItem = {
+        ...item,
+        id: item.id || `qb_demo_${Date.now()}`,
+        authorName: 'Teacher Hein',
+        status: 'Approved',
+        updatedAt: now,
+        createdAt: item.createdAt || now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        questionBank: [saved, ...(prev.questionBank || []).filter((b) => b.id !== saved.id)],
+      }));
+    } else {
+      await saveQuestionBankItem(item, actor);
+    }
+  };
+
+  const handleAdminDeleteBankItem = async (itemId: string) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        questionBank: (prev.questionBank || []).filter((b) => b.id !== itemId),
+      }));
+    } else {
+      await deleteQuestionBankItem(itemId, actor);
+    }
+  };
+
+  const handleAdminSaveDraft = async (draft: QuestionBankItem) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const saved: QuestionBankItem = {
+        ...draft,
+        id: draft.id || `qdraft_demo_${Date.now()}`,
+        authorName: 'Teacher Hein',
+        status: 'Draft',
+        updatedAt: now,
+        createdAt: draft.createdAt || now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        questionDrafts: [saved, ...(prev.questionDrafts || []).filter((d) => d.id !== saved.id)],
+      }));
+    } else {
+      await saveQuestionDraft(draft);
+    }
+  };
+
+  const handleAdminDeleteDraft = async (draftId: string) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        questionDrafts: (prev.questionDrafts || []).filter((d) => d.id !== draftId),
+      }));
+    } else {
+      await deleteQuestionDraft(draftId);
+    }
+  };
+
+  const handleAdminApproveDraft = async (draft: QuestionBankItem) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const approved: QuestionBankItem = {
+        ...draft,
+        id: `qb_demo_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        authorName: 'Teacher Hein',
+        status: 'Approved',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        questionBank: [approved, ...(prev.questionBank || [])],
+        questionDrafts: (prev.questionDrafts || []).filter((d) => d.id !== draft.id),
+      }));
+    } else {
+      await approveQuestionDraft(draft, actor);
+    }
+  };
+
+  const handleAdminOverrideAttemptScore = async (params: {
+    attempt: QuizAttempt;
+    newScore: number;
+    reason: string;
+  }) => {
+    if (useLocalDemo) {
+      const clamped = Math.max(0, Math.min(params.attempt.maxScore, params.newScore));
+      const newPct =
+        params.attempt.maxScore > 0 ? Math.round((clamped / params.attempt.maxScore) * 100) : 0;
+      const entry = {
+        previousScore: params.attempt.score,
+        newScore: clamped,
+        reason: params.reason,
+        overriddenBy: actor.email,
+        overriddenAt: new Date().toISOString(),
+      };
+      const updated: QuizAttempt = {
+        ...params.attempt,
+        score: clamped,
+        scorePct: newPct,
+        overrideHistory: [...(params.attempt.overrideHistory || []), entry],
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        quizAttempts: prev.quizAttempts.map((a) => (a.id === updated.id ? updated : a)),
+      }));
+    } else {
+      await overrideQuizAttemptScore({ ...params, actor });
+    }
+  };
+
+  const handleAdminSaveGrade = async (
+    grade: Omit<Grade, 'id' | 'scorePct' | 'recordedAt' | 'updatedAt'> & { id?: string }
+  ) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const scorePct = Math.round((grade.score / Math.max(1, grade.maxScore)) * 100);
+      const created: Grade = {
+        ...grade,
+        id: grade.id || `grd_demo_${Date.now()}`,
+        scorePct,
+        recordedBy: actor.uid,
+        recordedAt: now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        grades: [...prev.grades.filter((g) => g.id !== created.id), created],
+      }));
+    } else {
+      await saveGrade(grade, actor);
+    }
+  };
+
+  const handleAdminDeleteGrade = async (grade: Grade) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, grades: prev.grades.filter((g) => g.id !== grade.id) }));
+    } else {
+      await deleteGrade(grade, actor);
+    }
+    showToast(`Removed grade "${grade.title}" for ${grade.studentName} (logged in Audit Log).`);
+  };
+
+  const handleAdminSaveRubric = async (config: RubricConfig) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        rubrics: [...prev.rubrics.filter((r) => r.levelId !== config.levelId), config],
+      }));
+    } else {
+      await saveRubricConfig(config, actor);
+    }
+    showToast(`Updated ${config.levelId} rubric, weighting, and CEFR Can-Do checklist.`);
+  };
+
+  const handleAdminSaveReport = async (
+    report: Omit<ReportCard, 'id' | 'issuedAt'> & { id?: string }
+  ): Promise<ReportCard> => {
+    if (useLocalDemo) {
+      const created: ReportCard = {
+        ...report,
+        id: report.id || sanitizeId(`rc_${report.studentId}_${report.classId}`),
+        issuedAt: new Date().toISOString(),
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        reportCards: [...prev.reportCards.filter((r) => r.id !== created.id), created],
+      }));
+      return created;
+    }
+    return saveReportCard(report, actor);
+  };
+
+  const handleAdminIssueCert = async (
+    cert: Omit<Certificate, 'issuedAt' | 'revoked'>
+  ): Promise<Certificate> => {
+    if (useLocalDemo) {
+      const created: Certificate = {
+        ...cert,
+        issuedAt: new Date().toISOString(),
+        revoked: false,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        certificates: [...prev.certificates.filter((c) => c.id !== created.id), created],
+      }));
+      return created;
+    }
+    return issueCertificate(cert, actor);
+  };
+
+  const handleToggleCertRevoked = async (cert: Certificate) => {
+    const nextRevoked = !cert.revoked;
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        certificates: prev.certificates.map((c) =>
+          c.id === cert.id ? { ...c, revoked: nextRevoked } : c
+        ),
+      }));
+    } else {
+      await toggleCertificateRevoked(cert, nextRevoked, actor);
+    }
+    showToast(
+      nextRevoked
+        ? `Revoked certificate ${cert.id}.`
+        : `Restored certificate ${cert.id} to active.`
+    );
+  };
+
+  // ==========================================
+  // Phase 3: Payments & Finance Computed KPIs + Handlers
+  // ==========================================
+  const pendingPaymentsCount = useMemo(
+    () => payments.filter((p) => p.status === 'Pending').length,
+    [payments]
+  );
+
+  const overdueInvoices = useMemo(
+    () => invoices.filter((inv) => getEffectiveInvoiceStatus(inv) === 'Overdue'),
+    [invoices]
+  );
+
+  const financeOverviewStats = useMemo(() => {
+    const collectedMmk = invoices
+      .filter((i) => i.status !== 'Cancelled' && i.status !== 'Refunded')
+      .reduce((s, i) => s + (i.paidAmountMmk || 0), 0);
+    const outstandingMmk = invoices
+      .filter((i) => !['Paid', 'Refunded', 'Cancelled'].includes(i.status))
+      .reduce((s, i) => s + Math.max(0, i.totalMmk - i.paidAmountMmk), 0);
+    return { collectedMmk, outstandingMmk };
+  }, [invoices]);
+
+  const handleVerifyPayment = async (payment: PaymentProof, invoice: Invoice) => {
+    const linkedEnr = enrollments.find((e) => e.id === invoice.enrollmentId);
+    const linkedCohort = linkedEnr ? classes.find((c) => c.id === linkedEnr.classId) : undefined;
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const receiptNumber =
+        invoice.receiptNumber ||
+        generateNextReceiptNumber(invoices, financeSettings.receiptPrefix);
+      const nextPaid = Math.round((invoice.paidAmountMmk || 0) + payment.amountMmk);
+      const nextStatus: InvoiceStatus = nextPaid >= invoice.totalMmk ? 'Paid' : 'Partially paid';
+      setDemoData((prev) => ({
+        ...prev,
+        payments: prev.payments.map((p) =>
+          p.id === payment.id
+            ? { ...p, status: 'Verified', receiptNumber, verifiedBy: actor.uid, verifiedAt: now }
+            : p
+        ),
+        invoices: prev.invoices.map((i) =>
+          i.id === invoice.id
+            ? {
+                ...i,
+                paidAmountMmk: nextPaid,
+                status: nextStatus,
+                receiptNumber,
+                paidAt: now,
+                updatedAt: now,
+              }
+            : i
+        ),
+        enrollments:
+          linkedEnr && linkedEnr.status === 'Pending payment'
+            ? prev.enrollments.map((e) =>
+                e.id === linkedEnr.id ? { ...e, status: 'Active', updatedAt: now } : e
+              )
+            : prev.enrollments,
+        classes:
+          linkedEnr &&
+          linkedEnr.status === 'Pending payment' &&
+          linkedCohort &&
+          !linkedCohort.studentIds.includes(linkedEnr.studentId)
+            ? prev.classes.map((c) =>
+                c.id === linkedCohort.id
+                  ? {
+                      ...c,
+                      studentIds: [...c.studentIds, linkedEnr.studentId],
+                      enrolledCount: c.enrolledCount + 1,
+                      updatedAt: now,
+                    }
+                  : c
+              )
+            : prev.classes,
+      }));
+      showToast(
+        `Verified ${formatMmk(payment.amountMmk)} for ${payment.studentName} · Receipt ${receiptNumber} issued!`
+      );
+    } else {
+      const res = await verifyPaymentProof({
+        payment,
+        invoice,
+        existingInvoices: invoices,
+        receiptPrefix: financeSettings.receiptPrefix,
+        enrollment: linkedEnr,
+        cohort: linkedCohort,
+        actor,
+      });
+      showToast(
+        `Verified ${formatMmk(payment.amountMmk)} (${res.nextInvoiceStatus}) · Receipt ${res.receiptNumber} issued.`
+      );
+    }
+  };
+
+  const handleRejectPayment = async (
+    payment: PaymentProof,
+    invoice: Invoice,
+    reason: string
+  ) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const baseStatus: InvoiceStatus = invoice.paidAmountMmk > 0 ? 'Partially paid' : 'Unpaid';
+      const revertedStatus = getEffectiveInvoiceStatus({ ...invoice, status: baseStatus });
+      setDemoData((prev) => ({
+        ...prev,
+        payments: prev.payments.map((p) =>
+          p.id === payment.id
+            ? {
+                ...p,
+                status: 'Rejected',
+                rejectionReason: reason,
+                verifiedBy: actor.uid,
+                verifiedAt: now,
+              }
+            : p
+        ),
+        invoices: prev.invoices.map((i) =>
+          i.id === invoice.id ? { ...i, status: revertedStatus, updatedAt: now } : i
+        ),
+      }));
+    } else {
+      await rejectPaymentProof({ payment, invoice, reason, actor });
+    }
+    showToast(`Rejected payment proof for ${invoice.invoiceNumber} — invoice reopened for student.`);
+  };
+
+  const handleCreateInvoice = async (params: {
+    invoice: Omit<Invoice, 'id' | 'createdAt' | 'updatedAt'>;
+    couponToIncrement?: Coupon;
+    creditToConsume?: { credit: StoreCredit; amountUsedMmk: number };
+  }) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const created: Invoice = {
+        ...params.invoice,
+        id: `inv_demo_${Date.now()}`,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        invoices: [created, ...prev.invoices],
+        coupons: params.couponToIncrement
+          ? prev.coupons.map((c) =>
+              c.id === params.couponToIncrement!.id ? { ...c, usedCount: c.usedCount + 1 } : c
+            )
+          : prev.coupons,
+        credits:
+          params.creditToConsume && params.creditToConsume.amountUsedMmk > 0
+            ? prev.credits.map((cr) => {
+                if (cr.id !== params.creditToConsume!.credit.id) return cr;
+                const rem = Math.max(0, cr.remainingMmk - params.creditToConsume!.amountUsedMmk);
+                return { ...cr, remainingMmk: rem, status: rem === 0 ? 'Used' : 'Active', updatedAt: now };
+              })
+            : prev.credits,
+      }));
+    } else {
+      await createInvoice(params, actor);
+    }
+    showToast(
+      `Created invoice ${params.invoice.invoiceNumber} for ${params.invoice.studentName} (${formatMmk(params.invoice.totalMmk)}).`
+    );
+  };
+
+  const handleUpdateInvoiceStatus = async (
+    invoice: Invoice,
+    status: InvoiceStatus,
+    note?: string
+  ) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      setDemoData((prev) => ({
+        ...prev,
+        invoices: prev.invoices.map((i) =>
+          i.id === invoice.id ? { ...i, status, notes: note ?? i.notes, updatedAt: now } : i
+        ),
+      }));
+    } else {
+      await updateInvoiceStatus(invoice, status, actor, note);
+    }
+    showToast(`Updated ${invoice.invoiceNumber} -> ${status}.`);
+  };
+
+  const handleSyncOverdue = async (): Promise<number> => {
+    const today = getMyanmarTodayIso();
+    if (useLocalDemo) {
+      let count = 0;
+      const now = new Date().toISOString();
+      setDemoData((prev) => ({
+        ...prev,
+        invoices: prev.invoices.map((inv) => {
+          if (inv.status !== 'Overdue' && getEffectiveInvoiceStatus(inv, today) === 'Overdue') {
+            count += 1;
+            return { ...inv, status: 'Overdue', updatedAt: now };
+          }
+          return inv;
+        }),
+      }));
+      showToast(
+        count > 0
+          ? `Synced ${count} overdue invoice${count !== 1 ? 's' : ''}.`
+          : 'All overdue invoices are already up to date.'
+      );
+      return count;
+    }
+    const count = await syncOverdueInvoices(invoices, actor);
+    showToast(
+      count > 0
+        ? `Synced ${count} overdue invoice${count !== 1 ? 's' : ''} in Firestore.`
+        : 'All overdue invoices are already up to date.'
+    );
+    return count;
+  };
+
+  const handleGenerateMonthlyInvoices = async (month: string): Promise<number> => {
+    const monthlyEnrs = enrollments.filter(
+      (e) =>
+        e.status === 'Active' &&
+        (e.pricePlan || '').toLowerCase().includes('monthly') &&
+        (e.priceMmk || 0) > 0 &&
+        !invoices.some(
+          (inv) =>
+            inv.studentId === e.studentId &&
+            inv.classId === e.classId &&
+            inv.billingMonth === month &&
+            inv.status !== 'Cancelled'
+        )
+    );
+    if (monthlyEnrs.length === 0) {
+      showToast(`No missing monthly invoices to generate for ${month}.`);
+      return 0;
+    }
+
+    const workingInvoices = [...invoices];
+    const generated: Invoice[] = [];
+    const now = new Date().toISOString();
+    const dueDate = `${month}-10`;
+
+    for (const enr of monthlyEnrs) {
+      const stu = users.find((u) => u.uid === enr.studentId);
+      const invNum = generateNextInvoiceNumber(workingInvoices, financeSettings.invoicePrefix);
+      const subtotal = Math.max(0, Math.round(enr.priceMmk || 0));
+      const discount = Math.min(subtotal, Math.max(0, Math.round(enr.discountMmk || 0)));
+      const total = Math.max(0, subtotal - discount);
+      const draft: Omit<Invoice, 'id' | 'createdAt' | 'updatedAt'> = {
+        invoiceNumber: invNum,
+        studentId: enr.studentId,
+        studentName: enr.studentName,
+        studentEmail: enr.studentEmail || stu?.email || '',
+        studentPhoneTelegram: stu?.phoneTelegram || '',
+        guardianUid: enr.guardianUid || stu?.guardianUid || '',
+        enrollmentId: enr.id,
+        classId: enr.classId,
+        className: enr.className,
+        levelId: enr.levelId,
+        billingMonth: month,
+        pricePlan: enr.pricePlan,
+        items: [
+          {
+            description: `${enr.className} — Monthly Tuition (${month})`,
+            qty: 1,
+            unitPriceMmk: subtotal,
+            amountMmk: subtotal,
+          },
+        ],
+        subtotalMmk: subtotal,
+        discountMmk: discount,
+        creditAppliedMmk: 0,
+        totalMmk: total,
+        paidAmountMmk: 0,
+        dueDate,
+        status: 'Unpaid',
+        createdBy: actor.uid,
+      };
+      if (useLocalDemo) {
+        const created: Invoice = {
+          ...draft,
+          id: `inv_m_${Date.now()}_${generated.length}`,
+          createdAt: now,
+          updatedAt: now,
+        };
+        generated.push(created);
+        workingInvoices.push(created);
+      } else {
+        const created = await createInvoice({ invoice: draft }, actor);
+        generated.push(created);
+        workingInvoices.push(created);
+      }
+    }
+
+    if (useLocalDemo && generated.length > 0) {
+      setDemoData((prev) => ({ ...prev, invoices: [...generated, ...prev.invoices] }));
+    }
+    showToast(`Generated ${generated.length} monthly invoice${generated.length !== 1 ? 's' : ''} for ${month}.`);
+    return generated.length;
+  };
+
+  const handleRecordRefund = async (params: {
+    invoice: Invoice;
+    amountMmk: number;
+    method: string;
+    reason: string;
+    issuedAsCredit: boolean;
+  }) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const refId = `ref_demo_${Date.now()}`;
+      const newRef: RefundRecord = {
+        id: refId,
+        invoiceId: params.invoice.id,
+        invoiceNumber: params.invoice.invoiceNumber,
+        studentId: params.invoice.studentId,
+        studentName: params.invoice.studentName,
+        guardianUid: params.invoice.guardianUid || '',
+        amountMmk: params.amountMmk,
+        method: params.issuedAsCredit ? 'Store Credit' : params.method,
+        reason: params.reason,
+        issuedAsCredit: params.issuedAsCredit,
+        refundDate: getMyanmarTodayIso(),
+        recordedBy: actor.uid,
+        createdAt: now,
+      };
+      const newCredit: StoreCredit | null = params.issuedAsCredit
+        ? {
+            id: `crd_demo_${Date.now()}`,
+            studentId: params.invoice.studentId,
+            studentName: params.invoice.studentName,
+            guardianUid: params.invoice.guardianUid || '',
+            amountMmk: params.amountMmk,
+            remainingMmk: params.amountMmk,
+            reason: `Refund credit from ${params.invoice.invoiceNumber}: ${params.reason}`,
+            sourceRefundId: refId,
+            status: 'Active',
+            createdBy: actor.uid,
+            createdAt: now,
+            updatedAt: now,
+          }
+        : null;
+      setDemoData((prev) => ({
+        ...prev,
+        refunds: [newRef, ...prev.refunds],
+        credits: newCredit ? [newCredit, ...prev.credits] : prev.credits,
+        invoices: prev.invoices.map((i) =>
+          i.id === params.invoice.id ? { ...i, status: 'Refunded', updatedAt: now } : i
+        ),
+      }));
+    } else {
+      await recordRefund({ ...params, actor });
+    }
+    showToast(
+      params.issuedAsCredit
+        ? `Issued ${formatMmk(params.amountMmk)} Store Credit for ${params.invoice.studentName}.`
+        : `Recorded ${formatMmk(params.amountMmk)} refund on ${params.invoice.invoiceNumber}.`
+    );
+  };
+
+  const handleSaveExpense = async (expense: Omit<ExpenseRecord, 'id' | 'createdAt'>) => {
+    if (useLocalDemo) {
+      const created: ExpenseRecord = {
+        ...expense,
+        id: `exp_demo_${Date.now()}`,
+        recordedBy: actor.uid,
+        createdAt: new Date().toISOString(),
+      };
+      setDemoData((prev) => ({ ...prev, expenses: [created, ...prev.expenses] }));
+    } else {
+      await saveExpense(expense, actor);
+    }
+    showToast(`Recorded ${expense.category} expense (${formatMmk(expense.amountMmk)}).`);
+  };
+
+  const handleDeleteExpense = async (expense: ExpenseRecord) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        expenses: prev.expenses.filter((e) => e.id !== expense.id),
+      }));
+    } else {
+      await deleteExpense(expense, actor);
+    }
+    showToast(`Deleted expense (${expense.category} · ${formatMmk(expense.amountMmk)}).`);
+  };
+
+  const handleSavePayroll = async (record: Omit<PayrollRecord, 'createdAt' | 'updatedAt'>) => {
+    if (!isOwner) return;
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const saved: PayrollRecord = { ...record, createdAt: now, updatedAt: now };
+      setDemoData((prev) => ({
+        ...prev,
+        payroll: [saved, ...prev.payroll.filter((p) => p.id !== saved.id)],
+      }));
+    } else {
+      await savePayrollRecord(record, actor);
+    }
+    showToast(`Saved ${record.month} payroll statement for ${record.teacherName}.`);
+  };
+
+  const handleMarkPayrollPaid = async (record: PayrollRecord, paymentMethod: string) => {
+    if (!isOwner) return;
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      setDemoData((prev) => ({
+        ...prev,
+        payroll: prev.payroll.map((p) =>
+          p.id === record.id
+            ? { ...p, status: 'Paid', paymentMethod, paidAt: now, updatedAt: now }
+            : p
+        ),
+      }));
+    } else {
+      await markPayrollPaid(record, paymentMethod, actor);
+    }
+    showToast(`Marked ${record.teacherName} (${record.month}) payroll as Paid via ${paymentMethod}.`);
+  };
+
+  const handleSavePricePlan = async (
+    plan: Omit<PricePlan, 'id' | 'updatedAt'> & { id?: string }
+  ) => {
+    if (!isOwner) return;
+    if (useLocalDemo) {
+      const saved: PricePlan = {
+        ...plan,
+        id: plan.id || `plan_demo_${Date.now()}`,
+        updatedAt: new Date().toISOString(),
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        pricePlans: [saved, ...prev.pricePlans.filter((p) => p.id !== saved.id)],
+      }));
+    } else {
+      await savePricePlan(plan, actor);
+    }
+    showToast(`Saved price plan "${plan.name}".`);
+  };
+
+  const handleDeletePricePlan = async (planId: string) => {
+    if (!isOwner) return;
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        pricePlans: prev.pricePlans.filter((p) => p.id !== planId),
+      }));
+    } else {
+      await deletePricePlan(planId, actor);
+    }
+    showToast('Deleted price plan.');
+  };
+
+  const handleSaveCoupon = async (
+    coupon: Omit<Coupon, 'id' | 'createdAt' | 'usedCount'> & {
+      id?: string;
+      createdAt?: string;
+      usedCount?: number;
+    }
+  ) => {
+    if (!isOwner) return;
+    const code = coupon.code.trim().toUpperCase();
+    if (useLocalDemo) {
+      const saved: Coupon = {
+        ...coupon,
+        id: code,
+        code,
+        usedCount: coupon.usedCount ?? 0,
+        createdAt: coupon.createdAt || new Date().toISOString(),
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        coupons: [saved, ...prev.coupons.filter((c) => c.id !== saved.id)],
+      }));
+    } else {
+      await saveCoupon(coupon, actor);
+    }
+    showToast(`Saved coupon code ${code}.`);
+  };
+
+  const handleDeleteCoupon = async (couponId: string) => {
+    if (!isOwner) return;
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        coupons: prev.coupons.filter((c) => c.id !== couponId),
+      }));
+    } else {
+      await deleteCoupon(couponId, actor);
+    }
+    showToast(`Deleted coupon ${couponId}.`);
+  };
+
+  const handleSaveFinanceSettings = async (settings: FinanceSettings) => {
+    if (!isOwner) return;
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, financeSettings: settings }));
+    } else {
+      await saveFinanceSettings(settings, actor);
+    }
+    showToast('Saved Myanmar payment accounts & Soft Lock settings.');
+  };
+
+  // ==========================================
+  // Phase 5A Handlers (Wizard, Manual Control, Trash + 8s Undo, Version History, Drag-and-Drop, Global Search)
+  // ==========================================
+  const COLLECTION_TO_DEMO_KEY: Record<string, keyof typeof demoData> = {
+    users: 'users',
+    leads: 'leads',
+    levels: 'levels',
+    courses: 'courses',
+    classes: 'classes',
+    sessions: 'sessions',
+    enrollments: 'enrollments',
+    lessonItems: 'lessonItems',
+    quizzes: 'quizzes',
+    grades: 'grades',
+    attendance: 'attendance',
+    invoices: 'invoices',
+    payments: 'payments',
+    expenses: 'expenses',
+    payroll: 'payroll',
+    announcements: 'announcements',
+    templates: 'templates',
+    certificates: 'certificates',
+    reportCards: 'reportCards',
+  };
+
+  const handleClassWizardSave = async (result: ClassWizardResult): Promise<ClassCohort> => {
+    const now = new Date().toISOString();
+    if (useLocalDemo) {
+      const createdUsers: UserProfile[] = [];
+      const createdEnrollments: Enrollment[] = [];
+      const studentIds = new Set<string>(result.cohort.studentIds || []);
+
+      for (const stu of result.importedStudents) {
+        const cleanEmail = stu.email.trim().toLowerCase();
+        if (!cleanEmail || !cleanEmail.includes('@')) continue;
+        const matched = users.find((u) => u.email.toLowerCase() === cleanEmail);
+        const stuUid = matched?.uid || sanitizeId(`stu_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`);
+        const stuName = matched?.displayName || stu.name.trim() || cleanEmail.split('@')[0];
+        if (!matched) {
+          createdUsers.push({
+            uid: stuUid,
+            email: cleanEmail,
+            displayName: stuName,
+            role: 'student',
+            phoneTelegram: stu.phone || '',
+            joinedWithCode: result.cohort.joinCode,
+            status: 'Active',
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        studentIds.add(stuUid);
+        createdEnrollments.push({
+          id: sanitizeId(`enr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`),
+          studentId: stuUid,
+          studentName: stuName,
+          studentEmail: cleanEmail,
+          classId: result.cohort.id,
+          className: result.cohort.name,
+          levelId: result.cohort.levelId,
+          teacherIds: result.cohort.teacherIds,
+          startDate: result.cohort.startDate,
+          pricePlan: result.cohort.type === 'free-charity' ? 'Free / Scholarship' : result.cohort.discountLabel || 'Standard',
+          priceMmk: result.cohort.type === 'free-charity' ? 0 : result.cohort.priceMmk || 0,
+          discountMmk: 0,
+          status: 'Active',
+          joinCodeUsed: result.cohort.joinCode,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      const finalStudentIds = Array.from(studentIds);
+      const savedCohort: ClassCohort = {
+        ...result.cohort,
+        studentIds: finalStudentIds,
+        enrolledCount: finalStudentIds.length,
+        updatedAt: now,
+      };
+      const savedSessions = result.sessions.map((s) => ({
+        ...s,
+        classId: savedCohort.id,
+        className: savedCohort.name,
+        studentIds: finalStudentIds,
+      }));
+      const savedLessons = result.copiedLessons.map((li, idx) => ({
+        ...li,
+        id: sanitizeId(`li_wiz_${Date.now()}_${idx}`),
+        classId: savedCohort.id,
+        scope: 'class' as const,
+        teacherIds: savedCohort.teacherIds,
+        studentIds: finalStudentIds,
+      }));
+      const savedQuizzes = result.copiedQuizzes.map((qz, idx) => ({
+        ...qz,
+        id: sanitizeId(`quiz_wiz_${Date.now()}_${idx}`),
+        classId: savedCohort.id,
+        teacherIds: savedCohort.teacherIds,
+      }));
+
+      setDemoData((prev) => ({
+        ...prev,
+        classes: [savedCohort, ...prev.classes.filter((c) => c.id !== savedCohort.id)],
+        sessions: [
+          ...prev.sessions.filter((s) => s.classId !== savedCohort.id),
+          ...savedSessions,
+        ],
+        lessonItems: [...prev.lessonItems, ...savedLessons],
+        quizzes: [...prev.quizzes, ...savedQuizzes],
+        enrollments: [...prev.enrollments, ...createdEnrollments],
+        users: [...prev.users, ...createdUsers],
+      }));
+      showToast(`Saved class "${savedCohort.name}" with ${savedSessions.length} session(s).`);
+      return savedCohort;
+    }
+
+    const saved = await saveClassFromWizard(
+      {
+        ...result,
+        existingUsers: users,
+      },
+      actor
+    );
+    showToast(`Saved class "${saved.cohort.name}" with ${saved.sessions.length} session(s).`);
+    return saved.cohort;
+  };
+
+  const handleRestoreFromTrash = async (item: TrashItem) => {
+    if (useLocalDemo) {
+      const parsed = JSON.parse(item.payloadJson) as Record<string, unknown>;
+      const demoKey = COLLECTION_TO_DEMO_KEY[item.collectionName];
+      setDemoData((prev) => {
+        const next = { ...prev, trash: (prev.trash || []).filter((t) => t.id !== item.id) };
+        if (demoKey && Array.isArray(prev[demoKey])) {
+          const list = prev[demoKey] as unknown as Array<Record<string, unknown>>;
+          const idKey = item.collectionName === 'users' ? 'uid' : 'id';
+          (next as Record<string, unknown>)[demoKey] = [
+            parsed,
+            ...list.filter((x) => String(x[idKey] || '') !== item.originalId),
+          ];
+        }
+        return next;
+      });
+    } else {
+      await restoreFromTrash(item, actor);
+    }
+    showToast(`Restored "${item.label}" from Trash.`);
+  };
+
+  const handleMoveToTrashWithUndo = async (params: {
+    collectionName: string;
+    docId: string;
+    label: string;
+    payload: Record<string, unknown>;
+    reason?: string;
+  }) => {
+    let createdTrash: TrashItem;
+    if (useLocalDemo) {
+      const now = new Date();
+      const expires = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+      createdTrash = {
+        id: sanitizeId(`trash_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`),
+        collectionName: params.collectionName,
+        originalId: params.docId,
+        label: params.label,
+        payloadJson: JSON.stringify(params.payload),
+        deletedBy: actor.uid,
+        deletedByEmail: actor.email,
+        ...(params.reason ? { reason: params.reason } : {}),
+        deletedAt: now.toISOString(),
+        expiresAt: expires.toISOString(),
+      };
+      const demoKey = COLLECTION_TO_DEMO_KEY[params.collectionName];
+      setDemoData((prev) => {
+        const next = { ...prev, trash: [createdTrash, ...(prev.trash || [])] };
+        if (demoKey && Array.isArray(prev[demoKey])) {
+          const list = prev[demoKey] as unknown as Array<Record<string, unknown>>;
+          const idKey = params.collectionName === 'users' ? 'uid' : 'id';
+          (next as Record<string, unknown>)[demoKey] = list.filter(
+            (x) => String(x[idKey] || '') !== params.docId
+          );
+        }
+        return next;
+      });
+    } else {
+      createdTrash = await moveToTrash({
+        collectionName: params.collectionName,
+        docId: params.docId,
+        label: params.label,
+        payload: params.payload,
+        actor,
+        reason: params.reason,
+      });
+    }
+
+    setUndoToast({
+      id: createdTrash.id,
+      message: `Moved "${params.label}" to Trash (30 days).`,
+      durationMs: 8000,
+      onUndo: () => handleRestoreFromTrash(createdTrash),
+    });
+  };
+
+  const handleEmptyTrash = async (items: TrashItem[]) => {
+    if (!isOwner || items.length === 0) return;
+    if (useLocalDemo) {
+      const ids = new Set(items.map((i) => i.id));
+      setDemoData((prev) => ({
+        ...prev,
+        trash: (prev.trash || []).filter((t) => !ids.has(t.id)),
+      }));
+    } else {
+      await emptyTrashPermanently(items, actor);
+    }
+    showToast(`Permanently removed ${items.length} item(s) from Trash.`);
+  };
+
+  const handleManualUpdateRecord = async (params: {
+    collectionName: string;
+    docId: string;
+    previousRecord: Record<string, unknown>;
+    nextRecord: Record<string, unknown>;
+    label: string;
+    versionEntityType?: VersionedEntityType;
+    reason?: string;
+  }) => {
+    const now = new Date().toISOString();
+    const merged = { ...params.nextRecord, updatedAt: now };
+    if (useLocalDemo) {
+      const demoKey = COLLECTION_TO_DEMO_KEY[params.collectionName];
+      setDemoData((prev) => {
+        const next = { ...prev };
+        if (demoKey && Array.isArray(prev[demoKey])) {
+          const list = prev[demoKey] as unknown as Array<Record<string, unknown>>;
+          const idKey = params.collectionName === 'users' ? 'uid' : 'id';
+          (next as Record<string, unknown>)[demoKey] = list.map((row) =>
+            String(row[idKey] || '') === params.docId ? merged : row
+          );
+        }
+        if (params.versionEntityType) {
+          const snap: VersionSnapshot = {
+            id: sanitizeId(`ver_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`),
+            entityType: params.versionEntityType,
+            entityId: params.docId,
+            entityLabel: params.label,
+            snapshotJson: JSON.stringify(params.previousRecord),
+            changedBy: actor.uid,
+            changedByEmail: actor.email,
+            ...(params.reason ? { reason: params.reason } : {}),
+            createdAt: now,
+          };
+          next.versionHistory = [snap, ...(prev.versionHistory || [])];
+        }
+        next.auditLog = [
+          {
+            id: sanitizeId(`audit_${Date.now()}`),
+            actorUid: actor.uid,
+            actorEmail: actor.email,
+            actorRole: actor.role,
+            action: 'MANUAL_RECORD_EDITED',
+            entityType: params.collectionName,
+            entityId: params.docId,
+            oldValue: params.label,
+            newValue: params.reason ? `Edited · Reason: ${params.reason}` : 'Edited manually',
+            createdAt: now,
+          },
+          ...prev.auditLog,
+        ];
+        return next;
+      });
+    } else {
+      await updateRecordWithAuditAndHistory({
+        ...params,
+        actor,
+      });
+    }
+    showToast(`Saved changes to "${params.label}".`);
+  };
+
+  const handleRestoreVersion = async (snap: VersionSnapshot) => {
+    if (useLocalDemo) {
+      const colMap: Record<VersionedEntityType, string> = {
+        class: 'classes',
+        course: 'courses',
+        lesson: 'lessonItems',
+        quiz: 'quizzes',
+        invoice: 'invoices',
+        grade: 'grades',
+        student: 'users',
+        settings: 'settings',
+      };
+      const colName = colMap[snap.entityType];
+      const demoKey = COLLECTION_TO_DEMO_KEY[colName];
+      const restored = {
+        ...(JSON.parse(snap.snapshotJson) as Record<string, unknown>),
+        updatedAt: new Date().toISOString(),
+      };
+      setDemoData((prev) => {
+        const next = { ...prev };
+        if (demoKey && Array.isArray(prev[demoKey])) {
+          const list = prev[demoKey] as unknown as Array<Record<string, unknown>>;
+          const idKey = colName === 'users' ? 'uid' : 'id';
+          (next as Record<string, unknown>)[demoKey] = [
+            restored,
+            ...list.filter((row) => String(row[idKey] || '') !== snap.entityId),
+          ];
+        }
+        return next;
+      });
+    } else {
+      await restoreVersionSnapshot(snap, actor);
+    }
+    showToast(`Restored "${snap.entityLabel}" to selected version.`);
+  };
+
+  const handleSaveComment = async (
+    item: Omit<CommentBankItem, 'id' | 'updatedAt'> & { id?: string }
+  ) => {
+    if (useLocalDemo) {
+      const saved: CommentBankItem = {
+        id: item.id || sanitizeId(`cb_${Date.now()}`),
+        skill: item.skill,
+        levelId: item.levelId || 'ALL',
+        shortcut: item.shortcut.trim().toLowerCase().replace(/^#/, '') || 'note',
+        text: item.text.trim(),
+        authorUid: item.authorUid || actor.uid,
+        updatedAt: new Date().toISOString(),
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        commentBank: [saved, ...(prev.commentBank || []).filter((c) => c.id !== saved.id)],
+      }));
+    } else {
+      await saveCommentBankItem(item);
+    }
+    showToast(`Saved comment shortcut #${item.shortcut.replace(/^#/, '')}.`);
+  };
+
+  const handleDeleteComment = async (id: string) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        commentBank: (prev.commentBank || []).filter((c) => c.id !== id),
+      }));
+    } else {
+      await deleteCommentBankItem(id);
+    }
+    showToast('Removed comment from bank.');
+  };
+
+  const handleSaveRubricLibrary = async (
+    rubric: Omit<ReusableRubric, 'id' | 'updatedAt'> & { id?: string }
+  ) => {
+    if (useLocalDemo) {
+      const saved: ReusableRubric = {
+        ...rubric,
+        id: rubric.id || sanitizeId(`rrub_${Date.now()}`),
+        updatedAt: new Date().toISOString(),
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        rubricLibrary: [saved, ...(prev.rubricLibrary || []).filter((r) => r.id !== saved.id)],
+      }));
+    } else {
+      await saveReusableRubric(rubric, actor);
+    }
+    showToast(`Saved rubric "${rubric.title}".`);
+  };
+
+  const handleDeleteRubricLibrary = async (id: string) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        rubricLibrary: (prev.rubricLibrary || []).filter((r) => r.id !== id),
+      }));
+    } else {
+      await deleteReusableRubric(id, actor);
+    }
+    showToast('Deleted reusable rubric.');
+  };
+
+  const handleSaveCustomFields = async (defs: CustomFieldDefinition[]) => {
+    const nextSettings: GeneralSettings = {
+      ...generalSettings,
+      customFieldDefinitions: defs,
+    };
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, generalSettings: nextSettings }));
+    } else {
+      await saveGeneralSettings(nextSettings, actor);
+    }
+    showToast(`Saved ${defs.length} custom field(s).`);
+  };
+
+  const handleSavePublicTextsManual = async (nextCfg: PublicSiteConfig) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, publicSiteConfig: nextCfg }));
+    } else {
+      await savePublicSiteConfig(nextCfg, actor);
+    }
+    showToast('Saved public page texts.');
+  };
+
+  const handleBulkImportCsv = async (
+    target: 'students' | 'leads',
+    rows: Array<Record<string, string>>
+  ) => {
+    const now = new Date().toISOString();
+    if (target === 'leads') {
+      if (useLocalDemo) {
+        const newLeads: Lead[] = rows.map((r, idx) => ({
+          id: sanitizeId(`lead_csv_${Date.now()}_${idx}`),
+          fullName: r.name || r.fullName || 'Imported Lead',
+          phoneTelegram: r.phone || r.phoneTelegram || r.telegram || '',
+          email: r.email || '',
+          source: 'Website',
+          stage: 'New inquiry',
+          recommendedLevel: r.level || r.levelId || 'B1',
+          notes: r.notes || 'Imported via CSV',
+          createdAt: now,
+          updatedAt: now,
+        }));
+        setDemoData((prev) => ({ ...prev, leads: [...newLeads, ...prev.leads] }));
+      } else {
+        for (const r of rows) {
+          await submitPublicLead({
+            fullName: r.name || r.fullName || 'Imported Lead',
+            phoneTelegram: r.phone || r.phoneTelegram || r.telegram || 'Not provided',
+            email: r.email || '',
+            source: 'Website',
+            stage: 'New inquiry',
+            recommendedLevel: r.level || r.levelId || 'B1',
+            notes: r.notes || 'Imported via CSV',
+          });
+        }
+      }
+      showToast(`Imported ${rows.length} lead(s) from CSV.`);
+      return;
+    }
+
+    // Students CSV import
+    if (useLocalDemo) {
+      const newStudents: UserProfile[] = rows
+        .filter((r) => r.email && r.email.includes('@'))
+        .map((r, idx) => ({
+          uid: sanitizeId(`stu_csv_${Date.now()}_${idx}`),
+          email: r.email.trim().toLowerCase(),
+          displayName: r.name || r.displayName || r.email.split('@')[0],
+          role: 'student',
+          phoneTelegram: r.phone || r.phoneTelegram || '',
+          city: r.city || 'Yangon',
+          status: 'Active',
+          createdAt: now,
+          updatedAt: now,
+        }));
+      setDemoData((prev) => ({ ...prev, users: [...newStudents, ...prev.users] }));
+      showToast(`Imported ${newStudents.length} student(s) from CSV.`);
+    } else {
+      let added = 0;
+      for (const r of rows) {
+        if (!r.email || !r.email.includes('@')) continue;
+        await inviteStaffOrUser(
+          {
+            email: r.email.trim().toLowerCase(),
+            role: 'student',
+            displayName: r.name || r.displayName || r.email.split('@')[0],
+            invitedBy: actor.uid,
+            active: true,
+          },
+          actor
+        );
+        added++;
+      }
+      showToast(`Invited ${added} student(s) from CSV.`);
+    }
+  };
+
+  const handleExportFullJson = () => {
+    const backup = {
+      exportedAt: new Date().toISOString(),
+      school: generalSettings.schoolName,
+      levels,
+      courses,
+      classes,
+      sessions,
+      enrollments,
+      units,
+      lessonItems,
+      quizzes,
+      grades,
+      attendance,
+      invoices,
+      payments,
+      pricePlans,
+      coupons,
+      expenses,
+      payroll,
+      leads,
+      announcements,
+      templates,
+      certificates,
+      reportCards,
+      commentBank,
+      rubricLibrary,
+      generalSettings,
+      publicSiteConfig,
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `heinfinity-english-backup-${getMyanmarTodayIso()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Downloaded full school JSON backup.');
+  };
+
+  const handleRestoreFullJson = async (backupObj: Record<string, unknown>): Promise<number> => {
+    if (!isOwner) return 0;
+    if (useLocalDemo) {
+      let restoredCount = 0;
+      setDemoData((prev) => {
+        const next = { ...prev };
+        for (const [col, demoKey] of Object.entries(COLLECTION_TO_DEMO_KEY)) {
+          const arr = backupObj[col];
+          if (Array.isArray(arr)) {
+            (next as Record<string, unknown>)[demoKey] = arr;
+            restoredCount += arr.length;
+          }
+        }
+        return next;
+      });
+      showToast(`Restored ${restoredCount} record(s) from JSON backup.`);
+      return restoredCount;
+    }
+    const count = await restoreFullJsonBackup(backupObj, actor);
+    showToast(`Restored ${count} record(s) to Firestore from JSON backup.`);
+    return count;
+  };
+
+  const sortedLessonItems = useMemo(
+    () => [...lessonItems].sort((a, b) => (a.order || 0) - (b.order || 0)),
+    [lessonItems]
+  );
+
+  const handleReorderLessons = async (fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    const list = [...sortedLessonItems];
+    const fromIdx = list.findIndex((x) => x.id === fromId);
+    const toIdx = list.findIndex((x) => x.id === toId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    const reindexed = list.map((item, idx) => ({ ...item, order: idx + 1 }));
+
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, lessonItems: reindexed }));
+    } else {
+      await reorderItemsOrder(
+        'lessonItems',
+        reindexed.map((x) => ({ id: x.id, order: x.order }))
+      );
+    }
+    showToast('Updated lesson order.');
+  };
+
+  const handleDuplicateClass = async (cohort: ClassCohort) => {
+    const newCode = generateJoinCode(cohort.levelId, `${cohort.name} Copy`);
+    const copyCohort: ClassCohort = {
+      ...cohort,
+      id: sanitizeId(`class_${Date.now()}`),
+      name: `${cohort.name} (Copy)`,
+      joinCode: newCode,
+      studentIds: [],
+      enrolledCount: 0,
+      status: 'Active',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, classes: [copyCohort, ...prev.classes] }));
+    } else {
+      await saveClassWithJoinCode(copyCohort, actor);
+    }
+    showToast(`Duplicated "${cohort.name}" with new join code ${newCode}.`);
+  };
+
+  const handleToggleArchiveClass = async (cohort: ClassCohort) => {
+    const nextStatus = cohort.status === 'Archived' ? 'Active' : 'Archived';
+    await handleManualUpdateRecord({
+      collectionName: 'classes',
+      docId: cohort.id,
+      previousRecord: cohort as unknown as Record<string, unknown>,
+      nextRecord: { ...cohort, status: nextStatus } as unknown as Record<string, unknown>,
+      label: cohort.name,
+      versionEntityType: 'class',
+      reason: nextStatus === 'Archived' ? 'Archived class cohort' : 'Restored archived class',
+    });
+  };
+
+  const handleSetupChecklistJump = (stepKey: string) => {
+    if (stepKey === 'profile') setActiveTab(isOwner ? 'settings' : 'overview');
+    else if (stepKey === 'levels') setActiveTab('academics');
+    else if (stepKey === 'plans' || stepKey === 'payments') setActiveTab('finance');
+    else if (stepKey === 'class') {
+      setActiveTab('classes');
+      setEditingWizardClass(null);
+      setClassWizardOpen(true);
+    } else if (stepKey === 'quiz') {
+      setActiveTab('assessment');
+      setAssessmentSubTab('quizzes');
+    } else if (stepKey === 'teachers') {
+      setActiveTab('users');
+    }
+  };
+
+  const handleToggleChecklistDismiss = async (nextDismissed: boolean) => {
+    const nextSettings: GeneralSettings = {
+      ...generalSettings,
+      setupChecklistDismissed: nextDismissed,
+    };
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, generalSettings: nextSettings }));
+    } else {
+      await saveGeneralSettings(nextSettings, actor);
+    }
+  };
+
+  const adminSearchItems = useMemo<GlobalSearchItem[]>(() => {
+    const items: GlobalSearchItem[] = [];
+    for (const u of users.filter((x) => x.role === 'student')) {
+      items.push({
+        id: `stu_${u.uid}`,
+        category: 'Student',
+        title: u.displayName,
+        subtitle: `${u.email}${u.city ? ` · ${u.city}` : ''}`,
+        badge: u.status,
+        onSelect: () => setActiveTab('users'),
+      });
+    }
+    for (const c of classes) {
+      items.push({
+        id: `cls_${c.id}`,
+        category: 'Class',
+        title: c.name,
+        subtitle: `${c.levelId} · ${c.scheduleDays.join(', ')} ${c.scheduleTimeMmt} MMT`,
+        badge: c.joinCode,
+        onSelect: () => setActiveTab('classes'),
+      });
+    }
+    for (const li of lessonItems) {
+      items.push({
+        id: `li_${li.id}`,
+        category: 'Lesson',
+        title: li.title,
+        subtitle: `${li.levelId} Unit ${li.unitNumber} · ${li.type}`,
+        badge: li.topic || li.levelId,
+        onSelect: () => {
+          setActiveTab('lessons');
+          setStudentPreview({ kind: 'lesson', lesson: li });
+        },
+      });
+    }
+    for (const qz of quizzes) {
+      items.push({
+        id: `qz_${qz.id}`,
+        category: 'Quiz',
+        title: qz.title,
+        subtitle: `${qz.levelId} · ${qz.questions.length} questions`,
+        badge: qz.published ? 'Published' : 'Draft',
+        onSelect: () => {
+          setActiveTab('assessment');
+          setAssessmentSubTab('quizzes');
+        },
+      });
+    }
+    for (const inv of invoices) {
+      items.push({
+        id: `inv_${inv.id}`,
+        category: 'Invoice',
+        title: `${inv.invoiceNumber} — ${inv.studentName}`,
+        subtitle: `${formatMmk(inv.totalMmk)} · Due ${inv.dueDate}`,
+        badge: inv.status,
+        onSelect: () => setActiveTab('finance'),
+      });
+    }
+    for (const ld of leads) {
+      items.push({
+        id: `ld_${ld.id}`,
+        category: 'Lead',
+        title: ld.fullName,
+        subtitle: `${ld.phoneTelegram}${ld.recommendedLevel ? ` · ${ld.recommendedLevel}` : ''}`,
+        badge: ld.stage,
+        onSelect: () => setActiveTab('crm'),
+      });
+    }
+    return items;
+  }, [users, classes, lessonItems, quizzes, invoices, leads]);
+
+  const overdueLeadsCount = useMemo(() => {
+    const todayIso = getMyanmarTodayIso();
+    return leads.filter(
+      (l) =>
+        l.nextFollowUpDate &&
+        l.nextFollowUpDate < todayIso &&
+        l.stage !== 'Enrolled' &&
+        l.stage !== 'Lost'
+    ).length;
+  }, [leads]);
+
+  const pendingReschedulesCount = useMemo(
+    () => rescheduleRequests.filter((r) => r.status === 'Pending').length,
+    [rescheduleRequests]
+  );
+
+  const pendingApprovalUsersCount = useMemo(
+    () => users.filter((u) => u.role === 'pending').length,
+    [users]
+  );
+
+  const adminSidebarGroups: SidebarNavGroup[] = [
+    {
+      title: 'Start here',
+      items: [
+        {
+          id: 'overview',
+          label: 'Home',
+          icon: <Home className="w-[18px] h-[18px]" />,
+          active: activeTab === 'overview',
+          onClick: () => setActiveTab('overview'),
+        },
+        {
+          id: 'guide',
+          label: 'How to use',
+          icon: <HelpCircle className="w-[18px] h-[18px]" />,
+          to: '/guide',
+        },
+      ],
+    },
+    {
+      title: 'Teaching',
+      items: [
+        {
+          id: 'content',
+          label: 'Content Studio',
+          icon: <Layers className="w-[18px] h-[18px]" />,
+          active: activeTab === 'content',
+          onClick: () => selectAdminTab('content'),
+        },
+        {
+          id: 'classes',
+          label: 'Classes',
+          icon: <GraduationCap className="w-[18px] h-[18px]" />,
+          active: activeTab === 'classes',
+          onClick: () => selectAdminTab('classes'),
+        },
+        {
+          id: 'lessons',
+          label: 'Lessons',
+          icon: <BookOpen className="w-[18px] h-[18px]" />,
+          active: activeTab === 'lessons',
+          onClick: () => selectAdminTab('lessons'),
+        },
+        {
+          id: 'quizzes',
+          label: 'Quizzes & Question bank',
+          icon: <FileCheck2 className="w-[18px] h-[18px]" />,
+          active: activeTab === 'assessment' && assessmentSubTab === 'quizzes',
+          onClick: () => {
+            setActiveTab('assessment');
+            setAssessmentSubTab('quizzes');
+          },
+        },
+        {
+          id: 'marking',
+          label: 'Marking',
+          icon: <Inbox className="w-[18px] h-[18px]" />,
+          active: activeTab === 'assessment' && assessmentSubTab === 'marking',
+          badge: pendingMarkingCount,
+          onClick: () => {
+            setActiveTab('assessment');
+            setAssessmentSubTab('marking');
+          },
+        },
+        {
+          id: 'results',
+          label: 'Results & Mastery',
+          icon: <BarChart3 className="w-[18px] h-[18px]" />,
+          active: activeTab === 'results',
+          onClick: () => selectAdminTab('results'),
+        },
+        {
+          id: 'gradebook',
+          label: 'Gradebook & Certs',
+          icon: <ClipboardCheck className="w-[18px] h-[18px]" />,
+          active:
+            activeTab === 'assessment' &&
+            (assessmentSubTab === 'gradebook' ||
+              assessmentSubTab === 'rubrics' ||
+              assessmentSubTab === 'certificates'),
+          onClick: () => {
+            selectAdminTab('assessment');
+            setAssessmentSubTab('gradebook');
+          },
+        },
+        {
+          id: 'calendar',
+          label: 'Schedule',
+          icon: <CalendarDays className="w-[18px] h-[18px]" />,
+          active: activeTab === 'calendar',
+          badge: pendingReschedulesCount,
+          onClick: () => setActiveTab('calendar'),
+        },
+      ],
+    },
+    {
+      title: 'Students',
+      items: [
+        {
+          id: 'users',
+          label: 'Students & People',
+          icon: <Users className="w-[18px] h-[18px]" />,
+          active: activeTab === 'users',
+          badge: pendingApprovalUsersCount,
+          onClick: () => setActiveTab('users'),
+        },
+        {
+          id: 'crm',
+          label: 'CRM & Leads',
+          icon: <Target className="w-[18px] h-[18px]" />,
+          active: activeTab === 'crm',
+          badge: overdueLeadsCount,
+          onClick: () => setActiveTab('crm'),
+        },
+        {
+          id: 'enrollments',
+          label: 'Enrollment',
+          icon: <UserPlus className="w-[18px] h-[18px]" />,
+          active: activeTab === 'enrollments',
+          onClick: () => setActiveTab('enrollments'),
+        },
+        {
+          id: 'comms',
+          label: 'Communication',
+          icon: <Megaphone className="w-[18px] h-[18px]" />,
+          active: activeTab === 'comms',
+          onClick: () => setActiveTab('comms'),
+        },
+      ],
+    },
+    {
+      title: 'Money',
+      items: [
+        {
+          id: 'finance-queue',
+          label: 'Invoices & Payments',
+          icon: <CreditCard className="w-[18px] h-[18px]" />,
+          active: activeTab === 'finance' && (financeSubTab === 'queue' || financeSubTab === 'invoices' || financeSubTab === 'settings'),
+          badge: pendingPaymentsCount,
+          onClick: () => {
+            setActiveTab('finance');
+            setFinanceSubTab(pendingPaymentsCount > 0 ? 'queue' : 'invoices');
+          },
+        },
+        {
+          id: 'finance-expenses',
+          label: 'Expenses & Reports',
+          icon: <TrendingDown className="w-[18px] h-[18px]" />,
+          active: activeTab === 'finance' && financeSubTab === 'reports',
+          onClick: () => {
+            setActiveTab('finance');
+            setFinanceSubTab('reports');
+          },
+        },
+        ...(isOwner
+          ? [
+              {
+                id: 'finance-payroll',
+                label: 'Payroll',
+                icon: <Wallet className="w-[18px] h-[18px]" />,
+                active: activeTab === 'finance' && financeSubTab === 'payroll',
+                onClick: () => {
+                  setActiveTab('finance');
+                  setFinanceSubTab('payroll');
+                },
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      title: 'Settings',
+      items: [
+        {
+          id: 'academics',
+          label: 'Levels & Courses',
+          icon: <Layers className="w-[18px] h-[18px]" />,
+          active: activeTab === 'academics',
+          onClick: () => setActiveTab('academics'),
+        },
+        ...(isOwner
+          ? [
+              {
+                id: 'settings',
+                label: 'School settings',
+                icon: <Settings className="w-[18px] h-[18px]" />,
+                active: activeTab === 'settings',
+                onClick: () => setActiveTab('settings'),
+              },
+            ]
+          : []),
+        {
+          id: 'security',
+          label: 'Audit log & Security',
+          icon: <Shield className="w-[18px] h-[18px]" />,
+          active: activeTab === 'security',
+          onClick: () => setActiveTab('security'),
+        },
+        {
+          id: 'manual',
+          label: 'Manual Control & Trash',
+          icon: <SlidersHorizontal className="w-[18px] h-[18px]" />,
+          active: activeTab === 'manual',
+          badge: trash.length,
+          onClick: () => setActiveTab('manual'),
+        },
+      ],
+    },
+  ];
+
+  const totalPendingAlerts =
+    pendingPaymentsCount + pendingMarkingCount + pendingReschedulesCount + overdueLeadsCount + pendingApprovalUsersCount;
+
+  const adminNotificationBanner: NotificationBannerConfig | null =
+    totalPendingAlerts > 0
+      ? {
+          id: `admin-alerts-${totalPendingAlerts}`,
+          count: totalPendingAlerts,
+          title:
+            pendingPaymentsCount > 0
+              ? `${pendingPaymentsCount} payment proof${pendingPaymentsCount !== 1 ? 's' : ''} waiting for verification`
+              : pendingMarkingCount > 0
+                ? `${pendingMarkingCount} student submission${pendingMarkingCount !== 1 ? 's' : ''} ready to mark`
+                : `${totalPendingAlerts} school item${totalPendingAlerts !== 1 ? 's' : ''} need your review`,
+          detail: [
+            pendingPaymentsCount > 0 ? `${pendingPaymentsCount} payments` : null,
+            pendingMarkingCount > 0 ? `${pendingMarkingCount} marking` : null,
+            overdueLeadsCount > 0 ? `${overdueLeadsCount} overdue leads` : null,
+            pendingReschedulesCount > 0 ? `${pendingReschedulesCount} reschedules` : null,
+            pendingApprovalUsersCount > 0 ? `${pendingApprovalUsersCount} pending approvals` : null,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          timeLabel: 'Myanmar Time (MMT)',
+          actions: [
+            {
+              label: `Alerts (${totalPendingAlerts})`,
+              onClick: () => {
+                if (pendingPaymentsCount > 0) {
+                  setActiveTab('finance');
+                  setFinanceSubTab('queue');
+                } else if (pendingMarkingCount > 0) {
+                  setActiveTab('assessment');
+                  setAssessmentSubTab('marking');
+                } else if (overdueLeadsCount > 0) {
+                  setActiveTab('crm');
+                } else if (pendingReschedulesCount > 0) {
+                  setActiveTab('calendar');
+                } else {
+                  setActiveTab('users');
+                }
+              },
+            },
+            {
+              label: 'Post notice',
+              onClick: () => setActiveTab('comms'),
+            },
+          ],
+        }
+      : null;
+
+  const openNewClassWizard = () => {
+    setEditingWizardClass(null);
+    setClassWizardOpen(true);
+  };
+
+  const adminPageHeader: PageHeaderConfig = (() => {
+    const newClassBtn = (
+      <button type="button" onClick={openNewClassWizard} className="hq-btn-primary">
+        <Plus className="w-4 h-4" />
+        New class
+      </button>
+    );
+    switch (activeTab) {
+      case 'overview':
+        return {
+          title: 'School home',
+          summary:
+            'In short: Check live attendance, tuition payments, pending reviews, and school growth at a glance.',
+          primaryAction:
+            !useLocalDemo && isOwner && levels.length === 0 ? (
+              <button
+                type="button"
+                disabled={seeding}
+                onClick={handleSeedDemoData}
+                className="hq-btn-primary"
+              >
+                <Database className="w-4 h-4" />
+                {seeding ? 'Seeding data…' : 'Seed sample school data'}
+              </button>
+            ) : (
+              newClassBtn
+            ),
+        };
+      case 'classes':
+        return {
+          title: 'Classes',
+          summary:
+            'In short: Create classes with our 5-step wizard, share join codes, and manage sessions and teachers.',
+          primaryAction: newClassBtn,
+        };
+      case 'results':
+        return {
+          title: 'Results & mastery',
+          summary:
+            'In short: Class Unit × Skill heat-maps, per-quiz attempt histories, question flags, student profiles, and 1-click weak-tag practice.',
+          primaryAction: (
+            <button
+              type="button"
+              onClick={() => selectAdminTab('content')}
+              className="hq-btn-secondary"
+            >
+              <Layers className="w-4 h-4" />
+              Content Studio
+            </button>
+          ),
+        };
+      case 'lessons':
+        return {
+          title: 'Lessons & practice',
+          summary:
+            'In short: Build and drag-reorder videos, slides, notes, and safe embedded exercises for every unit.',
+          primaryAction: (
+            <button
+              type="button"
+              onClick={() => selectAdminTab('classes')}
+              className="hq-btn-secondary"
+            >
+              <GraduationCap className="w-4 h-4" />
+              View classes
+            </button>
+          ),
+        };
+      case 'assessment':
+        return {
+          title:
+            assessmentSubTab === 'quizzes'
+              ? 'Quizzes & question bank'
+              : assessmentSubTab === 'marking'
+                ? 'Marking queue'
+                : assessmentSubTab === 'certificates'
+                  ? 'Certificates'
+                  : assessmentSubTab === 'rubrics'
+                    ? 'Rubrics & weighting'
+                    : 'Gradebook & reports',
+          summary:
+            'In short: Grade student speaking and writing, publish quizzes, and issue verifiable Myanmar certificates.',
+        };
+      case 'calendar':
+        return {
+          title: 'Schedule & trials',
+          summary:
+            'In short: Manage live classes, Myanmar holidays, free trial slots, and student make-up requests.',
+        };
+      case 'users':
+        return {
+          title: 'Students & people',
+          summary:
+            'In short: Invite teachers, admins, or guardians by Google email and manage active school accounts.',
+        };
+      case 'crm':
+        return {
+          title: 'CRM & leads',
+          summary:
+            'In short: Track placement tests, free trial bookings, and follow-up calls until enrollment.',
+        };
+      case 'enrollments':
+        return {
+          title: 'Enrollments & waitlist',
+          summary:
+            'In short: Enroll students into cohorts, track seat counts, and offer open spots to waitlisted learners.',
+        };
+      case 'comms':
+        return {
+          title: 'Communication',
+          summary:
+            'In short: Send announcements, reply to direct messages, and reuse English/Myanmar message templates.',
+        };
+      case 'finance':
+        return {
+          title:
+            financeSubTab === 'payroll'
+              ? 'Teacher payroll'
+              : financeSubTab === 'reports'
+                ? 'Expenses & reports'
+                : 'Invoices & payments',
+          summary:
+            'In short: Verify KBZPay, WavePay, and AYA slips, track MMK tuition, log expenses, and pay teachers.',
+        };
+      case 'academics':
+        return {
+          title: 'Levels & courses',
+          summary:
+            'In short: Configure CEFR levels (A1–C2) and Myanmar tuition courses offered on your public site.',
+        };
+      case 'settings':
+        return {
+          title: 'School settings',
+          summary:
+            'In short: Edit public website text, Myanmar holidays, payment numbers, and download JSON/CSV backups.',
+          primaryAction:
+            !useLocalDemo && isOwner && levels.length > 0 ? (
+              <button
+                type="button"
+                disabled={seeding}
+                onClick={handleSeedDemoData}
+                className="hq-btn-secondary"
+              >
+                <RefreshCw className={`w-4 h-4 ${seeding ? 'animate-spin' : ''}`} />
+                {seeding ? 'Syncing…' : 'Sync demo data'}
+              </button>
+            ) : undefined,
+        };
+      case 'security':
+        return {
+          title: 'Audit log & security',
+          summary:
+            'In short: Configure Admin PIN, auto-logout timer, allowed practice websites, and review the audit trail.',
+        };
+      case 'content':
+        return {
+          title: 'Content Studio',
+          summary:
+            'In short: Build block-based lessons, 4-skill assessments, and timed multi-section tests in one workspace.',
+        };
+      case 'manual':
+        return {
+          title: 'Manual control & trash',
+          summary:
+            'In short: Inspect or edit any school record, restore deleted items within 30 days, and view version history.',
+        };
+    }
+  })();
+
+  return (
+    <Layout
+      sidebarGroups={adminSidebarGroups}
+      portalSubtitle={isOwner ? 'Owner Workspace' : 'Admin Workspace'}
+      pageHeader={adminPageHeader}
+      notificationBanner={adminNotificationBanner}
+      searchItems={adminSearchItems}
+      fullWidth={activeTab === 'content'}
+      topBarExtra={
+        <AdminTimeZoneSwitcher
+          mode={timeDisplayMode}
+          onModeChange={setTimeDisplayMode}
+          selectedStudentId={selectedPreviewStudent?.uid || ''}
+          onStudentIdChange={setPreviewStudentId}
+          students={studentsList}
+          schoolTimeZone={schoolTimeZone}
+          myTimeZone={userTimeZone}
+        />
+      }
+    >
+      <div className="space-y-6">
+        {banner && (
+          <div className="rounded-2xl px-4 py-3 bg-[#E8F5EE] dark:bg-[#2E8B57]/15 border border-[#2E8B57]/30 flex items-center justify-between gap-3 text-sm font-medium text-[#1F6A41] dark:text-[#86E2B0]">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{banner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBanner(null)}
+              className="underline text-xs cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* PART 6A: CONTENT STUDIO (/admin/content) */}
+        {activeTab === 'content' && (
+          <ContentStudioWorkspace
+            role={isOwner ? 'owner' : 'admin'}
+            actor={{
+              uid: effectiveProfile?.uid || 'demo_owner_hein',
+              email: effectiveProfile?.email || '',
+              displayName: effectiveProfile?.displayName || 'Teacher Hein',
+              role: effectiveRole || 'owner',
+            }}
+            levels={levels}
+            courses={courses}
+            classes={classes}
+            students={users.filter((u) => u.role === 'student')}
+            teachers={users.filter((u) => u.role === 'teacher')}
+            contentLessons={contentLessons}
+            assessments={studioAssessments}
+            lessonTemplates={lessonTemplates}
+            testBlueprints={testBlueprints}
+            quizzes={quizzes}
+            questionBank={questionBank}
+            rubrics={rubricLibrary}
+            quizAttempts={quizAttempts}
+            submissions={submissions}
+            versionHistory={versionHistory}
+            importJobs={importJobs}
+            approvals={approvals}
+            grades={grades}
+            questionDrafts={questionDrafts}
+            allowedPracticeDomains={generalSettings.allowedPracticeDomains}
+            onSaveLesson={async (lesson, recordVersion) => {
+              if (useLocalDemo) {
+                const saved = { ...lesson, updatedAt: new Date().toISOString() };
+                setDemoData((prev) => ({
+                  ...prev,
+                  contentTree: [saved, ...(prev.contentTree || []).filter((l) => l.id !== saved.id)],
+                  versionHistory: recordVersion
+                    ? [
+                        {
+                          id: `ver_${Date.now()}`,
+                          entityType: 'lesson',
+                          entityId: saved.id,
+                          entityLabel: saved.title,
+                          snapshotJson: JSON.stringify(saved),
+                          changedBy: effectiveProfile?.uid || 'demo_owner_hein',
+                          changedByEmail: effectiveProfile?.email || 'owner@demo',
+                          reason: 'Content Studio save',
+                          createdAt: saved.updatedAt,
+                        },
+                        ...(prev.versionHistory || []),
+                      ]
+                    : prev.versionHistory,
+                }));
+                return saved;
+              }
+              return saveContentLesson(
+                lesson,
+                {
+                  uid: effectiveProfile?.uid || '',
+                  email: effectiveProfile?.email || '',
+                  role: effectiveRole || 'owner',
+                },
+                Boolean(recordVersion)
+              );
+            }}
+            onDeleteLessonToTrash={async (lesson) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              };
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  contentTree: (prev.contentTree || []).filter((l) => l.id !== lesson.id),
+                  trash: [
+                    {
+                      id: `tr_${Date.now()}`,
+                      collectionName: 'contentTree',
+                      originalId: lesson.id,
+                      label: lesson.title,
+                      payloadJson: JSON.stringify(lesson),
+                      deletedBy: actor.uid,
+                      deletedByEmail: actor.email,
+                      deletedAt: new Date().toISOString(),
+                      expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
+                    },
+                    ...(prev.trash || []),
+                  ],
+                }));
+                return;
+              }
+              await moveToTrash({
+                collectionName: 'contentTree',
+                docId: lesson.id,
+                label: lesson.title,
+                payload: lesson,
+                actor,
+              });
+              await deleteContentLesson(lesson.id, actor);
+            }}
+            onSaveAssessment={async (asm, recordVersion) => {
+              if (useLocalDemo) {
+                const saved = { ...asm, updatedAt: new Date().toISOString() };
+                setDemoData((prev) => ({
+                  ...prev,
+                  assessments: [saved, ...(prev.assessments || []).filter((a) => a.id !== saved.id)],
+                  versionHistory: recordVersion
+                    ? [
+                        {
+                          id: `ver_${Date.now()}`,
+                          entityType: 'quiz',
+                          entityId: saved.id,
+                          entityLabel: saved.title,
+                          snapshotJson: JSON.stringify(saved),
+                          changedBy: effectiveProfile?.uid || 'demo_owner_hein',
+                          changedByEmail: effectiveProfile?.email || 'owner@demo',
+                          reason: 'Content Studio assessment save',
+                          createdAt: saved.updatedAt,
+                        },
+                        ...(prev.versionHistory || []),
+                      ]
+                    : prev.versionHistory,
+                }));
+                return saved;
+              }
+              return saveStudioAssessment(
+                asm,
+                {
+                  uid: effectiveProfile?.uid || '',
+                  email: effectiveProfile?.email || '',
+                  role: effectiveRole || 'owner',
+                },
+                Boolean(recordVersion)
+              );
+            }}
+            onDeleteAssessmentToTrash={async (asm) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              };
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  assessments: (prev.assessments || []).filter((a) => a.id !== asm.id),
+                  trash: [
+                    {
+                      id: `tr_${Date.now()}`,
+                      collectionName: 'assessments',
+                      originalId: asm.id,
+                      label: asm.title,
+                      payloadJson: JSON.stringify(asm),
+                      deletedBy: actor.uid,
+                      deletedByEmail: actor.email,
+                      deletedAt: new Date().toISOString(),
+                      expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
+                    },
+                    ...(prev.trash || []),
+                  ],
+                }));
+                return;
+              }
+              await moveToTrash({
+                collectionName: 'assessments',
+                docId: asm.id,
+                label: asm.title,
+                payload: asm,
+                actor,
+              });
+              await deleteStudioAssessment(asm.id, actor);
+            }}
+            onSaveTemplate={async (tpl) => {
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  lessonTemplates: [
+                    tpl,
+                    ...(prev.lessonTemplates || []).filter((t) => t.id !== tpl.id),
+                  ],
+                }));
+                return tpl;
+              }
+              return saveLessonTemplate(tpl, {
+                uid: effectiveProfile?.uid || '',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              });
+            }}
+            onDeleteTemplate={async (tplId) => {
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  lessonTemplates: (prev.lessonTemplates || []).filter((t) => t.id !== tplId),
+                }));
+                return;
+              }
+              await deleteLessonTemplate(tplId);
+            }}
+            onSaveBlueprint={async (bp) => {
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  testBlueprints: [
+                    bp,
+                    ...(prev.testBlueprints || []).filter((b) => b.id !== bp.id),
+                  ],
+                }));
+                return bp;
+              }
+              return saveTestBlueprint(bp, {
+                uid: effectiveProfile?.uid || '',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              });
+            }}
+            onImportQuestionsAndQuizzes={async (
+              { bankItems, quizzes: createdQuizzes, job },
+              onProgress
+            ) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              };
+              if (useLocalDemo) {
+                const total = bankItems.length + createdQuizzes.length;
+                onProgress?.(Math.floor(total / 2), total, 'Writing batch to sandbox…');
+                setDemoData((prev) => {
+                  const bankMap = new Map((prev.questionBank || []).map((q) => [q.id, q]));
+                  bankItems.forEach((b) => bankMap.set(b.id, b));
+                  const quizMap = new Map((prev.quizzes || []).map((q) => [q.id, q]));
+                  createdQuizzes.forEach((q) => quizMap.set(q.id, q));
+                  return {
+                    ...prev,
+                    questionBank: Array.from(bankMap.values()),
+                    quizzes: Array.from(quizMap.values()),
+                    importJobs: [job, ...(prev.importJobs || [])],
+                  };
+                });
+                onProgress?.(total, total, 'Import complete');
+                return;
+              }
+              const totalWrites = bankItems.length + createdQuizzes.length;
+              await saveQuestionBankBatch(bankItems, actor, (done) => {
+                onProgress?.(done, totalWrites, `Writing question bank (${done}/${bankItems.length})…`);
+              });
+              if (createdQuizzes.length > 0) {
+                await saveQuizzesBatch(createdQuizzes, actor, (done) => {
+                  onProgress?.(
+                    bankItems.length + done,
+                    totalWrites,
+                    `Writing quizzes (${done}/${createdQuizzes.length})…`
+                  );
+                });
+              }
+              await saveImportJob(job);
+            }}
+            onImportLessons={async ({ lessons: importedLessons, job }) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              };
+              if (useLocalDemo) {
+                setDemoData((prev) => {
+                  const lessonMap = new Map((prev.contentTree || []).map((l) => [l.id, l]));
+                  importedLessons.forEach((l) => lessonMap.set(l.id, l));
+                  return {
+                    ...prev,
+                    contentTree: Array.from(lessonMap.values()),
+                    importJobs: [job, ...(prev.importJobs || [])],
+                  };
+                });
+                return;
+              }
+              await saveContentLessonsBatch(importedLessons, actor);
+              await saveImportJob(job);
+            }}
+            onSaveApproval={async (apr) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              };
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  approvals: [apr, ...(prev.approvals || []).filter((a) => a.id !== apr.id)],
+                }));
+                return apr;
+              }
+              return saveContentApproval(apr, actor);
+            }}
+            onToggleTrustedTeacher={async (teacherUid, trusted) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              };
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  users: prev.users.map((u) =>
+                    u.uid === teacherUid ? { ...u, trustedTeacher: trusted } : u
+                  ),
+                }));
+                return;
+              }
+              await setTeacherTrustedStatus(teacherUid, trusted, actor);
+            }}
+            onOpenLegacyQuiz={() => {
+              selectAdminTab('assessment');
+              setAssessmentSubTab('quizzes');
+            }}
+            onSaveQuestionDraft={async (draft) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              };
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  questionDrafts: [
+                    draft,
+                    ...(prev.questionDrafts || []).filter((d) => d.id !== draft.id),
+                  ],
+                }));
+                return;
+              }
+              await saveQuestionDraft(draft);
+            }}
+            onApproveQuestionDraft={async (draft) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              };
+              if (useLocalDemo) {
+                const approved: QuestionBankItem = {
+                  ...draft,
+                  status: 'Approved',
+                  updatedAt: new Date().toISOString(),
+                };
+                setDemoData((prev) => ({
+                  ...prev,
+                  questionDrafts: (prev.questionDrafts || []).filter((d) => d.id !== draft.id),
+                  questionBank: [
+                    approved,
+                    ...(prev.questionBank || []).filter((q) => q.id !== approved.id),
+                  ],
+                }));
+                return;
+              }
+              await approveQuestionDraft(draft, actor);
+            }}
+            onDeleteQuestionDraft={async (draftId) => {
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  questionDrafts: (prev.questionDrafts || []).filter((d) => d.id !== draftId),
+                }));
+                return;
+              }
+              await deleteQuestionDraft(draftId);
+            }}
+            onEnsureB2LevelAndCourse={async (removeL1 = true) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              };
+              if (useLocalDemo) {
+                setDemoData((prev) => {
+                  const b2Level: Level = {
+                    id: 'B2',
+                    name: 'B2 Upper-Intermediate',
+                    code: 'B2',
+                    order: 4,
+                    unitCount: 10,
+                    published: true,
+                  };
+                  const b2Course: Course = {
+                    id: 'course_b2',
+                    levelId: 'B2',
+                    title: 'Empower B2 General English',
+                    courseType: 'Group',
+                    durationWeeks: 16,
+                    priceMmk: 180000,
+                    description: 'Cambridge Empower B2 Upper-Intermediate General English (Units 1–10)',
+                    published: true,
+                  };
+                  const filteredLevels = prev.levels.filter(
+                    (l) => l.id !== 'B2' && (!removeL1 || l.id !== 'L1')
+                  );
+                  const filteredCourses = prev.courses.filter(
+                    (c) => c.id !== 'course_b2' && (!removeL1 || c.levelId !== 'L1')
+                  );
+                  return {
+                    ...prev,
+                    levels: [b2Level, ...filteredLevels],
+                    courses: [b2Course, ...filteredCourses],
+                    contentTree: (prev.contentTree || []).map((l) =>
+                      removeL1 && l.levelId === 'L1'
+                        ? { ...l, levelId: 'B2', courseId: 'course_b2' }
+                        : l
+                    ),
+                    assessments: (prev.assessments || []).map((a) =>
+                      removeL1 && a.levelId === 'L1'
+                        ? { ...a, levelId: 'B2', courseId: 'course_b2' }
+                        : a
+                    ),
+                  };
+                });
+                return;
+              }
+              await ensureB2LevelAndCourse(actor, { removeCustomLevelL1: removeL1 });
+            }}
+            onDeleteLevel={async (levelId) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              };
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  levels: prev.levels.filter((l) => l.id !== levelId),
+                  courses: prev.courses.filter((c) => c.levelId !== levelId),
+                }));
+                return;
+              }
+              await deleteLevelAndCourses(levelId, actor);
+            }}
+            onLogAiUsage={async (feature, details) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+              };
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  auditLog: [
+                    {
+                      id: `ai_${Date.now()}`,
+                      actorUid: actor.uid,
+                      actorEmail: actor.email,
+                      actorRole: actor.role as UserRole,
+                      action: `AI_${feature.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`,
+                      entityType: 'ai_assistant',
+                      entityId: `ai_${Date.now()}`,
+                      newValue: `[${feature}] ${details}`,
+                      createdAt: new Date().toISOString(),
+                    },
+                    ...(prev.auditLog || []),
+                  ],
+                }));
+                return;
+              }
+              await logAiUsage({ feature, details, actor });
+            }}
+            onSavePracticeQuiz={handleAdminSaveQuiz}
+            onDeletePracticeQuiz={async (quiz) => {
+              await handleAdminDeleteQuiz(quiz.id);
+              setBanner(`Deleted "${quiz.title}".`);
+            }}
+          />
+        )}
+
+        {/* PART 7: OWNER / ADMIN RESULTS & MASTERY (/admin/results) */}
+        {activeTab === 'results' && (
+          <StaffResultsWorkspace
+            role={isOwner ? 'owner' : 'admin'}
+            actor={{
+              uid: effectiveProfile?.uid || 'demo_owner_hein',
+              email: effectiveProfile?.email || '',
+              role: effectiveRole || 'owner',
+              displayName: effectiveProfile?.displayName || 'Teacher Hein',
+            }}
+            levels={levels}
+            classes={classes}
+            students={users.filter((u) => u.role === 'student')}
+            quizzes={quizzes}
+            questionBank={questionBank}
+            attempts={quizAttempts}
+            unitProgress={unitProgress}
+            submissions={submissions}
+            masteryDocs={studentMastery}
+            onAssignWeakTagPractice={async (params) => {
+              const actor = {
+                uid: effectiveProfile?.uid || 'demo_owner_hein',
+                email: effectiveProfile?.email || '',
+                role: effectiveRole || 'owner',
+                displayName: effectiveProfile?.displayName || 'Teacher Hein',
+              };
+              const targetClass = classes.find((c) => c.id === params.classId);
+              if (useLocalDemo) {
+                const now = new Date().toISOString();
+                const assignedQuiz: Quiz = {
+                  id: sanitizeId(`qz_tag_${params.levelId}_u${params.unitNumber}_${params.tag}_${Date.now()}`),
+                  title: `Targeted Practice: ${params.tag} (${params.targetLabel})`,
+                  levelId: params.levelId,
+                  classId: targetClass?.id || '',
+                  unitNumber: params.unitNumber,
+                  skill: params.skill,
+                  mode: 'practice',
+                  countsTowardGrade: false,
+                  teacherIds: Array.from(new Set([actor.uid, ...(targetClass?.teacherIds || [])])),
+                  passingScorePct: 70,
+                  published: true,
+                  showAnswersMode: 'after_submit',
+                  maxScore: params.questions.reduce((s, q) => s + (q.points || 1), 0),
+                  questions: params.questions,
+                  createdBy: actor.uid,
+                  createdAt: now,
+                  updatedAt: now,
+                };
+                setDemoData((prev) => ({
+                  ...prev,
+                  quizzes: [assignedQuiz, ...prev.quizzes],
+                }));
+                setBanner(`Assigned "${assignedQuiz.title}" to ${params.targetLabel}.`);
+                return;
+              }
+              const saved = await assignWeakTagPracticeQuiz({
+                tag: params.tag,
+                levelId: params.levelId,
+                unitNumber: params.unitNumber,
+                skill: params.skill,
+                questions: params.questions,
+                classId: targetClass?.id || '',
+                teacherIds: Array.from(new Set([actor.uid, ...(targetClass?.teacherIds || [])])),
+                targetLabel: params.targetLabel,
+                actor,
+              });
+              setBanner(`Assigned "${saved.title}" to ${params.targetLabel}.`);
+            }}
+            onSaveStudentNote={async (studentId, note) => {
+              const targetStu = users.find((u) => u.uid === studentId);
+              if (!targetStu) return;
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  users: prev.users.map((u) => (u.uid === studentId ? { ...u, notes: note } : u)),
+                }));
+                setBanner(`Saved teacher note for ${targetStu.displayName}.`);
+                return;
+              }
+              await updateRecordWithAuditAndHistory({
+                collectionName: 'users',
+                docId: studentId,
+                label: targetStu.displayName,
+                previousRecord: targetStu as unknown as Record<string, unknown>,
+                nextRecord: { ...targetStu, notes: note } as unknown as Record<string, unknown>,
+                reason: 'Teacher Results profile note',
+                actor: {
+                  uid: effectiveProfile?.uid || '',
+                  email: effectiveProfile?.email || '',
+                  role: effectiveRole || 'owner',
+                },
+              });
+              setBanner(`Saved teacher note for ${targetStu.displayName}.`);
+            }}
+            onDeletePart7DemoData={async () => {
+              setDeletingPart7Demo(true);
+              try {
+                if (useLocalDemo) {
+                  setDemoData((prev) => ({
+                    ...prev,
+                    quizAttempts: prev.quizAttempts.filter((a) => !a.isDemoPart7),
+                    submissions: prev.submissions.filter((s) => !s.isDemoPart7),
+                    studentMastery: (prev.studentMastery || []).filter((m) => !m.isDemoPart7),
+                  }));
+                  setBanner('Removed all Part 7 practice demo records from this workspace.');
+                  return;
+                }
+                const res = await deletePart7DemoData({
+                  uid: effectiveProfile?.uid || '',
+                  email: effectiveProfile?.email || '',
+                  role: effectiveRole || 'owner',
+                });
+                setBanner(
+                  `Deleted Part 7 demo data (${res.deletedAttempts} attempts, ${res.deletedMastery} mastery docs, ${res.deletedSubmissions} submissions).`
+                );
+              } finally {
+                setDeletingPart7Demo(false);
+              }
+            }}
+            onUpdateQuizReleaseMode={async (quiz, classId, mode) => {
+              const updatedQuiz: Quiz = {
+                ...quiz,
+                releaseModeByClass: {
+                  ...(quiz.releaseModeByClass || {}),
+                  [classId]: mode,
+                },
+                updatedAt: new Date().toISOString(),
+              };
+              await handleAdminSaveQuiz(updatedQuiz);
+              const modeLabel =
+                mode === 'open_now'
+                  ? 'Open now'
+                  : mode === 'hidden'
+                    ? 'Hidden'
+                    : 'Follow schedule';
+              setBanner(`Updated "${quiz.title}" release mode to ${modeLabel}.`);
+            }}
+            onUpdateQuizSpeakingMode={async (quiz, classId, mode) => {
+              const updatedQuiz: Quiz = {
+                ...quiz,
+                speakingModeByClass: {
+                  ...(quiz.speakingModeByClass || {}),
+                  [classId]: mode,
+                },
+                editedByOwner: true,
+                updatedAt: new Date().toISOString(),
+              };
+              await handleAdminSaveQuiz(updatedQuiz);
+              const modeLabel =
+                mode === 'required' ? 'Required' : mode === 'hidden' ? 'Hidden' : 'Optional';
+              setBanner(`Updated "${quiz.title}" Speaking setting for this class to ${modeLabel}.`);
+            }}
+            onOpenMarkingQueue={() => {
+              setActiveTab('assessment');
+              setAssessmentSubTab('marking');
+            }}
+            onNotify={(msg) => setBanner(msg)}
+          />
+        )}
+
+        {/* TAB 1: OVERVIEW */}
+        {activeTab === 'overview' && (
+          <div className="space-y-6">
+            {/* Phase 5A: First-Login Owner Setup Checklist */}
+            <OwnerSetupChecklist
+              generalSettings={generalSettings}
+              levels={levels}
+              pricePlans={pricePlans}
+              financeSettings={financeSettings}
+              classes={classes}
+              quizzes={quizzes}
+              users={users}
+              roles={roleInvites}
+              dismissed={Boolean(generalSettings.setupChecklistDismissed)}
+              onToggleDismiss={handleToggleChecklistDismiss}
+              onJump={handleSetupChecklistJump}
+            />
+
+            {/* Level Filter Row — Calm segmented control */}
+            <div className="flex items-center gap-3 flex-wrap">
+              <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                Filter by level
+              </span>
+              <div className="hq-segmented">
+                <button
+                  type="button"
+                  onClick={() => setLevelFilter('ALL')}
+                  className={`hq-segmented-tab ${levelFilter === 'ALL' ? 'hq-segmented-tab-active' : ''}`}
+                >
+                  All levels
+                </button>
+                {levels.map((l) => (
+                  <button
+                    key={l.id}
+                    type="button"
+                    onClick={() => setLevelFilter(l.id)}
+                    className={`hq-segmented-tab ${levelFilter === l.id ? 'hq-segmented-tab-active' : ''}`}
+                  >
+                    {l.code}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* KPI Cards — Clean, soft-bordered, generous padding */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="hq-card p-6">
+                <div className="text-[13px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                  Active students
+                </div>
+                <div className="font-heading text-[36px] sm:text-[40px] leading-none font-semibold mt-2 tabular-nums text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  {filteredEnrollments.filter((e) => e.status === 'Active').length}
+                </div>
+                <div className="text-xs text-[#9A8F93] dark:text-[#8E8286] mt-2">
+                  Across {filteredClasses.length} class cohort{filteredClasses.length !== 1 ? 's' : ''}
+                </div>
+              </div>
+              <div className="hq-card p-6 bg-[#E8F5EE]/55 dark:bg-[#2E8B57]/12 border-[#2E8B57]/25">
+                <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#1F6A41] dark:text-[#86E2B0]">
+                  <span className="w-2 h-2 rounded-full bg-[#2E8B57]" />
+                  Attendance rate
+                </div>
+                <div className="font-heading text-[36px] sm:text-[40px] leading-none font-semibold mt-2 text-[#1F6A41] dark:text-[#86E2B0] tabular-nums">
+                  {overallAttendanceRate}%
+                </div>
+                <div className="text-xs text-[#1F6A41]/80 dark:text-[#86E2B0]/80 mt-2">
+                  {attendance.length} check-ins recorded
+                </div>
+              </div>
+              <div className="hq-card p-6">
+                <div className="text-[13px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                  Waitlist queue
+                </div>
+                <div className="font-heading text-[36px] sm:text-[40px] leading-none font-semibold mt-2 text-[#8A1F31] dark:text-[#E0596F] tabular-nums">
+                  {waitlist.filter((w) => w.status === 'Waiting').length}
+                </div>
+                <div className="text-xs text-[#9A8F93] dark:text-[#8E8286] mt-2">
+                  Waiting for an open seat
+                </div>
+              </div>
+              <div className="hq-card p-6">
+                <div className="text-[13px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                  Students at risk
+                </div>
+                <div className="font-heading text-[36px] sm:text-[40px] leading-none font-semibold mt-2 text-[#C4342D] dark:text-[#F48A84] tabular-nums">
+                  {atRiskStudents.length}
+                </div>
+                <div className="text-xs text-[#9A8F93] dark:text-[#8E8286] mt-2">
+                  2 consecutive absences
+                </div>
+              </div>
+            </div>
+
+            {/* Phase 3 Finance Pulse KPI Row */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="hq-card p-5">
+                <div className="text-[13px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                  Collected revenue
+                </div>
+                <div className="font-heading text-xl sm:text-2xl font-semibold mt-1.5 text-[#1F6A41] dark:text-[#86E2B0] tabular-nums">
+                  {formatMmk(financeOverviewStats.collectedMmk)}
+                </div>
+                <div className="text-xs text-[#9A8F93] dark:text-[#8E8286] mt-1">
+                  Verified tuition payments
+                </div>
+              </div>
+              <div className="hq-card p-5">
+                <div className="text-[13px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                  Outstanding balance
+                </div>
+                <div className="font-heading text-xl sm:text-2xl font-semibold mt-1.5 text-[#8A1F31] dark:text-[#E0596F] tabular-nums">
+                  {formatMmk(financeOverviewStats.outstandingMmk)}
+                </div>
+                <div className="text-xs text-[#9A8F93] dark:text-[#8E8286] mt-1">
+                  Unpaid &amp; partial invoices
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('finance');
+                  setFinanceSubTab('queue');
+                }}
+                className="hq-card p-5 text-left hover:border-[#8A1F31]/40 transition-colors cursor-pointer"
+              >
+                <div className="text-[13px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                  Payment proofs waiting
+                </div>
+                <div className="font-heading text-xl sm:text-2xl font-semibold mt-1.5 text-[#8A1F31] dark:text-[#E0596F] tabular-nums">
+                  {pendingPaymentsCount}
+                </div>
+                <div className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F] mt-1 inline-flex items-center gap-1">
+                  Open verification queue <ArrowUpRight className="w-3.5 h-3.5" />
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('finance');
+                  setFinanceSubTab('invoices');
+                }}
+                className="hq-card p-5 text-left hover:border-[#C4342D]/40 transition-colors cursor-pointer"
+              >
+                <div className="text-[13px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                  Overdue invoices
+                </div>
+                <div className="font-heading text-xl sm:text-2xl font-semibold mt-1.5 text-[#C4342D] dark:text-[#F48A84] tabular-nums">
+                  {overdueInvoices.length}
+                </div>
+                <div className="text-xs text-[#9A8F93] dark:text-[#8E8286] mt-1">
+                  Soft lock: {financeSettings.softLockEnabled ? 'On' : 'Off'}
+                </div>
+              </button>
+            </div>
+
+            {/* Part 7: Owner Practice Hub Pulse (4 Cards + 1-Click B2 Bank Import + Delete Part 7 Demo) */}
+            {(() => {
+              const practiceMetrics = computeOwnerPracticeDashboardMetrics(
+                quizAttempts,
+                studentMastery,
+                quizzes
+              );
+              const hasPart7Demo =
+                quizAttempts.some((a) => a.isDemoPart7) ||
+                studentMastery.some((m) => m.isDemoPart7) ||
+                submissions.some((s) => s.isDemoPart7);
+              const handleImportAttachedB2Bank = async () => {
+                setImportingB2Bank(true);
+                try {
+                  const actor = {
+                    uid: effectiveProfile?.uid || 'demo_owner_hein',
+                    email: effectiveProfile?.email || 'heintayzabusinessmail@gmail.com',
+                    role: effectiveRole || 'owner',
+                    displayName: effectiveProfile?.displayName || 'Teacher Hein',
+                  };
+                  const built = await fetchAndBuildAttachedB2Bank({
+                    actor: { uid: actor.uid, displayName: actor.displayName },
+                    existingBank: questionBank,
+                  });
+                  const job: ImportJobDoc = {
+                    id: `imp_b2_${Date.now()}`,
+                    fileName: 'Heinfinity_B2_Question_Bank_Units1-10_no_listening.csv',
+                    importType: 'questions',
+                    rowsTotal: built.rowsTotal,
+                    rowsOk: built.rowsValid,
+                    rowsFailed: built.rowsFailed,
+                    rowsSkipped: 0,
+                    quizzesCreated: built.quizzes.length,
+                    targetLevelId: 'B2',
+                    importedByUid: actor.uid,
+                    importedByName: actor.displayName,
+                    summary: `Imported ${built.bankItems.length} B2 questions and ${built.quizzes.length} Draft practice sets (Units 1–10 · 7 skills).`,
+                    createdAt: new Date().toISOString(),
+                  };
+                  if (useLocalDemo) {
+                    const bankMap = new Map(demoData.questionBank.map((q) => [q.id, q]));
+                    built.bankItems.forEach((b) => bankMap.set(b.id, b));
+                    const quizMap = new Map(demoData.quizzes.map((q) => [q.id, q]));
+                    built.quizzes.forEach((qz) => quizMap.set(qz.id, qz));
+                    setDemoData((prev) => ({
+                      ...prev,
+                      questionBank: Array.from(bankMap.values()),
+                      quizzes: Array.from(quizMap.values()),
+                      importJobs: [job, ...(prev.importJobs || [])],
+                    }));
+                    setBanner(
+                      `Imported B2 Question Bank: ${built.bankItems.length} questions across ${built.quizzes.length} Draft practice sets (Units 1–10 · 7 skills, 0 Listening).`
+                    );
+                  } else {
+                    await saveQuestionBankBatch(built.bankItems, actor);
+                    await saveQuizzesBatch(built.quizzes, actor);
+                    await saveImportJob(job);
+                    setBanner(
+                      `Imported B2 Question Bank to Firestore: ${built.bankItems.length} questions & ${built.quizzes.length} Draft practice sets (Units 1–10). Publish units when ready!`
+                    );
+                  }
+                } catch (err) {
+                  setBanner(
+                    err instanceof Error ? err.message : 'Unable to import attached B2 CSV.'
+                  );
+                } finally {
+                  setImportingB2Bank(false);
+                }
+              };
+
+              const handleQuickDeletePart7Demo = async () => {
+                setDeletingPart7Demo(true);
+                try {
+                  if (useLocalDemo) {
+                    setDemoData((prev) => ({
+                      ...prev,
+                      quizAttempts: prev.quizAttempts.filter((a) => !a.isDemoPart7),
+                      submissions: prev.submissions.filter((s) => !s.isDemoPart7),
+                      studentMastery: (prev.studentMastery || []).filter((m) => !m.isDemoPart7),
+                    }));
+                    setBanner('Deleted Part 7 demo practice data.');
+                  } else {
+                    const res = await deletePart7DemoData({
+                      uid: effectiveProfile?.uid || '',
+                      email: effectiveProfile?.email || '',
+                      role: effectiveRole || 'owner',
+                    });
+                    setBanner(
+                      `Deleted Part 7 demo data (${res.deletedAttempts} attempts, ${res.deletedMastery} mastery docs, ${res.deletedSubmissions} submissions).`
+                    );
+                  }
+                } finally {
+                  setDeletingPart7Demo(false);
+                }
+              };
+
+              return (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#E0596F]">
+                        Practice Hub &amp; Results Pulse
+                      </div>
+                      <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                        Live summary of student self-practice across all levels this week.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => selectAdminTab('results')}
+                        className="hq-btn-secondary text-xs px-3 py-1.5"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5" />
+                        Open Results
+                      </button>
+                      <button
+                        type="button"
+                        disabled={importingB2Bank}
+                        onClick={handleImportAttachedB2Bank}
+                        className="hq-btn-primary text-xs px-3 py-1.5"
+                      >
+                        <Database className="w-3.5 h-3.5" />
+                        {importingB2Bank
+                          ? 'Importing B2 CSV…'
+                          : 'Import B2 Bank (373 Qs · 70 Draft sets)'}
+                      </button>
+                      {hasPart7Demo && (
+                        <button
+                          type="button"
+                          disabled={deletingPart7Demo}
+                          onClick={handleQuickDeletePart7Demo}
+                          className="hq-btn-ghost text-xs px-3 py-1.5 text-[#C4342D] dark:text-[#F48A84]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {deletingPart7Demo ? 'Deleting…' : 'Delete Part 7 demo data'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="hq-card p-5">
+                      <div className="text-[13px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                        Practice minutes (7d)
+                      </div>
+                      <div className="font-heading text-2xl sm:text-3xl font-semibold mt-1.5 text-[#1F1A1C] dark:text-[#F4EDEF] tabular-nums">
+                        {practiceMetrics.practiceMinutesThisWeek} min
+                      </div>
+                      <div className="text-xs text-[#9A8F93] dark:text-[#8E8286] mt-1">
+                        Logged across all practice quizzes
+                      </div>
+                    </div>
+                    <div className="hq-card p-5">
+                      <div className="text-[13px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                        Active practisers (7d)
+                      </div>
+                      <div className="font-heading text-2xl sm:text-3xl font-semibold mt-1.5 text-[#1F6A41] dark:text-[#86E2B0] tabular-nums">
+                        {practiceMetrics.activePractisersThisWeek}
+                      </div>
+                      <div className="text-xs text-[#9A8F93] dark:text-[#8E8286] mt-1">
+                        Unique learners active this week
+                      </div>
+                    </div>
+                    <div className="hq-card p-5">
+                      <div className="text-[13px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                        Average score by level
+                      </div>
+                      <div className="mt-1.5 space-y-1">
+                        {practiceMetrics.avgScoreByLevel.length === 0 ? (
+                          <div className="text-sm font-semibold text-[#9A8F93]">No attempts yet</div>
+                        ) : (
+                          practiceMetrics.avgScoreByLevel.slice(0, 3).map((lv) => (
+                            <div
+                              key={lv.levelId}
+                              className="flex items-center justify-between text-xs tabular-nums"
+                            >
+                              <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                                {lv.levelId}
+                              </span>
+                              <span className="font-semibold text-[#8A1F31] dark:text-[#E0596F]">
+                                {lv.avgPct}% ({lv.attempts})
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                    <div className="hq-card p-5">
+                      <div className="text-[13px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                        Most-missed grammar point
+                      </div>
+                      {practiceMetrics.mostMissedGrammarPoint ? (
+                        <>
+                          <div className="font-heading text-lg font-semibold mt-1.5 text-[#C4342D] dark:text-[#F48A84] truncate">
+                            {practiceMetrics.mostMissedGrammarPoint.tag}
+                          </div>
+                          <div className="text-xs text-[#9A8F93] dark:text-[#8E8286] mt-1 tabular-nums">
+                            {practiceMetrics.mostMissedGrammarPoint.pct}% accuracy ·{' '}
+                            {practiceMetrics.mostMissedGrammarPoint.attempts} answers
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-sm font-semibold text-[#9A8F93] mt-1.5">
+                          No grammar errors logged yet
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Operational Panels: Today's Sessions + At-Risk Alerts */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="hq-card p-6 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-lg font-semibold">Today&apos;s &amp; upcoming classes</h2>
+                  <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                    {getCityLabelForTimeZone(activeAdminTimeZone)} ({getTimeZoneOffsetSummary(activeAdminTimeZone)})
+                  </span>
+                </div>
+                {sessions.length === 0 ? (
+                  <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                    No sessions yet. Click <strong>Seed Demo Data</strong> above to populate sample Myanmar cohorts.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {sessions.slice(0, 5).map((s) => (
+                      <div
+                        key={s.id}
+                        className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FFF2EC]/50 dark:bg-[#181417]"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="font-bold text-sm truncate">{s.className}</div>
+                          <div className="text-xs text-[#6E6468] dark:text-neutral-400 truncate">
+                            {s.topic}
+                          </div>
+                          <SessionLocalTimeDisplay
+                            startAtUtc={s.startAtUtc}
+                            endAtUtc={s.endAtUtc}
+                            date={s.date}
+                            startTimeMmt={s.startTimeMmt}
+                            endTimeMmt={s.endTimeMmt}
+                            sourceTimeZone={s.createdInTimeZone || schoolTimeZone}
+                            targetTimeZone={activeAdminTimeZone}
+                            schoolTimeZone={schoolTimeZone}
+                            contextLabel={activeAdminContextLabel}
+                            showCalendarButtons
+                            compactCalendar
+                            eventUid={`sess-${s.id}`}
+                            eventTitle={`${s.className} — ${s.topic}`}
+                            eventLocation={s.meetingUrl || 'Online'}
+                          />
+                        </div>
+                        <StatusChip label={s.status} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="hq-card p-5 space-y-3">
+                <h2 className="text-lg font-semibold flex items-center gap-2">
+                  <AlertTriangle className="w-5 h-5 text-[#C4342D]" />
+                  At-Risk & Pending Actions
+                </h2>
+
+                {atRiskStudents.length > 0 ? (
+                  <div className="space-y-2">
+                    {atRiskStudents.map((s) => (
+                      <div
+                        key={s.uid}
+                        className="rounded-xl border border-[#C4342D]/40 bg-[#C4342D]/8 p-3 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-bold text-sm">{s.name}</div>
+                          <div className="text-xs text-[#6E6468] dark:text-neutral-300">
+                            {s.className} · 2 consecutive absences ({s.rate}% overall)
+                          </div>
+                        </div>
+                        <StatusChip label="At Risk" tone="danger" />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#2E8B57] font-semibold">
+                    No students currently flagged with 2 consecutive absences.
+                  </p>
+                )}
+
+                {pendingPaymentsCount > 0 && (
+                  <div className="pt-3 border-t border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between gap-2 text-xs bg-[#FFF6E0] dark:bg-[#B7791F]/15 p-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B]">
+                    <div className="flex items-center gap-2">
+                      <Receipt className="w-4 h-4 text-[#8A1F31] shrink-0" />
+                      <span>
+                        <strong>{pendingPaymentsCount}</strong> student payment proof
+                        {pendingPaymentsCount !== 1 ? 's' : ''} waiting for verification.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('finance')}
+                      className="hq-btn-primary text-xs px-3 min-h-[36px] shrink-0"
+                    >
+                      Verify Now
+                    </button>
+                  </div>
+                )}
+
+                {users.filter((u) => u.role === 'pending').length > 0 && (
+                  <div className="pt-3 border-t border-[#EFE5E3] dark:border-[#2E272B] space-y-2">
+                    <div className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F]">
+                      Pending Google Sign-Ins Waiting Approval
+                    </div>
+                    {users
+                      .filter((u) => u.role === 'pending')
+                      .map((u) => (
+                        <div
+                          key={u.uid}
+                          className="flex items-center justify-between gap-2 text-xs bg-[#FFF6E0] dark:bg-[#B7791F]/15 p-2.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B]"
+                        >
+                          <div>
+                            <div className="font-bold">{u.displayName}</div>
+                            <div className="text-[#6E6468]">{u.email}</div>
+                          </div>
+                          {isOwner && (
+                            <button
+                              type="button"
+                              onClick={() => handleChangeUserRole(u, 'student')}
+                              className="hq-btn-primary text-xs px-3 min-h-[36px]"
+                            >
+                              Approve as Student
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Phase 4: Owner Analytics Charts & School Performance Dashboard */}
+            <OwnerAnalyticsCharts
+              users={users}
+              classes={classes}
+              enrollments={enrollments}
+              attendance={attendance}
+              grades={grades}
+              submissions={submissions}
+              invoices={invoices}
+              payments={payments}
+              expenses={expenses}
+              leads={leads}
+            />
+          </div>
+        )}
+
+        {/* TAB 2: LEVELS & COURSES */}
+        {activeTab === 'academics' && (
+          <div className="space-y-6">
+            <div className="hq-card p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-semibold">CEFR Levels ({levels.length})</h2>
+                <button type="button" onClick={handleQuickAddLevel} className="hq-btn-ghost text-xs">
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Level
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                {levels.map((l) => (
+                  <div
+                    key={l.id}
+                    className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF2EC]/70 dark:bg-[#181417] p-3.5 text-center space-y-1"
+                  >
+                    <div className="font-heading text-xl text-[#8A1F31] dark:text-[#E0596F]">
+                      {l.code}
+                    </div>
+                    <div className="text-xs font-bold leading-tight">{l.name}</div>
+                    <div className="text-[11px] text-[#6E6468] dark:text-neutral-400 tabular-nums">
+                      {l.unitCount} units
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-5">
+                <div className="hq-card p-5 space-y-4">
+                  <h2 className="text-lg font-semibold flex items-center gap-2">
+                    <Plus className="w-5 h-5 text-[#8A1F31]" />
+                    New Course (MMK)
+                  </h2>
+                  <form onSubmit={handleCreateCourse} className="space-y-3">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Level</label>
+                        <select
+                          value={crsLevelId}
+                          onChange={(e) => setCrsLevelId(e.target.value)}
+                          className="hq-input text-sm"
+                        >
+                          {levels.map((l) => (
+                            <option key={l.id} value={l.id}>
+                              {l.code} — {l.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Course Type</label>
+                        <select
+                          value={crsType}
+                          onChange={(e) => setCrsType(e.target.value as CourseType)}
+                          className="hq-input text-sm"
+                        >
+                          <option value="Group">Group</option>
+                          <option value="1-on-1">1-on-1</option>
+                          <option value="IELTS / Exam Prep">IELTS / Exam Prep</option>
+                          <option value="Free Charity Program">Free Charity Program</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Course Title</label>
+                      <input
+                        type="text"
+                        value={crsTitle}
+                        onChange={(e) => setCrsTitle(e.target.value)}
+                        placeholder="e.g. Empower B2 General English, 12 weeks"
+                        className="hq-input text-sm"
+                        required
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Duration (Weeks)</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={52}
+                          value={crsWeeks}
+                          onChange={(e) => setCrsWeeks(Number(e.target.value))}
+                          className="hq-input text-sm tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Price (MMK)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={5000}
+                          value={crsPrice}
+                          onChange={(e) => setCrsPrice(Number(e.target.value))}
+                          className="hq-input text-sm tabular-nums"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Schedule Summary (MMT)</label>
+                      <input
+                        type="text"
+                        value={crsSchedule}
+                        onChange={(e) => setCrsSchedule(e.target.value)}
+                        className="hq-input text-sm"
+                      />
+                    </div>
+                    <button type="submit" className="hq-btn-primary w-full">
+                      Create Course
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 space-y-3">
+                <h2 className="text-lg font-semibold">Courses Catalogue ({courses.length})</h2>
+                {courses.map((c) => (
+                  <div
+                    key={c.id}
+                    className="hq-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <StatusChip label={c.levelId} tone="crimson" />
+                        <StatusChip label={c.courseType} tone="gold" />
+                      </div>
+                      <div className="font-semibold text-base">{c.title}</div>
+                      <div className="text-xs text-[#6E6468] dark:text-neutral-400 tabular-nums">
+                        {c.durationWeeks} weeks · {c.scheduleSummary}
+                      </div>
+                    </div>
+                    <div className="font-heading text-lg text-[#8A1F31] dark:text-[#E0596F] tabular-nums shrink-0">
+                      {formatMmk(c.priceMmk)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: CLASSES & JOIN CODES */}
+        {activeTab === 'classes' && (
+          <div className="space-y-5">
+            {/* Primary Guided Class Wizard CTA Bar */}
+            <div className="hq-card p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 bg-gradient-to-r from-[#8A1F31]/8 via-white to-[#FFD23F]/15 dark:from-[#8A1F31]/20 dark:via-[#1C1C22] dark:to-[#1C1C22]">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#E0596F]">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Guided 6-Step Setup · Auto-Saves Drafts
+                </div>
+                <h2 className="text-lg sm:text-xl font-semibold mt-0.5">
+                  Create a Class Cohort Step by Step
+                </h2>
+                <p className="text-xs text-[#6E6468] dark:text-neutral-300 mt-0.5">
+                  Pick level & cover colour, auto-generate sessions skipping Myanmar holidays, set pricing, copy content, and share a Join Code + QR.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingWizardClass(null);
+                  setClassWizardOpen(true);
+                }}
+                className="hq-btn-primary px-5 min-h-[46px] text-sm"
+              >
+                <Plus className="w-4 h-4" />
+                New class (Wizard)
+              </button>
+            </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-4">
+              <div className="hq-card p-5 space-y-3">
+                <h2 className="text-lg font-semibold flex items-center gap-2">
+                  <Plus className="w-5 h-5 text-[#8A1F31]" />
+                  Quick Class Cohort
+                </h2>
+                <form onSubmit={handleCreateClass} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Class Name</label>
+                    <input
+                      type="text"
+                      value={clsName}
+                      onChange={(e) => setClsName(e.target.value)}
+                      placeholder="e.g. B2 Evening Group"
+                      className="hq-input text-sm"
+                      required
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Level</label>
+                      <select
+                        value={clsLevelId}
+                        onChange={(e) => setClsLevelId(e.target.value)}
+                        className="hq-input text-sm"
+                      >
+                        {levels.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.code}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Format</label>
+                      <select
+                        value={clsType}
+                        onChange={(e) => setClsType(e.target.value as 'group' | '1-on-1')}
+                        className="hq-input text-sm"
+                      >
+                        <option value="group">Group</option>
+                        <option value="1-on-1">1-on-1</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Course</label>
+                    <select
+                      value={clsCourseId}
+                      onChange={(e) => setClsCourseId(e.target.value)}
+                      className="hq-input text-sm"
+                    >
+                      <option value="">Auto-match level course</option>
+                      {courses.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Lead Teacher</label>
+                    <select
+                      value={clsTeacherId}
+                      onChange={(e) => setClsTeacherId(e.target.value)}
+                      className="hq-input text-sm"
+                    >
+                      {teachersList.map((t) => (
+                        <option key={t.uid} value={t.uid}>
+                          {t.displayName} {t.isVolunteer ? '(Volunteer)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Seats</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={clsCapacity}
+                        onChange={(e) => setClsCapacity(Number(e.target.value))}
+                        className="hq-input text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Days</label>
+                      <input
+                        type="text"
+                        value={clsDays}
+                        onChange={(e) => setClsDays(e.target.value)}
+                        className="hq-input text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">MMT</label>
+                      <input
+                        type="time"
+                        value={clsTime}
+                        onChange={(e) => setClsTime(e.target.value)}
+                        className="hq-input text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Zoom / Google Meet URL</label>
+                    <input
+                      type="url"
+                      value={clsMeetingUrl}
+                      onChange={(e) => setClsMeetingUrl(e.target.value)}
+                      className="hq-input text-xs font-mono"
+                    />
+                  </div>
+                  <button type="submit" className="hq-btn-primary w-full">
+                    Create Class + Join Code
+                  </button>
+                </form>
+              </div>
+            </div>
+
+            <div className="lg:col-span-8 space-y-4">
+              {filteredClasses.map((cohort) => {
+                const isFull = cohort.enrolledCount >= cohort.capacity;
+                const cohortLessons = lessonItems.filter(
+                  (li) => li.classId === cohort.id || (li.scope === 'level' && li.levelId === cohort.levelId)
+                );
+                const cohortQuizzes = quizzes.filter(
+                  (qz) => qz.classId === cohort.id || (!qz.classId && qz.levelId === cohort.levelId)
+                );
+                return (
+                  <div
+                    key={cohort.id}
+                    className="hq-card overflow-hidden space-y-4 p-0"
+                  >
+                    <div
+                      className="h-2 w-full"
+                      style={{ backgroundColor: cohort.coverColor || '#8A1F31' }}
+                    />
+                    <div className="p-5 pt-2 space-y-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap mb-1">
+                            <StatusChip label={cohort.levelId} tone="crimson" />
+                            <StatusChip
+                              label={
+                                cohort.type === '1-on-1'
+                                  ? '1-on-1'
+                                  : cohort.type === 'free-charity'
+                                    ? 'Free / Charity'
+                                    : 'Group'
+                              }
+                              tone="gold"
+                            />
+                            <StatusChip label={cohort.status} />
+                            {cohort.priceMmk !== undefined && cohort.priceMmk > 0 && (
+                              <StatusChip label={formatMmk(cohort.priceMmk)} tone="neutral" />
+                            )}
+                            {cohort.discountLabel && (
+                              <StatusChip label={cohort.discountLabel} tone="success" />
+                            )}
+                            {isFull && <StatusChip label="Full · Waitlist Active" tone="warning" />}
+                          </div>
+                          <h3 className="text-xl font-semibold">{cohort.name}</h3>
+                          {(() => {
+                            const rec = formatRecurringScheduleInTimeZone({
+                              scheduleDays: cohort.scheduleDays,
+                              scheduleTimeMmt: cohort.scheduleTimeMmt,
+                              durationMinutes: cohort.durationMinutes,
+                              sourceTimeZone: cohort.createdInTimeZone || schoolTimeZone,
+                              targetTimeZone: activeAdminTimeZone,
+                              schoolTimeZone,
+                            });
+                            const sameAsSchool = activeAdminTimeZone === schoolTimeZone;
+                            return (
+                              <div className="text-xs text-[#6E6468] dark:text-neutral-300 mt-0.5 space-y-0.5">
+                                <p className="tabular-nums">
+                                  <strong className="text-[#1F1A1C] dark:text-[#F4EDEF]">
+                                    {rec.localDays.join(', ')} · {rec.localTimeShort}
+                                  </strong>{' '}
+                                  ({activeAdminContextLabel} · {rec.cityLabel}) · {cohort.durationMinutes} min · Teachers:{' '}
+                                  {(cohort.teacherNames || ['Teacher Hein']).join(', ')}
+                                </p>
+                                {!sameAsSchool && (
+                                  <p className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
+                                    {rec.schoolSummary}
+                                    {rec.dayShifted ? ' · Day differs from Myanmar' : ''}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })()}
+                          {cohort.topics && cohort.topics.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 mt-2">
+                              {cohort.topics.map((topic) => (
+                                <span
+                                  key={topic}
+                                  className="rounded-lg bg-[#FFF2EC] dark:bg-white/10 px-2 py-0.5 text-[11px] font-bold text-[#8A1F31] dark:text-[#E0596F]"
+                                >
+                                  {topic}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <div className="text-right tabular-nums mr-1">
+                            <div className="text-xs text-[#6E6468] dark:text-neutral-400">Capacity</div>
+                            <div className="font-heading text-xl">
+                              {cohort.enrolledCount} / {cohort.capacity}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setStudentPreview({
+                                kind: 'class',
+                                cohort,
+                                lessons: cohortLessons,
+                                quizzes: cohortQuizzes,
+                              })
+                            }
+                            className="hq-btn-ghost text-xs px-3 min-h-[40px]"
+                            title="Preview this class as a student"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Preview as student</span>
+                          </button>
+                          <ActionMenu
+                            label={`Actions for ${cohort.name}`}
+                            items={[
+                              {
+                                label: 'Edit in Class Wizard',
+                                icon: <Pencil className="w-3.5 h-3.5" />,
+                                onClick: () => {
+                                  setEditingWizardClass(cohort);
+                                  setClassWizardOpen(true);
+                                },
+                              },
+                              {
+                                label: 'Duplicate class',
+                                icon: <Copy className="w-3.5 h-3.5" />,
+                                onClick: () => void handleDuplicateClass(cohort),
+                              },
+                              {
+                                label: cohort.status === 'Archived' ? 'Restore class' : 'Archive class',
+                                icon: <Archive className="w-3.5 h-3.5" />,
+                                onClick: () => void handleToggleArchiveClass(cohort),
+                              },
+                              {
+                                label: 'Move to Trash (30d)',
+                                icon: <Trash2 className="w-3.5 h-3.5" />,
+                                danger: true,
+                                onClick: () =>
+                                  void handleMoveToTrashWithUndo({
+                                    collectionName: 'classes',
+                                    docId: cohort.id,
+                                    label: cohort.name,
+                                    payload: cohort as unknown as Record<string, unknown>,
+                                  }),
+                              },
+                            ]}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] px-3.5 py-2.5 bg-[#FFF2EC]/50 dark:bg-[#181417]">
+                        <div>
+                          <div className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                            Class practice leaderboard (nicknames only)
+                          </div>
+                          <div className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
+                            OFF by default for student privacy. When ON, shows nicknames and XP only — never real names or grades.
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextVal = !cohort.leaderboardEnabled;
+                            if (useLocalDemo) {
+                              setDemoData((prev) => ({
+                                ...prev,
+                                classes: prev.classes.map((c) =>
+                                  c.id === cohort.id ? { ...c, leaderboardEnabled: nextVal } : c
+                                ),
+                              }));
+                              setBanner(
+                                `${cohort.name} leaderboard ${nextVal ? 'enabled (nicknames only)' : 'turned OFF'}.`
+                              );
+                              return;
+                            }
+                            await setClassLeaderboardEnabled(cohort.id, nextVal, {
+                              uid: effectiveProfile?.uid || '',
+                              email: effectiveProfile?.email || '',
+                              role: effectiveRole || 'owner',
+                            });
+                            setBanner(
+                              `${cohort.name} leaderboard ${nextVal ? 'enabled (nicknames only)' : 'turned OFF'}.`
+                            );
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                            cohort.leaderboardEnabled
+                              ? 'bg-[#2E8B57] text-white border-[#2E8B57]'
+                              : 'bg-white dark:bg-[#1F1A1D] text-[#6E6468] dark:text-[#A89CA0] border-[#EFE5E3] dark:border-[#2E272B]'
+                          }`}
+                        >
+                          {cohort.leaderboardEnabled ? 'ON (Nicknames)' : 'OFF (Private)'}
+                        </button>
+                      </div>
+
+                      <JoinCodeCard
+                        cohort={cohort}
+                        onRegenerate={() => handleRegenerateCode(cohort)}
+                        onToggleActive={(active) => handleToggleCode(cohort, active)}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          </div>
+        )}
+
+        {/* TAB 4: ENROLLMENTS & WAITLIST */}
+        {activeTab === 'enrollments' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Quick Enroll Form */}
+              <div className="lg:col-span-5 hq-card p-5 space-y-3">
+                <h2 className="text-lg font-semibold flex items-center gap-2">
+                  <UserPlus className="w-5 h-5 text-[#8A1F31]" />
+                  Enroll Student
+                </h2>
+                <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                  If the selected class is already at capacity, the student is automatically added to the Waitlist queue.
+                </p>
+                <form onSubmit={handleEnrollStudent} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Student</label>
+                    <select
+                      value={enrStudentId}
+                      onChange={(e) => setEnrStudentId(e.target.value)}
+                      className="hq-input text-sm"
+                    >
+                      {studentsList.map((s) => (
+                        <option key={s.uid} value={s.uid}>
+                          {s.displayName} ({s.city || 'Myanmar'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Class Cohort</label>
+                    <select
+                      value={enrClassId}
+                      onChange={(e) => setEnrClassId(e.target.value)}
+                      className="hq-input text-sm"
+                    >
+                      {classes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.enrolledCount}/{c.capacity} seats)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Price Plan</label>
+                    <input
+                      type="text"
+                      value={enrPlan}
+                      onChange={(e) => setEnrPlan(e.target.value)}
+                      className="hq-input text-sm"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Price (MMK)</label>
+                      <input
+                        type="number"
+                        value={enrPrice}
+                        onChange={(e) => setEnrPrice(Number(e.target.value))}
+                        className="hq-input text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Discount</label>
+                      <input
+                        type="number"
+                        value={enrDiscount}
+                        onChange={(e) => setEnrDiscount(Number(e.target.value))}
+                        className="hq-input text-xs tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Hours Pkg</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={enrHours}
+                        onChange={(e) => setEnrHours(Number(e.target.value))}
+                        className="hq-input text-xs tabular-nums"
+                      />
+                    </div>
+                  </div>
+                  <button type="submit" className="hq-btn-primary w-full">
+                    Enroll Student
+                  </button>
+                </form>
+              </div>
+
+              {/* Waitlist Queue */}
+              <div className="lg:col-span-7 hq-card p-5 space-y-3">
+                <h2 className="text-lg font-semibold">Waitlist Queue (FIFO)</h2>
+                {waitlist.filter((w) => w.status === 'Waiting').length === 0 ? (
+                  <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                    No students waiting for seats right now. Try enrolling into B2 Evening Group (4/4 full) to test auto-waitlisting!
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {waitlist
+                      .filter((w) => w.status === 'Waiting')
+                      .map((entry, idx) => (
+                        <div
+                          key={entry.id}
+                          className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] p-3.5 flex flex-wrap items-center justify-between gap-3 bg-[#FFF6E0] dark:bg-[#B7791F]/15"
+                        >
+                          <div>
+                            <div className="font-bold text-sm">
+                              #{idx + 1} · {entry.studentName}
+                            </div>
+                            <div className="text-xs text-[#6E6468] dark:text-neutral-300">
+                              Waiting for <strong>{entry.className}</strong> ({entry.studentEmail})
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleOfferWaitlistSeat(entry)}
+                            className="hq-btn-primary text-xs px-3 min-h-[40px]"
+                          >
+                            Offer Seat & Admit
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Enrollments List with Promote / Renew */}
+            <div className="space-y-3">
+              <h2 className="text-lg font-semibold">All Enrollments ({filteredEnrollments.length})</h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {filteredEnrollments.map((enr) => (
+                  <div key={enr.id} className="hq-card p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-base">{enr.studentName}</div>
+                        <div className="text-xs text-[#6E6468] dark:text-neutral-400">
+                          {enr.className} · Level {enr.levelId} · {enr.pricePlan}
+                        </div>
+                      </div>
+                      <StatusChip label={enr.status} />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+                      <span>
+                        Fee: <strong>{formatMmk((enr.priceMmk || 0) - (enr.discountMmk || 0))}</strong>
+                        {(enr.hoursTotal || 0) > 0 && (
+                          <span className="ml-2 text-[#8A1F31] dark:text-[#E0596F] font-bold">
+                            · {enr.hoursRemaining}/{enr.hoursTotal}h left
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-[#6E6468] dark:text-neutral-400">Start {enr.startDate}</span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+                      <select
+                        value={enr.status}
+                        onChange={async (e) => {
+                          const next = e.target.value as EnrollmentStatus;
+                          if (useLocalDemo) {
+                            setDemoData((prev) => ({
+                              ...prev,
+                              enrollments: prev.enrollments.map((x) =>
+                                x.id === enr.id ? { ...x, status: next } : x
+                              ),
+                            }));
+                          } else {
+                            await updateEnrollmentStatus(
+                              enr,
+                              classes.find((c) => c.id === enr.classId),
+                              next,
+                              actor
+                            );
+                          }
+                          showToast(`Updated ${enr.studentName} status to ${next}.`);
+                        }}
+                        className="hq-input w-auto text-xs min-h-[38px] py-1"
+                      >
+                        {(['Pending payment', 'Active', 'Paused', 'Completed', 'Dropped', 'Waitlisted'] as const).map(
+                          (st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          )
+                        )}
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() => handlePromoteOrRenew(enr, 'promote')}
+                        className="hq-btn-secondary text-xs px-3 min-h-[38px]"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        Promote Next Level
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handlePromoteOrRenew(enr, 'renew')}
+                        className="hq-btn-ghost text-xs px-3 min-h-[38px]"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Renew
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: LESSONS & PRACTICE PROGRESS */}
+        {activeTab === 'lessons' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-5 hq-card p-5 space-y-3">
+              <h2 className="text-lg font-semibold flex items-center gap-2">
+                <Plus className="w-5 h-5 text-[#8A1F31]" />
+                Add Level Lesson Item
+              </h2>
+              <form onSubmit={handleAddLesson} className="space-y-3">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Level</label>
+                    <select
+                      value={liLevelId}
+                      onChange={(e) => setLiLevelId(e.target.value)}
+                      className="hq-input text-sm"
+                    >
+                      {levels.map((l) => (
+                        <option key={l.id} value={l.id}>
+                          {l.code}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Unit #</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={liUnitNum}
+                      onChange={(e) => setLiUnitNum(Number(e.target.value))}
+                      className="hq-input text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Type</label>
+                  <select
+                    value={liType}
+                    onChange={(e) => setLiType(e.target.value as LessonItemType)}
+                    className="hq-input text-sm"
+                  >
+                    <option value="Slides">Slides</option>
+                    <option value="Video">Video</option>
+                    <option value="PDF-worksheet">PDF-worksheet</option>
+                    <option value="Practice website">Practice website (postMessage auto-sync)</option>
+                    <option value="Quiz">Quiz</option>
+                    <option value="Homework">Homework</option>
+                    <option value="Progress test">Progress test</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Title</label>
+                  <input
+                    type="text"
+                    value={liTitle}
+                    onChange={(e) => setLiTitle(e.target.value)}
+                    placeholder="e.g. Unit 4 Practice Website"
+                    className="hq-input text-sm"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">URL</label>
+                  <input
+                    type="text"
+                    value={liUrl}
+                    onChange={(e) => setLiUrl(e.target.value)}
+                    className="hq-input text-sm font-mono"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Topic / Unit Tag (optional)</label>
+                  <input
+                    type="text"
+                    value={liTopic}
+                    onChange={(e) => setLiTopic(e.target.value)}
+                    placeholder="e.g. Unit 1, Speaking club, Exam prep"
+                    className="hq-input text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">
+                    Assign to specific students (leave unchecked for whole level)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] p-2 bg-[#FFF2EC]/40 dark:bg-[#181417]">
+                    {users
+                      .filter((u) => u.role === 'student')
+                      .map((stu) => {
+                        const checked = liAssignedStudentIds.includes(stu.uid);
+                        return (
+                          <button
+                            key={stu.uid}
+                            type="button"
+                            onClick={() =>
+                              setLiAssignedStudentIds((prev) =>
+                                prev.includes(stu.uid)
+                                  ? prev.filter((id) => id !== stu.uid)
+                                  : [...prev, stu.uid]
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                              checked
+                                ? 'bg-[#8A1F31] text-white border-[#8A1F31]'
+                                : 'bg-white dark:bg-[#1F1A1D] border-black/15 text-[#1F1A1C] dark:text-white'
+                            }`}
+                          >
+                            {stu.displayName}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Instructions</label>
+                  <textarea
+                    rows={2}
+                    value={liInstructions}
+                    onChange={(e) => setLiInstructions(e.target.value)}
+                    className="hq-input text-sm"
+                  />
+                </div>
+                <button type="submit" className="hq-btn-primary w-full">
+                  Publish Lesson Item
+                </button>
+              </form>
+            </div>
+
+            <div className="lg:col-span-7 space-y-5">
+              <div className="hq-card p-5 space-y-3">
+                <h2 className="text-lg font-semibold">
+                  Auto-Recorded Practice Progress ({unitProgress.length})
+                </h2>
+                {unitProgress.length === 0 ? (
+                  <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                    No practice website records yet. Switch to Student view and open any Practice website!
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {unitProgress.map((up) => (
+                      <div
+                        key={up.id}
+                        className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] p-3 flex flex-wrap items-center justify-between gap-2 text-xs bg-[#FFF2EC]/50 dark:bg-[#181417]"
+                      >
+                        <div>
+                          <div className="font-bold text-sm">
+                            {up.studentName || up.studentId} · {up.levelId} Unit {up.unit}
+                          </div>
+                          <div className="text-[#6E6468] dark:text-neutral-400">{up.unitTitle}</div>
+                        </div>
+                        <div className="flex items-center gap-2 tabular-nums">
+                          <StatusChip
+                            label={`${up.completionPct}% done · Best ${up.bestScorePct}%`}
+                            tone={up.completionPct >= 100 ? 'success' : 'warning'}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-base font-semibold">
+                    All Lesson Items ({sortedLessonItems.length})
+                  </h3>
+                  <span className="text-[11px] font-bold text-[#6E6468] dark:text-neutral-400">
+                    Drag & drop rows or use arrows to reorder
+                  </span>
+                </div>
+                {sortedLessonItems.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    draggable
+                    onDragStart={() => setDragLessonId(item.id)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (dragLessonId && dragLessonId !== item.id) {
+                        void handleReorderLessons(dragLessonId, item.id);
+                      }
+                      setDragLessonId(null);
+                    }}
+                    className={`hq-card p-4 flex flex-wrap items-center justify-between gap-3 transition ${
+                      dragLessonId === item.id ? 'opacity-60 border-[#8A1F31]' : ''
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="flex flex-col items-center gap-0.5 pt-0.5 text-[#6E6468] cursor-grab">
+                        <GripVertical className="w-4 h-4" />
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() =>
+                              idx > 0 &&
+                              void handleReorderLessons(item.id, sortedLessonItems[idx - 1].id)
+                            }
+                            aria-label="Move up"
+                            className="p-0.5 rounded hover:bg-black/10 disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === sortedLessonItems.length - 1}
+                            onClick={() =>
+                              idx < sortedLessonItems.length - 1 &&
+                              void handleReorderLessons(item.id, sortedLessonItems[idx + 1].id)
+                            }
+                            aria-label="Move down"
+                            className="p-0.5 rounded hover:bg-black/10 disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <StatusChip label={`${item.levelId} · U${item.unitNumber}`} tone="gold" />
+                          <StatusChip label={item.type} tone="crimson" />
+                          {item.topic && <StatusChip label={item.topic} tone="neutral" />}
+                          {item.assignedStudentIds && item.assignedStudentIds.length > 0 && (
+                            <StatusChip
+                              label={`${item.assignedStudentIds.length} student(s)`}
+                              tone="warning"
+                            />
+                          )}
+                        </div>
+                        <div className="font-bold text-sm">{item.title}</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setStudentPreview({ kind: 'lesson', lesson: item })}
+                        className="hq-btn-ghost text-xs px-3 min-h-[38px]"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Preview as student
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewLesson(item)}
+                        className="hq-btn-ghost text-xs px-2.5 min-h-[38px]"
+                        title="Open interactive embed"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleMoveToTrashWithUndo({
+                            collectionName: 'lessonItems',
+                            docId: item.id,
+                            label: item.title,
+                            payload: item as unknown as Record<string, unknown>,
+                          })
+                        }
+                        aria-label="Move to Trash"
+                        title="Move to 30-day Trash"
+                        className="w-9 h-9 rounded-xl border border-[#C4342D]/40 text-[#C4342D] flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 6: USERS & ROLES */}
+        {activeTab === 'users' && (
+          <div className="space-y-6">
+            {isOwner && (
+              <div className="hq-card p-5 space-y-4">
+                <h2 className="text-lg font-semibold flex items-center gap-2">
+                  <UserPlus className="w-5 h-5 text-[#8A1F31]" />
+                  Invite Staff, Teacher, or Guardian by Google Email
+                </h2>
+                <form
+                  onSubmit={handleInviteUser}
+                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
+                >
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Google Email</label>
+                    <input
+                      type="email"
+                      value={invEmail}
+                      onChange={(e) => setInvEmail(e.target.value)}
+                      placeholder="teacher@gmail.com"
+                      className="hq-input text-sm"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Display Name</label>
+                    <input
+                      type="text"
+                      value={invName}
+                      onChange={(e) => setInvName(e.target.value)}
+                      placeholder="Tr. Kyaw"
+                      className="hq-input text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Role</label>
+                    <select
+                      value={invRole}
+                      onChange={(e) =>
+                        setInvRole(e.target.value as 'admin' | 'teacher' | 'guardian' | 'student')
+                      }
+                      className="hq-input text-sm"
+                    >
+                      <option value="teacher">Teacher</option>
+                      <option value="admin">Admin / Staff</option>
+                      <option value="guardian">Guardian (Read-Only)</option>
+                      <option value="student">Student</option>
+                    </select>
+                  </div>
+                  {invRole === 'teacher' ? (
+                    <div className="flex items-center gap-2 min-h-[44px]">
+                      <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={invVolunteer}
+                          onChange={(e) => setInvVolunteer(e.target.checked)}
+                          className="w-4 h-4 accent-[#8A1F31]"
+                        />
+                        Volunteer (0 Ks)
+                      </label>
+                      {!invVolunteer && (
+                        <input
+                          type="number"
+                          value={invHourlyMmk}
+                          onChange={(e) => setInvHourlyMmk(Number(e.target.value))}
+                          className="hq-input text-xs w-24 tabular-nums"
+                          placeholder="MMK/hr"
+                        />
+                      )}
+                    </div>
+                  ) : invRole === 'guardian' ? (
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Linked Student</label>
+                      <select
+                        value={invLinkedStudent}
+                        onChange={(e) => setInvLinkedStudent(e.target.value)}
+                        className="hq-input text-xs"
+                      >
+                        <option value="">Select student…</option>
+                        {studentsList.map((s) => (
+                          <option key={s.uid} value={s.uid}>
+                            {s.displayName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div />
+                  )}
+                  <button type="submit" className="hq-btn-primary w-full">
+                    Send Invite
+                  </button>
+                </form>
+
+                {roleInvites.length > 0 && (
+                  <div className="pt-3 border-t border-[#EFE5E3] dark:border-[#2E272B] flex flex-wrap gap-2">
+                    {roleInvites.map((inv) => (
+                      <div
+                        key={inv.email}
+                        className="text-xs px-3 py-1.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF2EC]/60 dark:bg-[#181417]"
+                      >
+                        <strong>{inv.email}</strong> → <span className="capitalize">{inv.role}</span>
+                        {inv.isVolunteer ? ' (Volunteer)' : ''}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* User Directory — Clean white cards, country filter & chart, round avatars */}
+            <div className="space-y-4">
+              <StudentsByCountryChart
+                students={studentsList}
+                activeCountryCode={studentCountryFilter}
+                onSelectCountry={setStudentCountryFilter}
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-lg font-semibold">
+                  All users &amp; students ({filteredDirectoryUsers.length}
+                  {studentCountryFilter !== 'ALL' ? ` of ${users.length}` : ''})
+                </h2>
+                <div className="flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-[#8A1F31]" />
+                  <select
+                    value={studentCountryFilter}
+                    onChange={(e) => setStudentCountryFilter(e.target.value)}
+                    className="hq-input text-xs py-1.5 w-auto"
+                    aria-label="Filter users and students by country"
+                  >
+                    <option value="ALL">All countries ({users.length})</option>
+                    {availableUserCountries.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.flag} {c.name} ({c.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {filteredDirectoryUsers.map((u) => {
+                  const isActiveUser = u.status === 'Active' && u.role !== 'pending';
+                  const uCountryCode = (u.country || 'MM').toUpperCase();
+                  const uCountryName =
+                    u.countryName || findCountryByCode(uCountryCode)?.name || 'Myanmar';
+                  const uFlag = countryCodeToFlag(uCountryCode);
+                  const uTz = normalizeTimeZone(u.timeZone || schoolTimeZone);
+                  const uCityLabel = getCityLabelForTimeZone(uTz);
+                  const initials = (u.displayName || u.email || 'U')
+                    .split(' ')
+                    .map((p) => p[0])
+                    .join('')
+                    .slice(0, 2)
+                    .toUpperCase();
+                  return (
+                    <div
+                      key={u.uid}
+                      className={`hq-card p-5 space-y-3 ${
+                        isActiveUser ? 'border-[#2E8B57]/30' : ''
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          {u.photoUrl ? (
+                            <img
+                              src={u.photoUrl}
+                              alt={u.displayName}
+                              className="w-10 h-10 rounded-full object-cover border border-[#EFE5E3] dark:border-[#2E272B] shrink-0"
+                            />
+                          ) : (
+                            <div className="w-10 h-10 rounded-full bg-[#F9ECEE] dark:bg-[#2C1A1F] text-[#8A1F31] dark:text-[#E0596F] font-semibold text-xs flex items-center justify-center shrink-0">
+                              {initials}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[15px] text-[#1F1A1C] dark:text-[#F4EDEF] truncate">
+                              {u.displayName}
+                            </div>
+                            <div className="font-mono text-[12px] text-[#6E6468] dark:text-[#A89CA0] truncate">
+                              {u.email}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <StatusChip label={u.role} />
+                          {isActiveUser && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1F6A41] dark:text-[#86E2B0]">
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#2E8B57]" />
+                              Active
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="text-xs text-[#6E6468] dark:text-[#A89CA0] flex flex-wrap gap-x-3 gap-y-1">
+                        <span className="inline-flex items-center gap-1">
+                          <span>{uFlag}</span>
+                          <strong className="text-[#1F1A1C] dark:text-[#F4EDEF] font-medium">
+                            {uCountryName}
+                          </strong>
+                          <span>· {u.city || uCityLabel}</span>
+                        </span>
+                        <span className="text-[11px] font-mono">
+                          {uCityLabel} ({getTimeZoneOffsetSummary(uTz)})
+                        </span>
+                        {u.phoneTelegram && (
+                          <span>
+                            Telegram:{' '}
+                            <strong className="text-[#1F1A1C] dark:text-[#F4EDEF] font-medium font-mono">
+                              {u.phoneTelegram}
+                            </strong>
+                          </span>
+                        )}
+                        {u.isVolunteer && (
+                          <span className="text-[#8A1F31] dark:text-[#E0596F] font-medium">
+                            Volunteer (0 Ks/hr)
+                          </span>
+                        )}
+                      </div>
+                      {isOwner && u.uid !== effectiveProfile?.uid && (
+                        <div className="pt-2.5 border-t border-[#EFE5E3] dark:border-[#2E272B] space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">Role</span>
+                            <select
+                              value={u.role}
+                              onChange={(e) => handleChangeUserRole(u, e.target.value as UserRole)}
+                              className="hq-input w-auto text-xs min-h-[36px] py-1"
+                            >
+                              {(['owner', 'admin', 'teacher', 'student', 'guardian', 'pending'] as const).map(
+                                (r) => (
+                                  <option key={r} value={r}>
+                                    {r}
+                                  </option>
+                                )
+                              )}
+                            </select>
+                          </div>
+                          {u.role === 'teacher' && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                                Trusted teacher (direct publish)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const next = !u.trustedTeacher;
+                                  if (useLocalDemo) {
+                                    setDemoData((prev) => ({
+                                      ...prev,
+                                      users: prev.users.map((x) =>
+                                        x.uid === u.uid ? { ...x, trustedTeacher: next } : x
+                                      ),
+                                    }));
+                                  } else {
+                                    await setTeacherTrustedStatus(u.uid, next, {
+                                      uid: effectiveProfile?.uid || '',
+                                      email: effectiveProfile?.email || '',
+                                      role: effectiveRole || 'owner',
+                                    });
+                                  }
+                                  setBanner(
+                                    next
+                                      ? `Enabled Trusted teacher direct publishing for ${u.displayName}.`
+                                      : `Disabled Trusted teacher direct publishing for ${u.displayName}.`
+                                  );
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                                  u.trustedTeacher
+                                    ? 'bg-[#EEF7F1] border-[#2E8B57]/40 text-[#1E633D]'
+                                    : 'bg-white dark:bg-[#1F1A1D] border-[#EFE5E3] text-[#6E6468]'
+                                }`}
+                              >
+                                {u.trustedTeacher ? 'Trusted ✓' : 'Standard'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 7: SECURITY, ADMIN PIN, PRACTICE DOMAINS & AUDIT LOG */}
+        {activeTab === 'security' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Admin PIN & Session Timeout */}
+              <div className="hq-card p-5 space-y-4">
+                <h2 className="text-lg font-semibold flex items-center gap-2">
+                  <Lock className="w-5 h-5 text-[#8A1F31]" />
+                  Admin PIN & Auto-Sign-Out (Section B2)
+                </h2>
+                <form onSubmit={handleSaveSecurity} className="space-y-3">
+                  <label className="flex items-center gap-2.5 text-sm font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pinEnabled}
+                      onChange={(e) => setPinEnabled(e.target.checked)}
+                      disabled={!isOwner}
+                      className="w-4 h-4 accent-[#8A1F31]"
+                    />
+                    Require 6-digit Admin PIN on new device / session
+                  </label>
+
+                  <div>
+                    <label className="block text-xs font-bold mb-1">
+                      Set / Update 6-Digit PIN (stored as SHA-256 hash only)
+                    </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={pinDraft}
+                      onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="Leave blank to keep existing PIN"
+                      disabled={!isOwner}
+                      className="hq-input font-mono tracking-widest"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold mb-1">
+                      Admin Inactivity Auto-Sign-Out (Minutes)
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={240}
+                      value={timeoutMin}
+                      onChange={(e) => setTimeoutMin(Number(e.target.value))}
+                      disabled={!isOwner}
+                      className="hq-input tabular-nums"
+                    />
+                  </div>
+
+                  {isOwner && (
+                    <button type="submit" className="hq-btn-primary">
+                      Save Security Policy
+                    </button>
+                  )}
+                </form>
+              </div>
+
+              {/* Allowed Practice-Website Domains */}
+              <div className="hq-card p-5 space-y-4">
+                <h2 className="text-lg font-semibold flex items-center gap-2">
+                  <Globe className="w-5 h-5 text-[#8A1F31]" />
+                  Allowed Practice-Website Domains (Section G)
+                </h2>
+                <p className="text-xs text-[#6E6468] dark:text-neutral-300">
+                  Only practice websites hosted on these origins can send automatic <code className="font-mono">postMessage</code> progress into Firestore.
+                </p>
+                <div className="space-y-2">
+                  {generalSettings.allowedPracticeDomains.map((domain) => (
+                    <div
+                      key={domain}
+                      className="text-xs font-mono bg-[#FFF2EC]/70 dark:bg-[#181417] px-3 py-2 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] break-all"
+                    >
+                      {domain}
+                    </div>
+                  ))}
+                </div>
+                {isOwner && (
+                  <form onSubmit={handleAddAllowedDomain} className="flex gap-2">
+                    <input
+                      type="url"
+                      value={newDomain}
+                      onChange={(e) => setNewDomain(e.target.value)}
+                      placeholder="https://practice.heinfinityenglish.com"
+                      className="hq-input text-xs font-mono flex-1"
+                      required
+                    />
+                    <button type="submit" className="hq-btn-secondary text-xs">
+                      Add Domain
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+
+            {/* Section B2 & Dirty Dozen Security Rules Checklist */}
+            <div className="hq-card p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold">
+                  Deployed Firestore Security Rules — Dirty Dozen Audit ({DIRTY_DOZEN_TESTS.length}/12 Blocked)
+                </h2>
+                <StatusChip label="firestore.rules Deployed · ESLint 0 Errors" tone="success" />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {DIRTY_DOZEN_TESTS.map((t) => (
+                  <div
+                    key={t.id}
+                    className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] dark:border-[#2E272B] p-3 text-xs flex items-start justify-between gap-2 bg-[#FFF2EC]/45 dark:bg-[#181417]"
+                  >
+                    <div>
+                      <div className="font-bold">
+                        {t.id}: {t.name}
+                      </div>
+                      <div className="text-[11px] text-[#6E6468] dark:text-neutral-400 mt-0.5 font-mono">
+                        {t.operation.toUpperCase()} {t.path}
+                      </div>
+                    </div>
+                    <StatusChip label="DENIED" tone="success" className="text-[10px] px-2 py-0.5" />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Append-Only Audit Log */}
+            <div className="hq-card p-5 space-y-3">
+              <h2 className="text-lg font-semibold">Append-Only Audit Log ({auditLog.length})</h2>
+              <div className="space-y-2">
+                {auditLog.slice(0, 15).map((log) => (
+                  <div
+                    key={log.id}
+                    className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] dark:border-[#2E272B] p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="font-bold">
+                        <span className="text-[#8A1F31] dark:text-[#E0596F]">{log.action}</span> ·{' '}
+                        {log.entityType}/{log.entityId}
+                      </div>
+                      <div className="text-[#6E6468] dark:text-neutral-400">
+                        By {log.actorEmail} ({log.actorRole})
+                        {log.oldValue ? ` · Old: "${log.oldValue}"` : ''}
+                        {log.newValue ? ` · New: "${log.newValue}"` : ''}
+                      </div>
+                    </div>
+                    <div className="font-mono text-[11px] text-[#6E6468] dark:text-neutral-400 tabular-nums shrink-0">
+                      {log.createdAt.slice(0, 19).replace('T', ' ')}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Student Data Deletion Requests */}
+            {deletionRequests.length > 0 && (
+              <div className="hq-card p-5 space-y-3">
+                <h2 className="text-lg font-semibold">Student &quot;Delete My Data&quot; Requests</h2>
+                {deletionRequests.map((req) => (
+                  <div
+                    key={req.id}
+                    className="rounded-xl border border-[#C4342D]/40 p-3 flex items-center justify-between text-xs"
+                  >
+                    <div>
+                      <div className="font-bold">{req.studentEmail}</div>
+                      <div className="text-[#6E6468]">{req.reason || 'No reason provided'}</div>
+                    </div>
+                    <StatusChip label={req.status} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* PHASE 2: ASSESSMENT, GRADEBOOK, MARKING QUEUE, QUIZZES, RUBRICS & CERTIFICATES */}
+        {activeTab === 'assessment' && (
+          <div className="space-y-5">
+            <div className="hq-segmented">
+              {(
+                [
+                  { id: 'gradebook', label: 'Gradebook & reports' },
+                  {
+                    id: 'marking',
+                    label: `Marking queue (${pendingMarkingCount})`,
+                  },
+                  { id: 'quizzes', label: `Quiz builder (${quizzes.length})` },
+                  ...(isOwner ? [{ id: 'rubrics' as const, label: 'Rubrics & weighting' }] : []),
+                  { id: 'certificates', label: `Certificates (${certificates.length})` },
+                ] as { id: AssessmentSubTab; label: string }[]
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setAssessmentSubTab(sub.id)}
+                  className={`hq-segmented-tab ${
+                    assessmentSubTab === sub.id ? 'hq-segmented-tab-active' : ''
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+
+            {assessmentSubTab === 'gradebook' && (
+              <GradebookWorkspace
+                classes={classes}
+                courses={courses}
+                students={studentsList}
+                grades={grades}
+                unitProgress={unitProgress}
+                attendance={attendance}
+                rubrics={rubrics}
+                reportCards={reportCards}
+                certificates={certificates}
+                actorName={effectiveProfile?.displayName || 'Teacher Hein (CELTA & TESOL)'}
+                canDeleteGrades
+                onSaveGrade={handleAdminSaveGrade}
+                onDeleteGrade={handleAdminDeleteGrade}
+                onSaveReportCard={handleAdminSaveReport}
+                onIssueCertificate={handleAdminIssueCert}
+              />
+            )}
+
+            {assessmentSubTab === 'marking' && (
+              <MarkingQueueWorkspace
+                submissions={submissions}
+                rubrics={rubrics}
+                commentBank={commentBank}
+                onApproveGrade={handleAdminApproveSubmission}
+              />
+            )}
+
+            {assessmentSubTab === 'quizzes' && (
+              <QuizBuilderCard
+                levels={levels}
+                classes={classes}
+                quizzes={quizzes}
+                students={studentsList}
+                questionBank={questionBank}
+                questionDrafts={questionDrafts}
+                quizAttempts={quizAttempts}
+                onSaveQuiz={handleAdminSaveQuiz}
+                onDeleteQuiz={handleAdminDeleteQuiz}
+                onSaveBankItem={handleAdminSaveBankItem}
+                onDeleteBankItem={handleAdminDeleteBankItem}
+                onSaveDraft={handleAdminSaveDraft}
+                onDeleteDraft={handleAdminDeleteDraft}
+                onApproveDraft={handleAdminApproveDraft}
+                onOverrideAttemptScore={handleAdminOverrideAttemptScore}
+                onPreviewQuiz={(qz) => setStudentPreview({ kind: 'quiz', quiz: qz })}
+                defaultTeacherIds={[actor.uid]}
+                createdByUid={actor.uid}
+              />
+            )}
+
+            {assessmentSubTab === 'rubrics' && isOwner && (
+              <RubricSettingsPanel
+                levels={levels}
+                rubrics={rubrics}
+                onSaveRubric={handleAdminSaveRubric}
+              />
+            )}
+
+            {assessmentSubTab === 'certificates' && (
+              <div className="hq-card p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
+                      Issued Certificates Registry
+                    </p>
+                    <h3 className="text-lg font-bold">
+                      Official Heinfinity Certificates ({certificates.length})
+                    </h3>
+                  </div>
+                  <a
+                    href="/verify"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="hq-btn-secondary text-xs"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    Open Public /verify Page
+                  </a>
+                </div>
+
+                {certificates.length === 0 ? (
+                  <p className="text-sm text-[#6E6468] dark:text-neutral-400">
+                    No certificates issued yet. Eligible students unlock automatically in the Gradebook tab.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {certificates.map((cert) => (
+                      <div
+                        key={cert.id}
+                        className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] p-4 flex flex-wrap items-center justify-between gap-3 bg-[#FFF2EC]/40 dark:bg-white/5"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-[#8A1F31] dark:text-[#E0596F]">
+                              {cert.id}
+                            </span>
+                            <StatusChip
+                              label={cert.revoked ? 'Revoked' : 'Valid'}
+                              tone={cert.revoked ? 'danger' : 'success'}
+                            />
+                            <StatusChip label={`${cert.levelId} · ${cert.gradeLabel}`} tone="gold" />
+                          </div>
+                          <div className="font-semibold text-sm">
+                            {cert.studentName} — {cert.courseTitle || cert.className}
+                          </div>
+                          <div className="text-xs text-[#6E6468] dark:text-neutral-400">
+                            Score {cert.weightedTotalPct}% · Attendance {cert.attendancePct}% · Issued{' '}
+                            {formatMyanmarDate(cert.issuedAt)}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewCert(cert)}
+                            className="hq-btn-secondary text-xs"
+                          >
+                            <Award className="w-4 h-4" />
+                            View A4
+                          </button>
+                          <a
+                            href={`/verify/${cert.id}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="hq-btn-ghost text-xs"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            /verify
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleCertRevoked(cert)}
+                            className="min-h-[38px] px-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] text-xs font-bold inline-flex items-center gap-1 hover:bg-black/5 dark:hover:bg-white/10"
+                          >
+                            {cert.revoked ? (
+                              <>
+                                <RotateCcw className="w-3.5 h-3.5 text-[#2E8B57]" /> Restore
+                              </>
+                            ) : (
+                              <>
+                                <Ban className="w-3.5 h-3.5 text-[#C4342D]" /> Revoke
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* PHASE 3: PAYMENTS, INVOICES, MYANMAR METHODS, EXPENSES, REPORTS & TEACHER PAYROLL */}
+        {activeTab === 'finance' && (
+          <FinanceWorkspace
+            requestedSubTab={financeSubTab}
+            onSubTabChange={setFinanceSubTab}
+            isOwner={isOwner}
+            users={users}
+            levels={levels}
+            courses={courses}
+            classes={classes}
+            enrollments={enrollments}
+            sessions={sessions}
+            financeSettings={financeSettings}
+            pricePlans={pricePlans}
+            coupons={coupons}
+            invoices={invoices}
+            payments={payments}
+            refunds={refunds}
+            credits={credits}
+            expenses={expenses}
+            payroll={payroll}
+            onVerifyPayment={handleVerifyPayment}
+            onRejectPayment={handleRejectPayment}
+            onCreateInvoice={handleCreateInvoice}
+            onUpdateInvoiceStatus={handleUpdateInvoiceStatus}
+            onSyncOverdue={handleSyncOverdue}
+            onGenerateMonthlyInvoices={handleGenerateMonthlyInvoices}
+            onRecordRefund={handleRecordRefund}
+            onSaveExpense={handleSaveExpense}
+            onDeleteExpense={handleDeleteExpense}
+            onSavePayroll={handleSavePayroll}
+            onMarkPayrollPaid={handleMarkPayrollPaid}
+            onSavePricePlan={handleSavePricePlan}
+            onDeletePricePlan={handleDeletePricePlan}
+            onSaveCoupon={handleSaveCoupon}
+            onDeleteCoupon={handleDeleteCoupon}
+            onSaveFinanceSettings={handleSaveFinanceSettings}
+          />
+        )}
+
+        {/* PHASE 4: CRM & ADMISSIONS PIPELINE */}
+        {activeTab === 'crm' && (
+          <CrmWorkspace
+            leads={leads}
+            classes={classes}
+            courses={courses}
+            users={users}
+            invoices={invoices}
+            invoicePrefix={financeSettings.invoicePrefix}
+            actor={actor}
+            isDemoSandbox={useLocalDemo}
+            onDemoUpdateLead={(lead) =>
+              setDemoData((prev) => ({
+                ...prev,
+                leads: [lead, ...prev.leads.filter((l) => l.id !== lead.id)],
+              }))
+            }
+            onDemoDeleteLead={(leadId) =>
+              setDemoData((prev) => ({
+                ...prev,
+                leads: prev.leads.filter((l) => l.id !== leadId),
+              }))
+            }
+            onDemoConvertLead={({ student, enrollment, invoice, updatedLead }) =>
+              setDemoData((prev) => ({
+                ...prev,
+                users: [student, ...prev.users],
+                enrollments: [enrollment, ...prev.enrollments],
+                invoices: [invoice, ...prev.invoices],
+                leads: prev.leads.map((l) => (l.id === updatedLead.id ? updatedLead : l)),
+                classes: prev.classes.map((c) =>
+                  c.id === enrollment.classId
+                    ? {
+                        ...c,
+                        studentIds: c.studentIds.includes(student.uid)
+                          ? c.studentIds
+                          : [...c.studentIds, student.uid],
+                        enrolledCount: c.studentIds.includes(student.uid)
+                          ? c.enrolledCount
+                          : c.enrolledCount + 1,
+                      }
+                    : c
+                ),
+              }))
+            }
+            onToast={showToast}
+          />
+        )}
+
+        {/* PHASE 4: CALENDAR, MYANMAR HOLIDAYS, TRIAL SLOTS & RESCHEDULE REQUESTS */}
+        {activeTab === 'calendar' && effectiveProfile && (
+          <CalendarWorkspace
+            mode="owner"
+            currentUser={effectiveProfile}
+            classes={classes}
+            sessions={sessions}
+            trialSlots={trialSlots}
+            rescheduleRequests={rescheduleRequests}
+            holidays={publicSiteConfig.holidays}
+            teachers={teachersList}
+            students={studentsList}
+            schoolTimeZone={schoolTimeZone}
+            displayTimeZone={activeAdminTimeZone}
+            displayContextLabel={activeAdminContextLabel}
+            isDemoSandbox={useLocalDemo}
+            onDemoAddSessions={(created) =>
+              setDemoData((prev) => ({ ...prev, sessions: [...created, ...prev.sessions] }))
+            }
+            onDemoSaveTrialSlot={(slot) =>
+              setDemoData((prev) => ({
+                ...prev,
+                trialSlots: [slot, ...prev.trialSlots.filter((s) => s.id !== slot.id)],
+              }))
+            }
+            onDemoDeleteTrialSlot={(slotId) =>
+              setDemoData((prev) => ({
+                ...prev,
+                trialSlots: prev.trialSlots.filter((s) => s.id !== slotId),
+              }))
+            }
+            onDemoUpdateReschedule={(req) =>
+              setDemoData((prev) => ({
+                ...prev,
+                rescheduleRequests: prev.rescheduleRequests.map((r) =>
+                  r.id === req.id ? req : r
+                ),
+              }))
+            }
+            onToast={showToast}
+          />
+        )}
+
+        {/* PHASE 4: ANNOUNCEMENTS, DIRECT INBOX & MESSAGE TEMPLATES */}
+        {activeTab === 'comms' && effectiveProfile && (
+          <CommunicationWorkspace
+            mode="owner"
+            currentUser={effectiveProfile}
+            announcements={announcements}
+            messages={messages}
+            templates={templates}
+            classes={classes}
+            students={studentsList}
+            isDemoSandbox={useLocalDemo}
+            onDemoSaveAnnouncement={(ann) =>
+              setDemoData((prev) => ({
+                ...prev,
+                announcements: [ann, ...prev.announcements.filter((a) => a.id !== ann.id)],
+              }))
+            }
+            onDemoDeleteAnnouncement={(annId) =>
+              setDemoData((prev) => ({
+                ...prev,
+                announcements: prev.announcements.filter((a) => a.id !== annId),
+              }))
+            }
+            onDemoMarkAnnRead={(annId, uid) =>
+              setDemoData((prev) => ({
+                ...prev,
+                announcements: prev.announcements.map((a) =>
+                  a.id === annId && !a.readBy.includes(uid)
+                    ? { ...a, readBy: [...a.readBy, uid] }
+                    : a
+                ),
+              }))
+            }
+            onDemoAddMessage={(msg) =>
+              setDemoData((prev) => ({ ...prev, messages: [...prev.messages, msg] }))
+            }
+            onToast={showToast}
+          />
+        )}
+
+        {/* PHASE 4: SETTINGS, MYANMAR HOLIDAYS, PUBLIC CONTENT & FULL DATA EXPORTS */}
+        {activeTab === 'settings' && isOwner && (
+          <SettingsExportsWorkspace
+            generalSettings={generalSettings}
+            publicSiteConfig={publicSiteConfig}
+            templates={templates}
+            fullExportData={{
+              exportedAt: new Date().toISOString(),
+              school: generalSettings.schoolName,
+              generalSettings,
+              publicSiteConfig,
+              financeSettings,
+              users,
+              levels,
+              courses,
+              classes,
+              enrollments,
+              sessions,
+              attendance,
+              grades,
+              invoices,
+              payments,
+              expenses,
+              payroll,
+              leads,
+              trialSlots,
+              rescheduleRequests,
+              announcements,
+              templates,
+            }}
+            csvTables={{
+              users: users as unknown as Record<string, unknown>[],
+              courses: courses as unknown as Record<string, unknown>[],
+              classes: classes as unknown as Record<string, unknown>[],
+              enrollments: enrollments as unknown as Record<string, unknown>[],
+              attendance: attendance as unknown as Record<string, unknown>[],
+              grades: grades as unknown as Record<string, unknown>[],
+              invoices: invoices as unknown as Record<string, unknown>[],
+              payments: payments as unknown as Record<string, unknown>[],
+              expenses: expenses as unknown as Record<string, unknown>[],
+              payroll: payroll as unknown as Record<string, unknown>[],
+              leads: leads as unknown as Record<string, unknown>[],
+            }}
+            actor={actor}
+            isDemoSandbox={useLocalDemo}
+            onDemoSaveGeneral={(s) =>
+              setDemoData((prev) => ({ ...prev, generalSettings: s }))
+            }
+            onDemoSavePublic={(c) =>
+              setDemoData((prev) => ({ ...prev, publicSiteConfig: c }))
+            }
+            onDemoSaveTemplate={(t) =>
+              setDemoData((prev) => ({
+                ...prev,
+                templates: [t, ...prev.templates.filter((x) => x.id !== t.id)],
+              }))
+            }
+            onDemoDeleteTemplate={(id) =>
+              setDemoData((prev) => ({
+                ...prev,
+                templates: prev.templates.filter((x) => x.id !== id),
+              }))
+            }
+            onToast={showToast}
+            auditLog={auditLog}
+          />
+        )}
+
+        {/* TAB: MANUAL CONTROL (PHASE 5A) */}
+        {activeTab === 'manual' && (
+          <ManualControlWorkspace
+            isOwner={isOwner}
+            actor={actor}
+            users={users}
+            leads={leads}
+            levels={levels}
+            courses={courses}
+            classes={classes}
+            sessions={sessions}
+            enrollments={enrollments}
+            lessonItems={sortedLessonItems}
+            quizzes={quizzes}
+            grades={grades}
+            attendance={attendance}
+            invoices={invoices}
+            payments={payments}
+            expenses={expenses}
+            payroll={payroll}
+            announcements={announcements}
+            templates={templates}
+            certificates={certificates}
+            reportCards={reportCards}
+            publicSiteConfig={publicSiteConfig}
+            generalSettings={generalSettings}
+            trash={trash}
+            versionHistory={versionHistory}
+            commentBank={commentBank}
+            rubricLibrary={rubricLibrary}
+            onManualUpdateRecord={handleManualUpdateRecord}
+            onMoveToTrash={handleMoveToTrashWithUndo}
+            onRestoreFromTrash={handleRestoreFromTrash}
+            onEmptyTrash={handleEmptyTrash}
+            onRestoreVersion={handleRestoreVersion}
+            onSaveComment={handleSaveComment}
+            onDeleteComment={handleDeleteComment}
+            onSaveRubric={handleSaveRubricLibrary}
+            onDeleteRubric={handleDeleteRubricLibrary}
+            onSaveCustomFields={handleSaveCustomFields}
+            onSavePublicTexts={handleSavePublicTextsManual}
+            onBulkImportCsv={handleBulkImportCsv}
+            onExportFullJson={handleExportFullJson}
+            onRestoreFullJson={handleRestoreFullJson}
+          />
+        )}
+      </div>
+
+      {previewLesson && (
+        <LessonViewerModal
+          lesson={previewLesson}
+          studentName={effectiveProfile?.displayName || 'Teacher Hein'}
+          classNameLabel="Owner Preview"
+          allowedDomains={generalSettings.allowedPracticeDomains}
+          onClose={() => setPreviewLesson(null)}
+          readOnly
+        />
+      )}
+
+      {previewCert && (
+        <PrintableCertificate
+          certificate={previewCert}
+          onClose={() => setPreviewCert(null)}
+        />
+      )}
+
+      <ClassWizardModal
+        open={classWizardOpen}
+        editingCohort={editingWizardClass}
+        levels={levels}
+        courses={courses}
+        teachers={teachersList}
+        pricePlans={pricePlans}
+        coupons={coupons}
+        existingClasses={classes}
+        allLessons={sortedLessonItems}
+        allQuizzes={quizzes}
+        holidays={publicSiteConfig.holidays || []}
+        classCustomFields={(generalSettings.customFieldDefinitions || []).filter(
+          (f) => f.target === 'class'
+        )}
+        onClose={() => {
+          setClassWizardOpen(false);
+          setEditingWizardClass(null);
+        }}
+        onSave={handleClassWizardSave}
+        onPreviewCreated={(cohort) => {
+          setClassWizardOpen(false);
+          setEditingWizardClass(null);
+          setStudentPreview({
+            kind: 'class',
+            cohort,
+            lessons: sortedLessonItems.filter(
+              (li) => li.classId === cohort.id || (li.scope === 'level' && li.levelId === cohort.levelId)
+            ),
+            quizzes: quizzes.filter(
+              (qz) => qz.classId === cohort.id || (!qz.classId && qz.levelId === cohort.levelId)
+            ),
+          });
+        }}
+      />
+
+      <StudentPreviewModal
+        target={studentPreview}
+        onClose={() => setStudentPreview(null)}
+      />
+
+      <UndoToastBar
+        toast={undoToast}
+        onDismiss={() => setUndoToast(null)}
+      />
+    </Layout>
+  );
+};

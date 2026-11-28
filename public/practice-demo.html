@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Heinfinity Practice Unit — Interactive Auto-Sync Demo</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 20px;
+        font-family: Inter, system-ui, -apple-system, sans-serif;
+        background: #FFF2EC;
+        color: #1B1B1F;
+      }
+      .wrap { max-width: 680px; margin: 0 auto; }
+      .card {
+        background: #FFFFFF;
+        border: 2px solid #1B1B1F;
+        border-radius: 16px;
+        box-shadow: 4px 4px 0 #8A1F31;
+        padding: 20px;
+        margin-bottom: 16px;
+      }
+      .header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 14px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 800;
+        color: #8A1F31;
+      }
+      .student-tag {
+        font-size: 13px;
+        font-weight: 700;
+        background: #FFD23F;
+        border: 2px solid #1B1B1F;
+        border-radius: 999px;
+        padding: 5px 12px;
+      }
+      .q { margin-bottom: 14px; padding-bottom: 14px; border-bottom: 1px solid #ECE4E0; }
+      .q:last-child { border-bottom: none; margin-bottom: 0; padding-bottom: 0; }
+      .q-title { font-weight: 700; margin-bottom: 8px; font-size: 14px; }
+      .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      @media (max-width: 520px) { .opts { grid-template-columns: 1fr; } }
+      button.opt {
+        min-height: 44px;
+        text-align: left;
+        padding: 10px 12px;
+        background: #FFFFFF;
+        border: 2px solid #1B1B1F;
+        border-radius: 10px;
+        font-weight: 600;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      button.opt:hover { background: #FFF2EC; }
+      button.opt.correct { background: #E6F6EE; border-color: #2E8B57; color: #195E38; }
+      button.opt.wrong { background: #FDECEC; border-color: #C4342D; color: #8F1E19; }
+      .status-bar {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        font-size: 13px;
+        font-weight: 700;
+      }
+      .sync-note { color: #2E8B57; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="card">
+        <div class="header">
+          <div>
+            <h1 id="unitHeading">Unit 1 Practice: Outstanding People</h1>
+            <div style="font-size:12px;color:#6B6B6B;margin-top:4px;">
+              Answers sync automatically to Heinfinity English via <code>postMessage</code>
+            </div>
+          </div>
+          <div class="student-tag" id="studentBanner">Connecting to Heinfinity English…</div>
+        </div>
+        <div class="status-bar">
+          <div id="scoreText">Done: 0 / 4 · Score: 0%</div>
+          <div class="sync-note" id="syncStatus">Handshake ready</div>
+        </div>
+      </div>
+
+      <div class="card" id="quizContainer"></div>
+    </div>
+
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      const unitNum = Number(params.get('unit') || '1');
+      const unitTitle = params.get('title') || ('Unit ' + unitNum + ' Grammar & Vocabulary Practice');
+      document.getElementById('unitHeading').textContent = 'Unit ' + unitNum + ': ' + unitTitle;
+
+      const QUESTIONS = [
+        {
+          id: 'L1',
+          prompt: '1. She _____ three languages fluently before she turned twenty.',
+          options: ['had learned', 'was learning', 'has learn', 'learns'],
+          correctIndex: 0
+        },
+        {
+          id: 'L2',
+          prompt: '2. Choose the closest meaning to "resilient":',
+          options: ['able to recover quickly', 'easily distracted', 'overly cautious', 'very wealthy'],
+          correctIndex: 0
+        },
+        {
+          id: 'L3',
+          prompt: '3. By the time the webinar starts at 7:30 PM MMT, we _____ the slides.',
+          options: ['will have reviewed', 'reviewed', 'are review', 'have been review'],
+          correctIndex: 0
+        },
+        {
+          id: 'L4',
+          prompt: '4. "Say it out loud!" — Which phrase encourages confident speaking?',
+          options: ['Speak up without fear of mistakes', 'Never speak in groups', 'Memorize silently only', 'Avoid eye contact'],
+          correctIndex: 0
+        }
+      ];
+
+      const answers = {};
+
+      function render() {
+        const container = document.getElementById('quizContainer');
+        container.innerHTML = '';
+        QUESTIONS.forEach((q) => {
+          const div = document.createElement('div');
+          div.className = 'q';
+          const title = document.createElement('div');
+          title.className = 'q-title';
+          title.textContent = q.prompt;
+          div.appendChild(title);
+
+          const opts = document.createElement('div');
+          opts.className = 'opts';
+          q.options.forEach((optText, idx) => {
+            const btn = document.createElement('button');
+            btn.className = 'opt';
+            btn.textContent = optText;
+            if (answers[q.id] !== undefined) {
+              if (idx === q.correctIndex) btn.classList.add('correct');
+              else if (idx === answers[q.id]) btn.classList.add('wrong');
+            }
+            btn.onclick = () => {
+              answers[q.id] = idx;
+              render();
+              sendProgress();
+            };
+            opts.appendChild(btn);
+          });
+          div.appendChild(opts);
+          container.appendChild(div);
+        });
+      }
+
+      function sendProgress() {
+        const total = QUESTIONS.length;
+        const done = Object.keys(answers).length;
+        let correct = 0;
+        const lessons = QUESTIONS.map((q) => {
+          const isDone = answers[q.id] !== undefined;
+          const isCorrect = isDone && answers[q.id] === q.correctIndex;
+          if (isCorrect) correct++;
+          return { id: q.id, done: isDone, points: isCorrect ? 25 : 0 };
+        });
+        const completionPct = Math.round((done / total) * 100);
+        const scorePct = Math.round((correct / total) * 100);
+
+        document.getElementById('scoreText').textContent =
+          'Done: ' + done + ' / ' + total + ' · Score: ' + scorePct + '%';
+
+        const payload = {
+          source: 'heinfinity-unit',
+          unit: unitNum,
+          unitTitle: unitTitle,
+          done: done,
+          correct: correct,
+          total: total,
+          completionPct: completionPct,
+          scorePct: scorePct,
+          lessons: lessons,
+          code: 'HEIN-U' + unitNum + '-' + scorePct,
+          sentAt: new Date().toISOString()
+        };
+
+        window.parent.postMessage(payload, window.location.origin);
+        document.getElementById('syncStatus').textContent =
+          'Synced at ' + new Date().toLocaleTimeString();
+      }
+
+      window.addEventListener('message', (event) => {
+        if (event.data && event.data.source === 'heinfinity-classroom' && event.data.type === 'student') {
+          document.getElementById('studentBanner').textContent =
+            event.data.name + ' · ' + (event.data.className || 'Heinfinity Class');
+        }
+      });
+
+      render();
+      // Step 1 of Heinfinity protocol: announce ready
+      window.parent.postMessage({ source: 'heinfinity-unit', type: 'ready' }, window.location.origin);
+    </script>
+  </body>
+</html>

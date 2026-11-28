@@ -1,0 +1,113 @@
+UPGRADE PROMPT: HEINFINITY HQ — PHASE 5 (user-friendly, full manual control, AI question builder, auto-grading)
+How to use: open your EXISTING Heinfinity HQ app in Google AI Studio (same app, same chat) and paste everything below. Do not start a new app.
+==========================================================================================
+
+Upgrade the existing Heinfinity HQ app. KEEP all current features, data, roles, locked areas (/app, /teach, /admin), Firestore data and the Heinfinity design. Do not delete or rename existing collections; migrate safely if a field must change. Build this upgrade in two parts (5A, 5B). After each part, stop and show me a ✅/❌ checklist and a short "what changed" list.
+
+---------------------------------------------------------------
+GOLDEN RULES
+1. I (Teacher Hein / owner) create and own ALL academic content: every question, quiz, test, lesson and answer key. AI only helps me draft faster. Nothing AI-made is ever shown to students until I review and approve it.
+2. Everything in the app must be editable by me by hand, without code.
+3. Make it very easy: plain English labels, step-by-step wizards, helpful empty screens, no technical words.
+4. Never put any AI or API key in the browser. Use the secure AI setup that Google AI Studio / Firebase provides for this project.
+
+---------------------------------------------------------------
+PART 5A — USER-FRIENDLY + MANUAL CONTROL
+
+A1. Easy design rules (apply everywhere)
+- One clear main button per screen ("+ New class", "+ New quiz"). Secondary actions in a "⋯" menu.
+- Wizards with progress steps for anything complex; "Save draft" on every step; autosave every 10 seconds with "Saved ✓".
+- Empty screens explain what to do next with one button (e.g. "No quizzes yet — Create your first quiz").
+- Global search (top bar): find students, classes, quizzes, questions, invoices by typing.
+- Every list: search, filters, sort, bulk select (archive, move, duplicate, export, delete).
+- Drag-and-drop to reorder units, lessons, quiz questions and answer options.
+- Undo toast for 8 seconds after any delete or big change ("Deleted · Undo").
+- Small "?" tooltips next to settings; a "Help" button on every page that opens a short how-to for that page.
+- First-login setup checklist for the owner: school profile → levels → price plans → payment methods → first class → first quiz → invite teachers.
+- Phone-friendly: bottom navigation on mobile for students and teachers; large tap targets; no tiny tables.
+- Preview as student: on any class, lesson or quiz, one button shows exactly what a student will see.
+
+A2. Class creation on my own (wizard)
+Step 1 Basics: level, course, class name, type (group / 1-on-1 / free charity), capacity, waitlist on/off, cover colour.
+Step 2 Schedule: days, start time, length, start/end date, Myanmar holidays to skip, Zoom/Meet link. Show a calendar preview of all generated sessions; let me add/remove/move single sessions.
+Step 3 Teacher(s): main teacher, co-teacher, volunteer teacher.
+Step 4 Price: choose price plan or "free", discount options.
+Step 5 Content: start empty, OR copy units/lessons/quizzes from the level template, OR copy from another class (like "reuse post"/"copy class").
+Step 6 Students: share join code / QR / link, or add students directly by email, or import a list (CSV/Google Sheet paste: name, email, phone).
+Then: "Class created ✓" with next steps. Later I can edit any step, duplicate the class, archive it, or restore it.
+Inside a class, organise work by Topics/Units (Unit 1, Unit 2…, "Speaking club", "Exam prep") and assign any item to the whole class, a group, or selected students.
+
+A3. Manual edit for EVERYTHING
+- Edit mode for every record: students, guardians, leads, levels, courses, classes, sessions, enrollments, lessons, quizzes, questions, grades, attendance, invoices, payments, expenses, payroll, announcements, templates, certificates, report cards, public-page texts (landing page, FAQ, testimonials, course descriptions), settings.
+- Inline editing in tables (click a cell, edit, Enter to save) plus a full edit form.
+- Version history on important items (quizzes, lessons, grades, invoices, settings): see who changed what and when, and "Restore this version".
+- Trash: deleted items go to Trash for 30 days with Restore; only the owner can empty Trash.
+- Money and grade edits ask for a short reason and are written to the audit log.
+- Bulk edit: change due dates, move students between classes, change status, apply a discount, for many items at once.
+- Custom fields: I can add my own fields to students, classes and leads (text, number, date, dropdown, checkbox).
+- Import/Export: CSV for students, leads, questions, grades, attendance, invoices; full JSON backup and restore (owner only).
+- Comment bank: save feedback comments I use often (by skill and level) and insert them while marking with one click or by typing "#".
+- Rubric library: create, reuse, duplicate and edit rubrics; attach any rubric to any assignment or quiz question.
+
+---------------------------------------------------------------
+PART 5B — QUIZ & TEST BUILDER, AI QUESTION ASSISTANT, AUTO-GRADING
+
+B1. Question types (each with points, optional image/audio/video link, hint, explanation, tags)
+Auto-graded:
+1. Multiple choice (one answer, 2–6 options)
+2. Multi-select (several correct; partial credit option)
+3. True / False (optionally "Not given" for reading)
+4. Fill in the blank / Type answer (one or more gaps; list of accepted answers; ignore capitals and extra spaces; optional small-typo tolerance; partial credit per gap)
+5. Drop-down gaps (choose from a list in each gap)
+6. Matching (pairs; partial credit)
+7. Ordering / Sentence builder (put words or sentences in the right order)
+8. Categorise / Sort (drag items into groups, e.g. countable / uncountable)
+9. Word formation (base word given; type the correct form)
+10. Error correction (find and correct the mistake in a sentence)
+Teacher-checked (AI can suggest a score, I approve):
+11. Short answer
+12. Writing (word limit, rubric)
+13. Speaking (student records/pastes a voice-note link; rubric)
+No score:
+14. Poll and Word cloud (for warm-ups)
+Group types:
+15. Reading passage + sub-questions (passage typed or pasted by me, any of the types above underneath)
+16. Listening + sub-questions (audio link I provide, play limit option)
+
+B2. Quiz settings
+- Title, level, unit, skill (Grammar / Vocabulary / Reading / Listening / Writing / Speaking / Pronunciation), mode: Practice (instant feedback, unlimited tries, "retry wrong answers" round) or Test (one attempt, time limit, results after I release them).
+- Shuffle questions and options, show one question per page or all on one page, time limit per quiz or per question, attempts allowed, open/close dates, assign to class / group / students, passing score, points per question, show correct answers after submit / after close / never.
+- Question bank: every question is saved to my bank by level → unit → skill → tags (e.g. "past perfect", "B2", "Unit 1A"). Build quizzes by picking from the bank, filtering, or "random 10 from these tags". Reuse questions in many quizzes; editing a bank question asks "update everywhere or only this quiz?".
+- Create questions by: form editor (one at a time), quick paste (lines like: question | A | B | C | D | correct; gap-fill: She ___ (live) here. | has lived / 's lived), CSV / Google Sheet paste, or the AI Question Assistant.
+- Preview as student, print / save as PDF (with or without answer key), duplicate, make a "version B" with shuffled options for retakes.
+
+B3. AI Question Assistant (inside the quiz builder) — AI drafts, I decide
+- I choose: level (A1–C1), unit, skill, question type(s), number of questions, difficulty (easy / medium / hard), and the SOURCE: (a) my own text/passage pasted in, (b) a word list, (c) a grammar point with my example sentences, or (d) a topic.
+- AI creates DRAFT questions with answer keys, distractors and short explanations, appropriate for the CEFR level, in clear British/International English.
+- Drafts appear in a "Drafts tray". For each draft I can: Edit, Approve, Regenerate, Make easier/harder, Delete. "Approve all" only after I have looked at them.
+- Quality check button: AI checks my questions (mine or drafted) for two possible answers, unclear wording, wrong key, level too high/low, and repeated distractors, and suggests fixes. I accept or ignore each suggestion.
+- Extra AI helpers: "Add 3 distractors", "Write explanation", "Make 5 more like this", "Turn this passage into 8 questions", "Make version B".
+- Ownership: approved questions are saved with author = Teacher Hein and status "Approved". The app keeps a private note "AI-assisted draft" in the history only (students do not see it).
+- AI never publishes, assigns or grades a test by itself.
+
+B4. Auto-grading
+- Types 1–10: graded instantly when the student submits; partial credit where set; accepted alternatives for gaps; score goes to the gradebook automatically.
+- Types 11–13 (short answer, writing, speaking): AI drafts a score using my rubric and writes 2–3 feedback comments (good point, fix, next step). Status "Waiting for teacher". In the marking queue I can accept, edit or replace the score and comments, then release. "Approve all" works only for items I have opened.
+- Per-quiz switch "Auto-release AI scores" (default OFF; only for low-stakes practice).
+- I can override any automatic score by hand at any time (with reason, saved in history).
+- After submitting, students see their score, which questions were wrong, the correct answer and my explanation (according to the quiz setting), plus a "Practise my mistakes" button that makes a new practice round from the questions they got wrong.
+
+B5. Results and analysis
+- Quiz report: average, highest/lowest, time taken, each student's answers.
+- Question analysis: % correct for every question, most chosen wrong option; flag questions that may be faulty (very low % correct) for me to check.
+- Skill mastery per student: grammar, vocabulary, reading, listening, writing, speaking, and by tag (e.g. "past perfect 45%") shown as simple bars; "Weak areas" list with one-click "Assign practice on this tag".
+- Class mastery heat-map by unit and skill. Export to CSV.
+
+B6. Student quiz experience (simple and friendly)
+- Big clear question cards, progress bar ("Question 3 of 10"), timer only if set, answers autosaved every few seconds (safe if the internet drops), "Review before submit" screen showing unanswered questions, friendly result screen with stars/XP and encouragement.
+
+---------------------------------------------------------------
+DELIVERABLE
+- All the above working with my existing data, plus demo items: 1 class made with the wizard, 1 practice quiz and 1 test using at least 8 question types, a reading passage set, 10 approved bank questions, 5 AI drafts waiting in the Drafts tray, one writing answer with an AI-suggested score waiting for my approval.
+- Update the "How to use" pages (owner, teacher, student) with short steps and screenshots placeholders.
+- Re-check firestore.rules: students can never read answer keys, other students' attempts, drafts or the question bank; only owner/teachers can create or edit questions and quizzes. Show me the test result for this.

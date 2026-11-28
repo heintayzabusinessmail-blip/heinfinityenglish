@@ -1,0 +1,153 @@
+ALL-IN-ONE PROMPT: HEINFINITY HQ — complete school management system (Google AI Studio, Build mode)
+How to use: Google AI Studio > Build > paste everything below > Run. When the Firebase card appears, enable it (Cloud Firestore + Google Sign-In). Attach Teacher Hein's photo to the first message (used as the logo). Build in the 4 phases at the end; after each phase, test, then type "Continue to Phase X".
+==========================================================================================
+
+ROLE
+You are a senior full-stack engineer and product designer. Build "Heinfinity HQ": ONE web app that runs my whole online English school, Heinfinity English (owner: Teacher Hein, CELTA & TESOL certified). It must cover marketing leads, placement, enrollment, classes, lessons, attendance, assessment, payments, teachers, communication and reports for ALL levels, in one owner dashboard. Backend: Firebase (Cloud Firestore + Firebase Authentication with Google Sign-In). Mobile-first. English only. All students are in Myanmar: one country, one currency (MMK), one time zone (Asia/Yangon).
+
+---------------------------------------------------------------
+A. BRAND AND DESIGN (Heinfinity theme)
+- Colours: soft blush pink background #FFF2EC, crimson #8A1F31 (primary), warm yellow #FFD23F (highlights, secondary buttons), near-black #1B1B1F (text), white cards, grey #6B6B6B (secondary text). Success #2E8B57, danger #C4342D.
+- Fonts: Montserrat ExtraBold (headings), Inter (body).
+- Cards: white, rounded 18px, 2px near-black outline, crimson offset shadow (5px 5px 0 #8A1F31). Primary buttons crimson/white; secondary yellow/black; pill-shaped status chips.
+- Top bar: round photo logo of Teacher Hein (attached image, crimson ring) + black rounded label "HEINFINITY ENGLISH". Footer: "Say it out loud." in crimson.
+- Tables become cards on phones. Tap targets 44px+. Fast, clean, no clutter. Light mode default, optional dark mode (near-black background, yellow accents).
+
+---------------------------------------------------------------
+B. USERS AND PERMISSIONS (role-based)
+- Owner (heintayzabusinessmail@gmail.com): everything, including finance and settings.
+- Admin/Staff: leads, enrollment, scheduling, payments verification, messages. No settings or payroll unless owner allows.
+- Teacher (including volunteer teachers): only their own classes: schedule, attendance, lessons, marking, lesson notes, their own payroll.
+- Student: only their own data.
+- Guardian (optional, for students under 18): read-only view of their linked student's schedule, attendance, grades and invoices.
+- All logins with Google. Owner invites staff/teachers by email and sets their role. Students join with a code or after enrollment approval.
+- Every create/edit/delete of grades, payments and enrollments is written to an Audit log (who, what, when, old value, new value).
+
+---------------------------------------------------------------
+B2. ONE WEBSITE, LOCKED BY ROLE (very important)
+- There is ONE website and ONE link for everybody. After Google sign-in, the app reads the user's role and opens the right area automatically:
+  /            public pages (anyone)
+  /app         Student portal (students; guardians see a read-only version)
+  /teach       Teacher area (teachers)
+  /admin       Admin dashboard (owner and admin/staff only)
+- Students never see admin or teacher menus, buttons, links or data. If a student types /admin or /teach in the address bar, show "You don't have access to this page" and send them back to /app.
+- Locking must be REAL, not only hidden: enforce every permission in firestore.rules on the server side, so even a technical student cannot read other students' data, leads, payments, payroll, settings or the audit log through the browser console.
+- The role is stored in users/{uid}.role. Only the owner can set or change roles. A user can never change their own role (block it in the rules). New Google sign-ins get role "pending" until they join with a valid code or the owner approves them; "pending" users see only a "Waiting for approval" screen.
+- Important data visible ONLY in /admin: all students' personal details, enrollments, invoices and payment proofs of everyone, finance reports, expenses, payroll, leads/CRM, placement-test results of leads, audit log, settings, data exports.
+- Students in /app see only: their own profile, classes, schedule, lessons, homework, quizzes, grades, attendance, their own invoices/receipts (and uploading their own payment proof), certificates, messages and announcements meant for them.
+- Teachers in /teach see only their own classes and those students' learning data (no payments, no other teachers' pay, no settings).
+- Extra admin protection: the owner can turn on "Admin PIN" so /admin asks for a 6-digit PIN after sign-in on a new device, and admin sessions auto-sign-out after 60 minutes without activity.
+- Test before publishing: sign in with a student test account and confirm that /admin and /teach are blocked and that reading another student's data fails. Show me the result of this test in the Phase 1 checklist.
+
+---------------------------------------------------------------
+C. PUBLIC PAGES (no login needed)
+1. Landing page: hero "Say it out loud.", why Heinfinity, levels offered, teacher profile, testimonials (entered by owner), FAQ, contact buttons (Telegram 09988265078, TikTok @heinfinityenglish, YouTube @heintayza4538).
+2. Course catalogue: every level (A1, A2, B1, B1+, B2, C1) and course type (group class, 1-on-1, IELTS/exam prep, free charity program), with schedule (Myanmar time), duration, price in MMK, seats left.
+3. Free placement test: 30-40 auto-graded questions (grammar, vocabulary, reading) built from a question bank the owner edits; result suggests a level; optional speaking voice-note link. Result creates a Lead automatically.
+4. Book a free trial lesson: pick from available slots set by teachers; creates a Lead + calendar event.
+5. Enrollment form: name, email (Google sign-in), phone/Telegram, city/region in Myanmar, age group, goals, preferred schedule, how they heard about us, chosen course, accept terms & privacy policy checkbox.
+
+---------------------------------------------------------------
+D. CRM — LEADS PIPELINE
+- Kanban board with stages: New inquiry > Contacted > Placement test done > Trial booked > Trial done > Offer sent > Enrolled / Lost (with reason).
+- Lead card: name, contact, source (TikTok, Telegram, Facebook, YouTube, referral, website, other), level, interest, assigned staff, notes, next follow-up date.
+- Automatic: new placement tests, trial bookings and enrollment forms create or update leads; overdue follow-ups appear in red on the dashboard; "Convert to student" creates the student profile and an enrollment in one click.
+- Referral tracking: each student gets a referral code; leads using it are linked and counted.
+
+---------------------------------------------------------------
+E. ACADEMIC STRUCTURE AND ENROLLMENT
+- Levels > Courses (e.g. "Empower B2 General English, 12 weeks") > Classes (group or 1-on-1) > Units > Lessons.
+- Class fields: name, level, course, teacher(s), type (group/1-on-1), capacity, waitlist on/off, schedule (days, time; all times in Myanmar time, Asia/Yangon), start/end dates, Zoom/Meet link, join code (auto-generated like B2-EVE-4M9P, regenerate/expire/QR/link), status.
+- Enrollment record: student, class, start date, price plan, discount, status (Pending payment > Active > Paused > Completed > Dropped), source lead, notes.
+- Capacity and waitlist: when full, new students go to the waitlist automatically; when a seat frees, offer it to the first on the waitlist.
+- Re-enrollment: at course end, one-click "Promote to next level" or "Renew", keeping all history.
+- Student profile: photo, names, contacts, city/region, level history, current classes, attendance %, grades, payments, notes (private), documents (links), guardian link.
+
+---------------------------------------------------------------
+F. SCHEDULING AND CALENDAR
+- Calendar (day/week/month) for owner, each teacher and each student; filter by level/class/teacher.
+- Recurring sessions generated from the class schedule; holidays/breaks calendar skips sessions automatically.
+- Reschedule and make-up lessons: student requests, teacher/owner approves; make-up credit tracked.
+- Teacher availability slots (for trials and 1-on-1 bookings); prevent double-booking.
+- Reminders: in-app notifications 24 h and 1 h before each class; "Join class" button opens the Zoom/Meet link.
+
+---------------------------------------------------------------
+G. LESSONS (LMS) — teacher uploads by hand, results recorded automatically
+- Lesson items per level/unit (reused by every class of that level) or class-only: title, type (Slides / Video / PDF-worksheet / Practice website / Quiz / Homework / Progress test), link (Google Slides, Drive, YouTube, website), instructions, release date, due date. Embed Slides and YouTube; open others in a new tab.
+- Practice websites report automatically: open them in an in-app iframe. When the iframe sends {source:"heinfinity-unit", type:"ready"}, reply via postMessage {source:"heinfinity-classroom", type:"student", name, className}. Then save every message {source:"heinfinity-unit", unit, unitTitle, done, correct, total, completionPct, scorePct, lessons:[{id,done,points}], code, sentAt} for the signed-in student (only from practice-website domains listed in Settings) into unitProgress/{studentId}_{levelId}_{unit}, adding levelId and classId; keep best score and first completion date.
+- Built-in auto-graded quizzes: teacher pastes questions as lines: question | A | B | C | D | correct letter (also gap-fill: question with ___ | answer1/answer2). Instant marking; score, answers, time taken and date saved to the gradebook.
+- Homework and writing submissions: text editor with word count, or link (Google Doc/Drive). Speaking: voice-note/video link.
+- File uploads (payment proofs, homework files): if Cloud Storage for Firebase is available in this project, enable it with security rules (owner/admin + the uploading student only, max 10 MB, images/PDF/audio). Otherwise accept Google Drive links.
+
+---------------------------------------------------------------
+H. ATTENDANCE (automatic + manual)
+- When a student presses "Join class" from 15 min before to 10 min after start: Present; after 10 min: Late. Teacher confirms or edits after class (Present / Late / Absent / Excused).
+- Attendance rate per student and class; 2 absences in a row creates an "at risk" alert.
+- For hour-package plans, each attended session automatically deducts hours from the student's balance.
+
+---------------------------------------------------------------
+I. ASSESSMENT AND REPORTS
+- Assessment types: auto quizzes, practice-website progress, weekly reflection (10), weekly assignment (10), in-class quiz (10), progress tests (after units 2, 4, 6, 8, 10; out of 100), Midterm and Final (100 = Listening 20, Reading 20, Grammar 20, Vocabulary 20, Speaking 20).
+- Rubrics: Speaking 20 (Fluency 5, Grammar 5, Vocabulary 5, Pronunciation 5); Writing 20 (Content 5, Organisation 5, Language 5, Accuracy 5). Owner can edit rubrics per level.
+- Weighting per course (editable; default): Continuous work 30%, Progress tests 20%, Midterm 20%, Final 30%; pass 60%.
+- Marking queue for teachers (oldest first, shows level/class); optional Gemini "Draft feedback" for writing that the teacher must edit/approve before students see it.
+- Gradebook grid (students x assessments, colour-coded), auto totals, CEFR-style can-do checklist per level.
+- Printable report card (A4, Heinfinity design) per student per term: attendance, scores, rubric results, teacher comment, next level recommendation.
+- Certificate of completion (A4) unlocks automatically when total >= 60% AND Final is marked AND attendance >= 75% (editable); unique certificate ID + verification page /verify/{id}.
+
+---------------------------------------------------------------
+J. PAYMENTS AND FINANCE
+- Price plans (owner edits): per course (one payment), monthly, hour packages (e.g. 10 h / 20 h), 1-on-1 hourly, installments (2-3 parts), free/scholarship (for the free charity program). All prices are in Myanmar Kyat (MMK), shown with thousands separators (e.g. 150,000 Ks).
+- Discounts: early-bird, referral, sibling, scholarship %, coupon codes with expiry and usage limit.
+- Invoices created automatically on enrollment (and each month for monthly plans): invoice number (HE-2026-0001), items, discount, total in MMK, due date, status (Unpaid / Proof submitted / Paid / Partially paid / Overdue / Refunded / Cancelled).
+- Payment methods (Myanmar only) shown with owner-set account name, phone/account number and QR image (as links): KBZPay, WavePay, AYA Pay, CB Pay, UAB Pay, and bank transfer (KBZ, AYA, CB, Yoma). Owner can switch each method on/off.
+- Student pays outside the app, then uploads proof (screenshot) and enters transaction ID, amount, date and method. Status becomes "Proof submitted". Admin/owner checks the money in their real account, then clicks Verify (or Reject with reason). On verify: invoice = Paid, enrollment = Active, a PDF receipt (Heinfinity design, receipt number) is generated and shown to the student.
+- IMPORTANT: Do NOT put any payment-gateway keys or merchant secrets in the front-end. Live gateway integration (e.g. WavePay/KBZPay merchant APIs) is a later phase that needs a secure server (Cloud Functions) and official merchant accounts; design the data model so it can be added later.
+- Automatic: overdue status after due date; reminders 3 days before and on the due date (in-app + Telegram deep link for the admin to send); optional "soft lock" (student sees a payment banner; lessons stay visible but quizzes locked) after X days overdue — owner can switch off.
+- Refunds and credits: record refund amount/method/reason; store credit usable on next invoice.
+- Expenses: date, category (software, ads, equipment, teacher pay, other), amount in MMK, note, receipt link.
+- Teacher payroll: rate per teaching hour in MMK (per teacher; volunteer = 0 with hours still counted), sessions taught pulled from attendance, bonuses/deductions, monthly payslip PDF, status unpaid/paid.
+- Finance reports (MMK): revenue by month/level/course, outstanding balances, collected vs expected, expenses, simple profit, top payment methods. Export CSV.
+
+---------------------------------------------------------------
+K. COMMUNICATION
+- Announcements to all / level / class / individual; pinned; read receipts.
+- In-app inbox (student <> teacher/admin) with simple threads.
+- Notification centre (bell): class reminders, new grades, feedback, invoices, payment verified, announcements.
+- Message templates (welcome, payment reminder, missed class, congratulations, renewal) with variables {name} {class} {amount} {dueDate}; "Copy" and "Open in Telegram" buttons (t.me links) because Telegram is our main channel.
+
+---------------------------------------------------------------
+L. DASHBOARDS
+1. Owner dashboard (filters: All levels / each level, class, teacher, date range):
+   KPI cards: active students, new enrollments this month, leads this month and conversion rate (lead > enrolled), revenue this month (MMK), outstanding amount, attendance rate, average score, retention (renewed / completed), students at risk.
+   Charts: enrollments per month, revenue per month, students per level, attendance trend, average score per level, lead sources.
+   Lists: today's classes, payments waiting for verification, overdue invoices, follow-ups due today, at-risk students, marking queue size per teacher.
+2. Teacher dashboard: today's classes (Join + attendance), marking queue, my students' progress, lesson notes, my hours and payroll.
+3. Student dashboard: next class + Join, this week's lessons/homework, progress ring, grades, attendance, invoices (pay / upload proof), badges, certificate, messages.
+4. Guardian view: read-only summary of the linked student.
+
+---------------------------------------------------------------
+M. SETTINGS
+School profile, levels and courses, units per level, terms/holidays (Myanmar public holidays), price plans (MMK), payment-method instructions, discount rules, invoice/receipt numbering, rubrics and weighting, certificate/report-card templates, practice-website domains allowed, roles and staff, message templates, privacy policy and terms text, data export (JSON/CSV backup of everything).
+
+---------------------------------------------------------------
+N. DATA MODEL (Firestore) AND SECURITY
+Collections: users, roles, guardians, leads, leadActivities, levels, courses, classes, joinCodes, enrollments, waitlist, sessions, attendance, units, lessonItems, quizzes, quizAttempts, unitProgress, submissions, grades, rubrics, reportCards, certificates, pricePlans, coupons, invoices, payments, refunds, credits, expenses, payroll, announcements, messages, notifications, templates, settings, auditLog.
+Security rules (write firestore.rules and explain them):
+- Students read/write only their own profile, submissions, quiz attempts, payment proofs; read only their own grades, attendance, invoices, receipts, certificates and their classes' lessons/announcements.
+- Teachers read/write only data of classes they teach. Only owner/admin can verify payments, change prices, approve enrollments or view finance. Only owner sees payroll of all teachers and settings.
+- Guardians read only their linked student. Public pages read only published catalogue data.
+- Never store passwords, ID numbers or card numbers. Store minimum personal data. Add a "Delete my data" request flow for students.
+- Every money and grade change goes to auditLog.
+
+---------------------------------------------------------------
+O. DEMO DATA
+6 levels; 3 classes (A2 Teens group, B2 Evening group, 1-on-1 IELTS); 2 teachers (one volunteer); 8 students from different cities in Myanmar (one with a guardian); 10 leads across stages; units 1-10 for B2 with lesson items; 1 auto quiz; some attendance, grades and practice progress; invoices in MMK with every status; 2 payment proofs waiting; expenses; one payroll month. Login switcher in demo mode to view as Owner / Teacher / Student.
+
+---------------------------------------------------------------
+P. BUILD IN PHASES (stop after each phase, show a ✅/❌ checklist and wait for me)
+Phase 1: Brand, login and roles with the locked areas of section B2 (/app, /teach, /admin), levels/courses/classes, join codes, enrollment, student/teacher/owner dashboards (basic), lessons + practice-website auto progress, attendance.
+Phase 2: Assessment (quizzes, marking queue, rubrics, gradebook, weighting, report cards, certificates + verification).
+Phase 3: Payments and finance (price plans, invoices, proof upload + verification, receipts, overdue automation, expenses, payroll, finance reports).
+Phase 4: Public pages, placement test, trial booking, CRM pipeline, communication, owner analytics charts, settings, exports, audit log, final polish and security-rule review.
+At the end: a "How to use Heinfinity HQ" page for owner, teacher and student, and a list of anything that needs manual setup in the Firebase console.

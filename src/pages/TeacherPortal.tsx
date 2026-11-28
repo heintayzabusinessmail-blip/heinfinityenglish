@@ -1,0 +1,2956 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  Video,
+  ClipboardCheck,
+  BookOpen,
+  Layers,
+  Users,
+  Plus,
+  AlertTriangle,
+  CheckCircle2,
+  Save,
+  Trash2,
+  Eye,
+  Clock,
+  Inbox,
+  FileCheck2,
+  Award,
+  Wallet,
+  HeartHandshake,
+  Printer,
+  ShieldCheck,
+  CalendarDays,
+  Megaphone,
+  GripVertical,
+  ArrowUp,
+  ArrowDown,
+  HelpCircle,
+  Menu,
+  BarChart3,
+} from 'lucide-react';
+import { db, handleFirestoreError, OperationType } from '../firebase/config';
+import { useAuth } from '../context/AuthContext';
+import { DEFAULT_PUBLIC_SITE_CONFIG } from '../data/placementBank';
+import {
+  AttendanceRecord,
+  AttendanceStatus,
+  Certificate,
+  ClassCohort,
+  ClassSession,
+  Course,
+  Enrollment,
+  GeneralSettings,
+  Grade,
+  LessonItem,
+  LessonItemType,
+  Level,
+  PayrollRecord,
+  Quiz,
+  ReportCard,
+  RubricConfig,
+  Submission,
+  Unit,
+  UnitProgress,
+  UserProfile,
+  Announcement,
+  DirectMessage,
+  MessageTemplate,
+  PublicSiteConfig,
+  RescheduleRequest,
+  TrialSlot,
+  CommentBankItem,
+  ContentLessonDoc,
+  LessonTemplateDoc,
+  ContentApprovalDoc,
+  ImportJobDoc,
+  QuestionBankItem,
+  QuizAttempt,
+  ReusableRubric,
+  StudentMasteryDoc,
+  StudioAssessment,
+  TestBlueprintDoc,
+  VersionSnapshot,
+} from '../types/hq';
+import {
+  confirmSessionAttendance,
+  deleteLessonItem,
+  deleteQuiz,
+  gradeSubmission,
+  issueCertificate,
+  saveGrade,
+  saveLessonItem,
+  saveQuiz,
+  saveReportCard,
+  saveSession,
+  saveTeacherAttendance,
+  updateSessionNotes,
+  reorderItemsOrder,
+  saveQuestionBankItem,
+  deleteQuestionBankItem,
+  saveQuestionDraft,
+  deleteQuestionDraft,
+  approveQuestionDraft,
+  overrideQuizAttemptScore,
+  moveToTrash,
+  saveContentLesson,
+  deleteContentLesson,
+  saveLessonTemplate,
+  deleteLessonTemplate,
+  saveStudioAssessment,
+  deleteStudioAssessment,
+  saveTestBlueprint,
+  saveImportJob,
+  saveContentApproval,
+  saveQuestionBankBatch,
+  saveQuizzesBatch,
+  saveContentLessonsBatch,
+  assignWeakTagPracticeQuiz,
+} from '../services/firestoreService';
+import {
+  computeAttendanceRate,
+  formatMmk,
+  formatMyanmarDate,
+  getMyanmarTodayIso,
+  hasTwoConsecutiveAbsences,
+  sanitizeId,
+} from '../utils/myanmar';
+import {
+  computeSessionUtcRange,
+  DEFAULT_SCHOOL_TIMEZONE,
+  formatRecurringScheduleInTimeZone,
+  formatSessionLocalTime,
+  normalizeTimeZone,
+} from '../utils/worldTime';
+import { SessionLocalTimeDisplay } from '../components/WorldTimeComponents';
+import {
+  Layout,
+  MobileBottomTab,
+  NotificationBannerConfig,
+  PageHeaderConfig,
+  SidebarNavGroup,
+} from '../components/Layout';
+import { StatusChip } from '../components/StatusChip';
+import { JoinCodeCard } from '../components/JoinCodeCard';
+import { LessonViewerModal } from '../components/LessonViewerModal';
+import { MarkingQueueWorkspace } from '../components/MarkingQueueWorkspace';
+import { QuizBuilderCard } from '../components/QuizBuilderCard';
+import { GradebookWorkspace } from '../components/GradebookWorkspace';
+import { PrintablePayslip } from '../components/PrintablePayslip';
+import { CalendarWorkspace } from '../components/CalendarWorkspace';
+import { CommunicationWorkspace } from '../components/CommunicationWorkspace';
+import { GlobalSearchItem } from '../components/GlobalSearchModal';
+import { StudentPreviewModal, StudentPreviewTarget } from '../components/StudentPreviewModal';
+import { ContentStudioWorkspace } from '../components/ContentStudioWorkspace';
+import { StaffResultsWorkspace } from '../components/StaffResultsWorkspace';
+
+type TeacherTab =
+  | 'attendance'
+  | 'content'
+  | 'results'
+  | 'schedule'
+  | 'comms'
+  | 'marking'
+  | 'gradebook'
+  | 'quizzes'
+  | 'classes'
+  | 'lessons'
+  | 'progress'
+  | 'payroll';
+
+export const TeacherPortal: React.FC = () => {
+  const {
+    profile,
+    effectiveProfile,
+    isDemoSandbox,
+    demoData,
+    setDemoData,
+    previewRole,
+    userTimeZone,
+  } = useAuth();
+
+  const useLocalDemo =
+    isDemoSandbox || (profile?.role === 'owner' && previewRole !== 'none' && previewRole !== 'owner');
+  const teacherUid = effectiveProfile?.uid || '';
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const [activeTab, setActiveTab] = useState<TeacherTab>(() => {
+    if (location.pathname.startsWith('/teach/content')) return 'content';
+    if (location.pathname.startsWith('/teach/results')) return 'results';
+    return 'attendance';
+  });
+
+  useEffect(() => {
+    if (location.pathname.startsWith('/teach/content') && activeTab !== 'content') {
+      setActiveTab('content');
+    } else if (location.pathname.startsWith('/teach/results') && activeTab !== 'results') {
+      setActiveTab('results');
+    } else if (
+      !location.pathname.startsWith('/teach/content') &&
+      !location.pathname.startsWith('/teach/results') &&
+      (activeTab === 'content' || activeTab === 'results')
+    ) {
+      setActiveTab('attendance');
+    }
+  }, [location.pathname]);
+
+  const selectTeacherTab = (tab: TeacherTab) => {
+    setActiveTab(tab);
+    if (tab === 'content' && !location.pathname.startsWith('/teach/content')) {
+      navigate('/teach/content');
+    } else if (tab === 'results' && !location.pathname.startsWith('/teach/results')) {
+      navigate('/teach/results');
+    } else if (
+      tab !== 'content' &&
+      tab !== 'results' &&
+      (location.pathname.startsWith('/teach/content') || location.pathname.startsWith('/teach/results'))
+    ) {
+      navigate('/teach');
+    }
+  };
+  const [studentMastery, setStudentMastery] = useState<StudentMasteryDoc[]>([]);
+  const [classes, setClasses] = useState<ClassCohort[]>([]);
+  const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
+  const [sessions, setSessions] = useState<ClassSession[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [units, setUnits] = useState<Unit[]>([]);
+  const [lessonItems, setLessonItems] = useState<LessonItem[]>([]);
+  const [unitProgress, setUnitProgress] = useState<UnitProgress[]>([]);
+  const [allowedDomains, setAllowedDomains] = useState<string[]>([
+    typeof window !== 'undefined' ? window.location.origin : '',
+  ]);
+  const [schoolTimeZone, setSchoolTimeZone] = useState<string>(DEFAULT_SCHOOL_TIMEZONE);
+
+  // Phase 2 teacher-scoped assessment state
+  const [levels, setLevels] = useState<Level[]>([]);
+  const [courses, setCourses] = useState<Course[]>([]);
+  const [quizzes, setQuizzes] = useState<Quiz[]>([]);
+  const [submissions, setSubmissions] = useState<Submission[]>([]);
+  const [grades, setGrades] = useState<Grade[]>([]);
+  const [rubrics, setRubrics] = useState<RubricConfig[]>([]);
+  const [reportCards, setReportCards] = useState<ReportCard[]>([]);
+  const [certificates, setCertificates] = useState<Certificate[]>([]);
+
+  // Phase 3: Teacher's own payroll & hours ONLY (strictly isolated from other teachers & school finance)
+  const [payroll, setPayroll] = useState<PayrollRecord[]>([]);
+  const [viewingPayslip, setViewingPayslip] = useState<PayrollRecord | null>(null);
+
+  // Phase 4: Teacher-scoped Schedule, Trial Slots, Reschedules, Announcements & Messages (never reads leads/expenses)
+  const [trialSlots, setTrialSlots] = useState<TrialSlot[]>([]);
+  const [rescheduleRequests, setRescheduleRequests] = useState<RescheduleRequest[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [messages, setMessages] = useState<DirectMessage[]>([]);
+  const [templates, setTemplates] = useState<MessageTemplate[]>([]);
+  const [publicSiteConfig, setPublicSiteConfig] = useState<PublicSiteConfig>(
+    DEFAULT_PUBLIC_SITE_CONFIG
+  );
+
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
+  const [notesDraft, setNotesDraft] = useState<string>('');
+  const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+  const [previewLesson, setPreviewLesson] = useState<LessonItem | null>(null);
+  // Phase 5A: Comment bank, Student preview & Drag-and-drop lesson order
+  const [commentBank, setCommentBank] = useState<CommentBankItem[]>([]);
+  const [studentPreview, setStudentPreview] = useState<StudentPreviewTarget | null>(null);
+  const [dragLessonId, setDragLessonId] = useState<string | null>(null);
+  // Phase 5B: Question Bank, AI Drafts Tray & Quiz Attempts
+  const [questionBank, setQuestionBank] = useState<QuestionBankItem[]>([]);
+  const [questionDrafts, setQuestionDrafts] = useState<QuestionBankItem[]>([]);
+  const [quizAttempts, setQuizAttempts] = useState<QuizAttempt[]>([]);
+  // Part 6A/6B: Content Studio state (published master content + teacher's own drafts)
+  const [contentLessons, setContentLessons] = useState<ContentLessonDoc[]>([]);
+  const [studioAssessments, setStudioAssessments] = useState<StudioAssessment[]>([]);
+  const [lessonTemplates, setLessonTemplates] = useState<LessonTemplateDoc[]>([]);
+  const [testBlueprints, setTestBlueprints] = useState<TestBlueprintDoc[]>([]);
+  const [rubricLibrary, setRubricLibrary] = useState<ReusableRubric[]>([]);
+  const [versionHistory, setVersionHistory] = useState<VersionSnapshot[]>([]);
+  const [importJobs, setImportJobs] = useState<ImportJobDoc[]>([]);
+  const [approvals, setApprovals] = useState<ContentApprovalDoc[]>([]);
+  const isTrustedTeacher = Boolean(effectiveProfile?.trustedTeacher);
+
+  // Add session form
+  const [newSessClassId, setNewSessClassId] = useState('');
+  const [newSessDate, setNewSessDate] = useState(getMyanmarTodayIso());
+  const [newSessStart, setNewSessStart] = useState('19:30');
+  const [newSessEnd, setNewSessEnd] = useState('21:00');
+  const [newSessTopic, setNewSessTopic] = useState('');
+
+  // Add lesson item form
+  const [liLevelId, setLiLevelId] = useState('A2');
+  const [liUnitNum, setLiUnitNum] = useState(1);
+  const [liTitle, setLiTitle] = useState('');
+  const [liType, setLiType] = useState<LessonItemType>('Practice website');
+  const [liUrl, setLiUrl] = useState('/practice-demo.html?unit=1&title=Interactive+Unit');
+  const [liInstructions, setLiInstructions] = useState('');
+  const [liDueDate, setLiDueDate] = useState('');
+
+  // Load teacher-scoped data ONLY (no finance, no other teachers' classes, no settings!)
+  useEffect(() => {
+    if (!effectiveProfile) return;
+
+    if (useLocalDemo) {
+      const myClasses = demoData.classes.filter((c) => c.teacherIds.includes(teacherUid));
+      setClasses(myClasses);
+      setEnrollments(demoData.enrollments.filter((e) => e.teacherIds.includes(teacherUid)));
+      setSessions(demoData.sessions.filter((s) => s.teacherIds.includes(teacherUid)));
+      setAttendance(demoData.attendance.filter((a) => a.teacherIds.includes(teacherUid)));
+      setUnits(demoData.units);
+      setLessonItems(demoData.lessonItems);
+      setUnitProgress(
+        demoData.unitProgress.filter((up) => (up.teacherIds || []).includes(teacherUid))
+      );
+      setAllowedDomains(demoData.generalSettings.allowedPracticeDomains);
+      setSchoolTimeZone(
+        normalizeTimeZone(demoData.generalSettings.timezone || DEFAULT_SCHOOL_TIMEZONE)
+      );
+      setLevels(demoData.levels);
+      setCourses(demoData.courses);
+      setQuizzes(
+        demoData.quizzes.filter(
+          (q) => (q.teacherIds || []).includes(teacherUid) || myClasses.some((c) => c.levelId === q.levelId)
+        )
+      );
+      setSubmissions(demoData.submissions.filter((s) => s.teacherIds.includes(teacherUid)));
+      setGrades(demoData.grades.filter((g) => g.teacherIds.includes(teacherUid)));
+      setRubrics(demoData.rubrics);
+      setReportCards(demoData.reportCards.filter((r) => r.teacherIds.includes(teacherUid)));
+      setCertificates(demoData.certificates.filter((c) => c.teacherIds.includes(teacherUid)));
+      setPayroll(demoData.payroll.filter((p) => p.teacherId === teacherUid));
+      // Phase 4 teacher-scoped demo data
+      setTrialSlots(demoData.trialSlots.filter((t) => t.teacherId === teacherUid));
+      setRescheduleRequests(
+        demoData.rescheduleRequests.filter((r) => r.teacherIds.includes(teacherUid))
+      );
+      setAnnouncements(demoData.announcements);
+      setMessages(demoData.messages.filter((m) => m.teacherIds.includes(teacherUid)));
+      setTemplates(demoData.templates);
+      setPublicSiteConfig(demoData.publicSiteConfig);
+      setCommentBank(demoData.commentBank || []);
+      setQuestionBank(demoData.questionBank || []);
+      setQuestionDrafts(demoData.questionDrafts || []);
+      setQuizAttempts(
+        (demoData.quizAttempts || []).filter((qa) => (qa.teacherIds || []).includes(teacherUid))
+      );
+      setContentLessons(
+        (demoData.contentTree || []).filter(
+          (l) => l.status === 'published' || l.authorUid === teacherUid
+        )
+      );
+      setStudioAssessments(
+        (demoData.assessments || []).filter(
+          (a) => a.status === 'published' || a.authorUid === teacherUid
+        )
+      );
+      setLessonTemplates(demoData.lessonTemplates || []);
+      setTestBlueprints(demoData.testBlueprints || []);
+      setRubricLibrary(demoData.rubricLibrary || []);
+      setVersionHistory(
+        (demoData.versionHistory || []).filter((v) => v.changedBy === teacherUid)
+      );
+      setImportJobs(
+        (demoData.importJobs || []).filter((j) => j.importedByUid === teacherUid)
+      );
+      setApprovals(
+        (demoData.approvals || []).filter((a) => a.authorUid === teacherUid)
+      );
+      setStudentMastery(
+        (demoData.studentMastery || []).filter((m) => (m.teacherIds || []).includes(teacherUid))
+      );
+      return;
+    }
+
+    const unsubs: (() => void)[] = [];
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'classes'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setClasses(snap.docs.map((d) => d.data() as ClassCohort)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'enrollments'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setEnrollments(snap.docs.map((d) => d.data() as Enrollment)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'sessions'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setSessions(snap.docs.map((d) => d.data() as ClassSession)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'sessions')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'attendance'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceRecord)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'attendance')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'unitProgress'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setUnitProgress(snap.docs.map((d) => d.data() as UnitProgress)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'unitProgress')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'units'), where('published', '==', true)),
+        (snap) => setUnits(snap.docs.map((d) => d.data() as Unit)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'units')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'lessonItems'), where('published', '==', true), where('scope', '==', 'level')),
+        (snap) => setLessonItems(snap.docs.map((d) => d.data() as LessonItem)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'lessonItems')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'levels'), where('published', '==', true)),
+        (snap) => setLevels(snap.docs.map((d) => d.data() as Level).sort((a, b) => a.order - b.order)),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'courses'), where('published', '==', true)),
+        (snap) => setCourses(snap.docs.map((d) => d.data() as Course)),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'quizzes'), where('published', '==', true)),
+        (snap) => setQuizzes(snap.docs.map((d) => d.data() as Quiz)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'quizzes')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'submissions'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setSubmissions(snap.docs.map((d) => d.data() as Submission)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'grades'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setGrades(snap.docs.map((d) => d.data() as Grade)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'grades')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'rubrics'), where('passMarkPct', '>=', 0)),
+        (snap) => setRubrics(snap.docs.map((d) => d.data() as RubricConfig)),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'reportCards'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setReportCards(snap.docs.map((d) => d.data() as ReportCard)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'reportCards')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'certificates'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setCertificates(snap.docs.map((d) => d.data() as Certificate)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'certificates')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'payroll'), where('teacherId', '==', teacherUid)),
+        (snap) => setPayroll(snap.docs.map((d) => d.data() as PayrollRecord)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'payroll')
+      )
+    );
+    // Phase 4 teacher-scoped listeners
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'trialSlots'), where('teacherId', '==', teacherUid)),
+        (snap) => setTrialSlots(snap.docs.map((d) => d.data() as TrialSlot)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'trialSlots')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'rescheduleRequests'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setRescheduleRequests(snap.docs.map((d) => d.data() as RescheduleRequest)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'rescheduleRequests')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'commentBank'),
+        (snap) => setCommentBank(snap.docs.map((d) => d.data() as CommentBankItem)),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'questionBank'),
+        (snap) => setQuestionBank(snap.docs.map((d) => d.data() as QuestionBankItem)),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'questionDrafts'),
+        (snap) => setQuestionDrafts(snap.docs.map((d) => d.data() as QuestionBankItem)),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'quizAttempts'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) =>
+          setQuizAttempts(
+            snap.docs
+              .map((d) => d.data() as QuizAttempt)
+              .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
+          ),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'studentMastery'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setStudentMastery(snap.docs.map((d) => d.data() as StudentMasteryDoc)),
+        () => undefined
+      )
+    );
+    // Part 6A Content Studio teacher-scoped listeners (published + own drafts)
+    let publishedLessons: ContentLessonDoc[] = [];
+    let ownLessons: ContentLessonDoc[] = [];
+    const syncLessons = () => {
+      const m = new Map<string, ContentLessonDoc>();
+      publishedLessons.forEach((l) => m.set(l.id, l));
+      ownLessons.forEach((l) => m.set(l.id, l));
+      setContentLessons(Array.from(m.values()));
+    };
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'contentTree'), where('status', '==', 'published')),
+        (snap) => {
+          publishedLessons = snap.docs.map((d) => d.data() as ContentLessonDoc);
+          syncLessons();
+        },
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'contentTree'), where('authorUid', '==', teacherUid)),
+        (snap) => {
+          ownLessons = snap.docs.map((d) => d.data() as ContentLessonDoc);
+          syncLessons();
+        },
+        () => undefined
+      )
+    );
+    let publishedAssessments: StudioAssessment[] = [];
+    let ownAssessments: StudioAssessment[] = [];
+    const syncAssessments = () => {
+      const m = new Map<string, StudioAssessment>();
+      publishedAssessments.forEach((a) => m.set(a.id, a));
+      ownAssessments.forEach((a) => m.set(a.id, a));
+      setStudioAssessments(Array.from(m.values()));
+    };
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'assessments'), where('status', '==', 'published')),
+        (snap) => {
+          publishedAssessments = snap.docs.map((d) => d.data() as StudioAssessment);
+          syncAssessments();
+        },
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'assessments'), where('authorUid', '==', teacherUid)),
+        (snap) => {
+          ownAssessments = snap.docs.map((d) => d.data() as StudioAssessment);
+          syncAssessments();
+        },
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'lessonTemplates'),
+        (snap) => setLessonTemplates(snap.docs.map((d) => d.data() as LessonTemplateDoc)),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'testBlueprints'),
+        (snap) => setTestBlueprints(snap.docs.map((d) => d.data() as TestBlueprintDoc)),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'rubricLibrary'),
+        (snap) => setRubricLibrary(snap.docs.map((d) => d.data() as ReusableRubric)),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'versionHistory'), where('changedBy', '==', teacherUid)),
+        (snap) => setVersionHistory(snap.docs.map((d) => d.data() as VersionSnapshot)),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'importJobs'), where('importedByUid', '==', teacherUid)),
+        (snap) =>
+          setImportJobs(
+            snap.docs
+              .map((d) => d.data() as ImportJobDoc)
+              .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          ),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'approvals'), where('authorUid', '==', teacherUid)),
+        (snap) =>
+          setApprovals(
+            snap.docs
+              .map((d) => d.data() as ContentApprovalDoc)
+              .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
+          ),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'announcements'),
+        (snap) =>
+          setAnnouncements(
+            snap.docs
+              .map((d) => d.data() as Announcement)
+              .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          ),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'messages'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) =>
+          setMessages(
+            snap.docs
+              .map((d) => d.data() as DirectMessage)
+              .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+          ),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'templates'),
+        (snap) => setTemplates(snap.docs.map((d) => d.data() as MessageTemplate)),
+        () => undefined
+      )
+    );
+    getDoc(doc(db, 'settings', 'public'))
+      .then((snap) => {
+        if (snap.exists()) {
+          setPublicSiteConfig({
+            ...DEFAULT_PUBLIC_SITE_CONFIG,
+            ...(snap.data() as Partial<PublicSiteConfig>),
+          });
+        }
+      })
+      .catch(() => undefined);
+    getDoc(doc(db, 'settings', 'general'))
+      .then((snap) => {
+        if (snap.exists()) {
+          const gen = snap.data() as GeneralSettings;
+          if (gen.allowedPracticeDomains?.length) setAllowedDomains(gen.allowedPracticeDomains);
+          if (gen.timezone) setSchoolTimeZone(normalizeTimeZone(gen.timezone));
+        }
+      })
+      .catch(() => undefined);
+
+    return () => unsubs.forEach((u) => u());
+  }, [effectiveProfile, teacherUid, useLocalDemo, demoData]);
+
+  useEffect(() => {
+    if (!newSessClassId && classes.length > 0) {
+      setNewSessClassId(classes[0].id);
+      setLiLevelId(classes[0].levelId);
+    }
+  }, [classes, newSessClassId]);
+
+  const sortedSessions = useMemo(
+    () => [...sessions].sort((a, b) => b.date.localeCompare(a.date)),
+    [sessions]
+  );
+
+  const activeSession =
+    sortedSessions.find((s) => s.id === selectedSessionId) || sortedSessions[0] || null;
+
+  useEffect(() => {
+    if (activeSession) {
+      setNotesDraft(activeSession.lessonNotes || '');
+    }
+  }, [activeSession?.id, activeSession?.lessonNotes]);
+
+  // At-Risk Alerts: students in my classes with 2 consecutive absences
+  const atRiskStudents = useMemo(() => {
+    const byStudent = new Map<string, { name: string; className: string; records: AttendanceRecord[] }>();
+    attendance.forEach((rec) => {
+      const entry = byStudent.get(rec.studentId) || {
+        name: rec.studentName,
+        className: rec.className || rec.classId,
+        records: [],
+      };
+      entry.records.push(rec);
+      byStudent.set(rec.studentId, entry);
+    });
+    return Array.from(byStudent.entries())
+      .filter(([, v]) => hasTwoConsecutiveAbsences(v.records))
+      .map(([studentId, v]) => ({
+        studentId,
+        studentName: v.name,
+        className: v.className,
+        rate: computeAttendanceRate(v.records),
+      }));
+  }, [attendance]);
+
+  const handleMarkAttendance = async (
+    session: ClassSession,
+    enrollment: Enrollment,
+    status: AttendanceStatus
+  ) => {
+    const existing = attendance.find(
+      (a) => a.sessionId === session.id && a.studentId === enrollment.studentId
+    );
+    if (useLocalDemo) {
+      const recId = sanitizeId(`${session.id}_${enrollment.studentId}`);
+      const shouldDeduct =
+        (enrollment.hoursTotal || 0) > 0 &&
+        (enrollment.hoursRemaining || 0) > 0 &&
+        (status === 'Present' || status === 'Late') &&
+        !existing?.hoursDeducted;
+      const updated: AttendanceRecord = {
+        id: recId,
+        sessionId: session.id,
+        classId: session.classId,
+        className: session.className,
+        studentId: enrollment.studentId,
+        studentName: enrollment.studentName,
+        guardianUid: enrollment.guardianUid || '',
+        teacherIds: session.teacherIds,
+        sessionDate: session.date,
+        status,
+        source: 'teacher-manual',
+        joinedAt: existing?.joinedAt || '',
+        confirmedByTeacher: true,
+        hoursDeducted: existing?.hoursDeducted || shouldDeduct,
+        updatedAt: new Date().toISOString(),
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        attendance: [...prev.attendance.filter((a) => a.id !== recId), updated],
+        enrollments: shouldDeduct
+          ? prev.enrollments.map((e) =>
+              e.id === enrollment.id
+                ? {
+                    ...e,
+                    hoursRemaining: Math.max(
+                      0,
+                      Number(((e.hoursRemaining || 0) - session.durationHours).toFixed(2))
+                    ),
+                  }
+                : e
+            )
+          : prev.enrollments,
+      }));
+      setFeedbackBanner(
+        `Marked ${enrollment.studentName} as ${status}${shouldDeduct ? ` (−${session.durationHours}h deducted)` : ''}.`
+      );
+    } else {
+      await saveTeacherAttendance({
+        session,
+        student: {
+          uid: enrollment.studentId,
+          displayName: enrollment.studentName,
+          guardianUid: enrollment.guardianUid,
+        },
+        status,
+        existingRecord: existing,
+        enrollment,
+      });
+      setFeedbackBanner(`Saved ${enrollment.studentName}: ${status}.`);
+    }
+  };
+
+  const handleConfirmSession = async (session: ClassSession) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) =>
+          s.id === session.id ? { ...s, attendanceConfirmed: true, status: 'Completed' } : s
+        ),
+      }));
+    } else {
+      await confirmSessionAttendance(session.id);
+    }
+    setFeedbackBanner(`Attendance confirmed for "${session.topic}".`);
+  };
+
+  const handleSaveNotes = async () => {
+    if (!activeSession) return;
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) =>
+          s.id === activeSession.id ? { ...s, lessonNotes: notesDraft } : s
+        ),
+      }));
+    } else {
+      await updateSessionNotes(activeSession.id, notesDraft);
+    }
+    setFeedbackBanner('Lesson notes saved.');
+  };
+
+  const handleCreateSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cls = classes.find((c) => c.id === newSessClassId);
+    if (!cls || !newSessTopic.trim()) return;
+    const utcRange = computeSessionUtcRange(
+      newSessDate,
+      newSessStart,
+      newSessEnd,
+      cls.durationMinutes,
+      schoolTimeZone
+    );
+    const sess: ClassSession = {
+      id: sanitizeId(`sess_${cls.id}_${Date.now()}`),
+      classId: cls.id,
+      className: cls.name,
+      levelId: cls.levelId,
+      teacherIds: cls.teacherIds,
+      studentIds: cls.studentIds,
+      guardianIds: cls.guardianIds || [],
+      date: newSessDate,
+      startTimeMmt: newSessStart,
+      endTimeMmt: newSessEnd,
+      startAtUtc: utcRange.startAtUtc,
+      endAtUtc: utcRange.endAtUtc,
+      createdInTimeZone: utcRange.createdInTimeZone,
+      durationHours: Number((cls.durationMinutes / 60).toFixed(2)),
+      topic: newSessTopic.trim(),
+      meetingUrl: cls.meetingUrl || '',
+      attendanceConfirmed: false,
+      status: newSessDate === getMyanmarTodayIso() ? 'Live' : 'Scheduled',
+    };
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, sessions: [sess, ...prev.sessions] }));
+    } else {
+      await saveSession(sess);
+    }
+    setNewSessTopic('');
+    setSelectedSessionId(sess.id);
+    setFeedbackBanner(`Scheduled session "${sess.topic}" for ${cls.name}.`);
+  };
+
+  const handleAddLessonItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!liTitle.trim() || !liUrl.trim()) return;
+    const item: LessonItem = {
+      id: sanitizeId(`li_${liLevelId}_u${liUnitNum}_${Date.now()}`),
+      levelId: liLevelId,
+      unitNumber: liUnitNum,
+      scope: 'level',
+      teacherIds: [teacherUid],
+      title: liTitle.trim(),
+      type: liType,
+      url: liUrl.trim(),
+      instructions: liInstructions.trim(),
+      releaseDate: getMyanmarTodayIso(),
+      dueDate: liDueDate,
+      order: lessonItems.length + 1,
+      published: true,
+      createdBy: teacherUid,
+    };
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, lessonItems: [...prev.lessonItems, item] }));
+    } else {
+      await saveLessonItem(item);
+    }
+    setLiTitle('');
+    setLiInstructions('');
+    setFeedbackBanner(`Uploaded "${item.title}" to Level ${liLevelId} Unit ${liUnitNum}.`);
+  };
+
+  const handleDeleteLessonItem = async (id: string) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        lessonItems: prev.lessonItems.filter((li) => li.id !== id),
+      }));
+    } else {
+      await deleteLessonItem(id);
+    }
+  };
+
+  const myLevelIds = useMemo(() => Array.from(new Set(classes.map((c) => c.levelId))), [classes]);
+
+  const teacherActor = useMemo(
+    () => ({
+      uid: teacherUid,
+      email: effectiveProfile?.email || '',
+      role: effectiveProfile?.role || 'teacher',
+    }),
+    [teacherUid, effectiveProfile]
+  );
+
+  // Derive student roster strictly from teacher's enrollments (respects /users PII isolation!)
+  const enrolledStudentProfiles: UserProfile[] = useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    const demoUsersById = new Map((demoData.users || []).map((u) => [u.uid, u]));
+    enrollments.forEach((e) => {
+      if (!map.has(e.studentId)) {
+        const demoMatch = useLocalDemo ? demoUsersById.get(e.studentId) : undefined;
+        map.set(e.studentId, {
+          uid: e.studentId,
+          email: e.studentEmail || demoMatch?.email || '',
+          displayName: e.studentName,
+          role: 'student',
+          guardianUid: e.guardianUid || '',
+          city: demoMatch?.city,
+          country: demoMatch?.country,
+          countryName: demoMatch?.countryName,
+          timeZone: demoMatch?.timeZone,
+          status: 'Active',
+          createdAt: e.createdAt,
+          updatedAt: e.updatedAt,
+        });
+      }
+    });
+    return Array.from(map.values());
+  }, [enrollments, demoData.users, useLocalDemo]);
+
+  const getStudentTimesForSession = (sess: ClassSession): string[] => {
+    const stuProfiles = enrolledStudentProfiles.filter((s) =>
+      (sess.studentIds || []).includes(s.uid)
+    );
+    const seen = new Set<string>();
+    const labels: string[] = [];
+    for (const stu of stuProfiles) {
+      const tz = normalizeTimeZone(stu.timeZone || schoolTimeZone);
+      if (seen.has(tz)) continue;
+      seen.add(tz);
+      const fmt = formatSessionLocalTime({
+        startAtUtc: sess.startAtUtc,
+        endAtUtc: sess.endAtUtc,
+        date: sess.date,
+        startTimeMmt: sess.startTimeMmt,
+        endTimeMmt: sess.endTimeMmt,
+        sourceTimeZone: sess.createdInTimeZone || schoolTimeZone,
+        targetTimeZone: tz,
+        schoolTimeZone,
+        contextLabel: '',
+      });
+      labels.push(
+        fmt.dateShifted
+          ? `${fmt.localDateShort} ${fmt.localTimeShort} ${fmt.cityLabel}`
+          : `${fmt.localTimeShort} ${fmt.cityLabel}`
+      );
+    }
+    return labels;
+  };
+
+  const pendingMarkingCount = useMemo(
+    () => submissions.filter((s) => s.status === 'Submitted').length,
+    [submissions]
+  );
+
+  // Phase 3: Current month teaching hours derived from teacher's own scheduled sessions
+  const currentMonth = getMyanmarTodayIso().slice(0, 7);
+  const currentMonthTeaching = useMemo(() => {
+    const monthSessions = sessions.filter((s) => s.date.startsWith(currentMonth));
+    const totalHours = Number(
+      monthSessions.reduce((sum, s) => sum + (Number(s.durationHours) || 0), 0).toFixed(2)
+    );
+    return {
+      month: currentMonth,
+      sessionsCount: monthSessions.length,
+      totalHours,
+    };
+  }, [sessions, currentMonth]);
+
+  const sortedPayroll = useMemo(
+    () => [...payroll].sort((a, b) => b.month.localeCompare(a.month)),
+    [payroll]
+  );
+
+  const handleTeacherApproveSubmission = async (params: {
+    submission: Submission;
+    rubricScores: Record<string, number>;
+    score: number;
+    maxScore: number;
+    approvedFeedback: string;
+  }) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const scorePct = Math.round((params.score / Math.max(1, params.maxScore)) * 100);
+      const updatedSub: Submission = {
+        ...params.submission,
+        status: 'Graded',
+        rubricScores: params.rubricScores,
+        score: params.score,
+        maxScore: params.maxScore,
+        approvedFeedback: params.approvedFeedback,
+        markedBy: teacherUid,
+        gradedAt: now,
+      };
+      const newGrade: Grade = {
+        id: sanitizeId(`grd_sub_${params.submission.id}`),
+        studentId: params.submission.studentId,
+        studentName: params.submission.studentName,
+        guardianUid: params.submission.guardianUid || '',
+        classId: params.submission.classId,
+        className: params.submission.className,
+        levelId: params.submission.levelId,
+        teacherIds: params.submission.teacherIds,
+        category: 'continuous',
+        assessmentType: params.submission.assessmentType === 'Speaking' ? 'Speaking' : 'Writing',
+        title: params.submission.title,
+        score: params.score,
+        maxScore: params.maxScore,
+        scorePct,
+        rubricScores: params.rubricScores,
+        feedback: params.approvedFeedback,
+        recordedBy: teacherUid,
+        recordedAt: now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        submissions: prev.submissions.map((s) => (s.id === updatedSub.id ? updatedSub : s)),
+        grades: [...prev.grades.filter((g) => g.id !== newGrade.id), newGrade],
+      }));
+    } else {
+      await gradeSubmission({ ...params, actor: teacherActor });
+    }
+    setFeedbackBanner(`Approved & published grade for ${params.submission.studentName}.`);
+  };
+
+  const handleTeacherSaveQuiz = async (
+    quiz: Omit<Quiz, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: string }
+  ) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const id = quiz.id || `quiz_demo_${Date.now()}`;
+      const saved: Quiz = {
+        ...quiz,
+        id,
+        createdAt: quiz.createdAt || now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        quizzes: [saved, ...prev.quizzes.filter((q) => q.id !== id)],
+      }));
+    } else {
+      await saveQuiz(quiz, teacherActor);
+    }
+    setFeedbackBanner(`Saved "${quiz.title}".`);
+  };
+
+  const handleTeacherDeleteQuiz = async (quizId: string) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({ ...prev, quizzes: prev.quizzes.filter((q) => q.id !== quizId) }));
+    } else {
+      await deleteQuiz(quizId, teacherActor);
+    }
+  };
+
+  const handleTeacherSaveBankItem = async (item: QuestionBankItem) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const saved: QuestionBankItem = {
+        ...item,
+        id: item.id || `qb_demo_${Date.now()}`,
+        authorName: 'Teacher Hein',
+        status: 'Approved',
+        createdAt: item.createdAt || now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        questionBank: [saved, ...(prev.questionBank || []).filter((b) => b.id !== saved.id)],
+      }));
+    } else {
+      await saveQuestionBankItem(item, teacherActor);
+    }
+  };
+
+  const handleTeacherDeleteBankItem = async (itemId: string) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        questionBank: (prev.questionBank || []).filter((b) => b.id !== itemId),
+      }));
+    } else {
+      await deleteQuestionBankItem(itemId, teacherActor);
+    }
+  };
+
+  const handleTeacherSaveDraft = async (draft: QuestionBankItem) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const saved: QuestionBankItem = {
+        ...draft,
+        id: draft.id || `qdraft_demo_${Date.now()}`,
+        authorName: 'Teacher Hein',
+        status: 'Draft',
+        createdAt: draft.createdAt || now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        questionDrafts: [saved, ...(prev.questionDrafts || []).filter((d) => d.id !== saved.id)],
+      }));
+    } else {
+      await saveQuestionDraft(draft);
+    }
+  };
+
+  const handleTeacherDeleteDraft = async (draftId: string) => {
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        questionDrafts: (prev.questionDrafts || []).filter((d) => d.id !== draftId),
+      }));
+    } else {
+      await deleteQuestionDraft(draftId);
+    }
+  };
+
+  const handleTeacherApproveDraft = async (draft: QuestionBankItem) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const approved: QuestionBankItem = {
+        ...draft,
+        id: `qb_demo_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        authorName: 'Teacher Hein',
+        status: 'Approved',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        questionBank: [approved, ...(prev.questionBank || [])],
+        questionDrafts: (prev.questionDrafts || []).filter((d) => d.id !== draft.id),
+      }));
+    } else {
+      await approveQuestionDraft(draft, teacherActor);
+    }
+  };
+
+  const handleTeacherOverrideAttemptScore = async (params: {
+    attempt: QuizAttempt;
+    newScore: number;
+    reason: string;
+  }) => {
+    if (useLocalDemo) {
+      const clamped = Math.max(0, Math.min(params.attempt.maxScore, params.newScore));
+      const newPct =
+        params.attempt.maxScore > 0 ? Math.round((clamped / params.attempt.maxScore) * 100) : 0;
+      const entry = {
+        previousScore: params.attempt.score,
+        newScore: clamped,
+        reason: params.reason,
+        overriddenBy: teacherActor.email,
+        overriddenAt: new Date().toISOString(),
+      };
+      const updated: QuizAttempt = {
+        ...params.attempt,
+        score: clamped,
+        scorePct: newPct,
+        overrideHistory: [...(params.attempt.overrideHistory || []), entry],
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        quizAttempts: prev.quizAttempts.map((a) => (a.id === updated.id ? updated : a)),
+      }));
+    } else {
+      await overrideQuizAttemptScore({ ...params, actor: teacherActor });
+    }
+  };
+
+  const handleTeacherSaveGrade = async (
+    grade: Omit<Grade, 'id' | 'scorePct' | 'recordedAt' | 'updatedAt'> & { id?: string }
+  ) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const scorePct = Math.round((grade.score / Math.max(1, grade.maxScore)) * 100);
+      const created: Grade = {
+        ...grade,
+        id: grade.id || `grd_demo_${Date.now()}`,
+        scorePct,
+        recordedBy: teacherUid,
+        recordedAt: now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        grades: [...prev.grades.filter((g) => g.id !== created.id), created],
+      }));
+    } else {
+      await saveGrade(grade, teacherActor);
+    }
+  };
+
+  const handleTeacherSaveReport = async (
+    report: Omit<ReportCard, 'id' | 'issuedAt'> & { id?: string }
+  ): Promise<ReportCard> => {
+    if (useLocalDemo) {
+      const created: ReportCard = {
+        ...report,
+        id: report.id || sanitizeId(`rc_${report.studentId}_${report.classId}`),
+        issuedAt: new Date().toISOString(),
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        reportCards: [...prev.reportCards.filter((r) => r.id !== created.id), created],
+      }));
+      return created;
+    }
+    return saveReportCard(report, teacherActor);
+  };
+
+  const handleTeacherIssueCert = async (
+    cert: Omit<Certificate, 'issuedAt' | 'revoked'>
+  ): Promise<Certificate> => {
+    if (useLocalDemo) {
+      const created: Certificate = {
+        ...cert,
+        issuedAt: new Date().toISOString(),
+        revoked: false,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        certificates: [...prev.certificates.filter((c) => c.id !== created.id), created],
+      }));
+      return created;
+    }
+    return issueCertificate(cert, teacherActor);
+  };
+
+  // Phase 5A: Sorted teacher lessons, drag-and-drop reorder, teacher-scoped global search & mobile bottom bar
+  const sortedTeacherLessons = useMemo(
+    () =>
+      lessonItems
+        .filter((li) => myLevelIds.length === 0 || myLevelIds.includes(li.levelId))
+        .sort((a, b) => (a.order || 0) - (b.order || 0)),
+    [lessonItems, myLevelIds]
+  );
+
+  const handleReorderTeacherLessons = async (fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    const list = [...sortedTeacherLessons];
+    const fromIdx = list.findIndex((x) => x.id === fromId);
+    const toIdx = list.findIndex((x) => x.id === toId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    const reindexed = list.map((item, idx) => ({ ...item, order: idx + 1 }));
+    const orderMap = new Map(reindexed.map((x) => [x.id, x.order]));
+
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        lessonItems: prev.lessonItems.map((li) =>
+          orderMap.has(li.id) ? { ...li, order: orderMap.get(li.id)! } : li
+        ),
+      }));
+    } else {
+      await reorderItemsOrder(
+        'lessonItems',
+        reindexed.map((x) => ({ id: x.id, order: x.order }))
+      );
+    }
+    setFeedbackBanner('Updated lesson order.');
+  };
+
+  const teacherSearchItems = useMemo<GlobalSearchItem[]>(() => {
+    const items: GlobalSearchItem[] = [];
+    for (const c of classes) {
+      items.push({
+        id: `t_cls_${c.id}`,
+        category: 'Class',
+        title: c.name,
+        subtitle: `${c.levelId} · ${c.scheduleDays.join(', ')} ${c.scheduleTimeMmt} MMT`,
+        badge: c.joinCode,
+        onSelect: () => setActiveTab('classes'),
+      });
+    }
+    for (const enr of enrollments) {
+      items.push({
+        id: `t_stu_${enr.id}`,
+        category: 'Student',
+        title: enr.studentName,
+        subtitle: `${enr.className} · ${enr.levelId}`,
+        badge: enr.status,
+        onSelect: () => setActiveTab('progress'),
+      });
+    }
+    for (const li of sortedTeacherLessons) {
+      items.push({
+        id: `t_li_${li.id}`,
+        category: 'Lesson',
+        title: li.title,
+        subtitle: `${li.levelId} Unit ${li.unitNumber} · ${li.type}`,
+        badge: li.topic || li.levelId,
+        onSelect: () => {
+          setActiveTab('lessons');
+          setStudentPreview({ kind: 'lesson', lesson: li });
+        },
+      });
+    }
+    for (const qz of quizzes) {
+      items.push({
+        id: `t_qz_${qz.id}`,
+        category: 'Quiz',
+        title: qz.title,
+        subtitle: `${qz.levelId} · ${qz.questions.length} questions`,
+        badge: qz.published ? 'Published' : 'Draft',
+        onSelect: () => setActiveTab('quizzes'),
+      });
+    }
+    return items;
+  }, [classes, enrollments, sortedTeacherLessons, quizzes]);
+
+  const openMobileDrawerRef = useRef<(() => void) | null>(null);
+  const pendingReschedulesCount = useMemo(
+    () => rescheduleRequests.filter((r) => r.status === 'Pending').length,
+    [rescheduleRequests]
+  );
+
+  const teacherSidebarGroups: SidebarNavGroup[] = [
+    {
+      title: 'Start here',
+      items: [
+        {
+          id: 'attendance',
+          label: 'Today & attendance',
+          icon: <ClipboardCheck className="w-[18px] h-[18px]" />,
+          active: activeTab === 'attendance',
+          onClick: () => setActiveTab('attendance'),
+        },
+        {
+          id: 'schedule',
+          label: 'Schedule & trials',
+          icon: <CalendarDays className="w-[18px] h-[18px]" />,
+          active: activeTab === 'schedule',
+          badge: pendingReschedulesCount,
+          onClick: () => setActiveTab('schedule'),
+        },
+        {
+          id: 'guide',
+          label: 'How to use',
+          icon: <HelpCircle className="w-[18px] h-[18px]" />,
+          to: '/guide',
+        },
+      ],
+    },
+    {
+      title: 'Teaching',
+      items: [
+        {
+          id: 'content',
+          label: 'Content Studio',
+          icon: <Layers className="w-[18px] h-[18px]" />,
+          active: activeTab === 'content',
+          onClick: () => selectTeacherTab('content'),
+        },
+        {
+          id: 'classes',
+          label: 'My classes',
+          icon: <Users className="w-[18px] h-[18px]" />,
+          active: activeTab === 'classes',
+          onClick: () => selectTeacherTab('classes'),
+        },
+        {
+          id: 'lessons',
+          label: 'Lessons & units',
+          icon: <BookOpen className="w-[18px] h-[18px]" />,
+          active: activeTab === 'lessons',
+          onClick: () => selectTeacherTab('lessons'),
+        },
+        {
+          id: 'quizzes',
+          label: 'Quizzes',
+          icon: <FileCheck2 className="w-[18px] h-[18px]" />,
+          active: activeTab === 'quizzes',
+          onClick: () => selectTeacherTab('quizzes'),
+        },
+        {
+          id: 'marking',
+          label: 'Marking queue',
+          icon: <Inbox className="w-[18px] h-[18px]" />,
+          active: activeTab === 'marking',
+          badge: pendingMarkingCount,
+          onClick: () => setActiveTab('marking'),
+        },
+        {
+          id: 'gradebook',
+          label: 'Gradebook & reports',
+          icon: <Award className="w-[18px] h-[18px]" />,
+          active: activeTab === 'gradebook',
+          onClick: () => setActiveTab('gradebook'),
+        },
+      ],
+    },
+    {
+      title: 'Students & pay',
+      items: [
+        {
+          id: 'results',
+          label: 'Results & mastery',
+          icon: <BarChart3 className="w-[18px] h-[18px]" />,
+          active: activeTab === 'results',
+          onClick: () => selectTeacherTab('results'),
+        },
+        {
+          id: 'progress',
+          label: 'Student progress',
+          icon: <CheckCircle2 className="w-[18px] h-[18px]" />,
+          active: activeTab === 'progress',
+          onClick: () => selectTeacherTab('progress'),
+        },
+        {
+          id: 'comms',
+          label: 'Messages & alerts',
+          icon: <Megaphone className="w-[18px] h-[18px]" />,
+          active: activeTab === 'comms',
+          onClick: () => setActiveTab('comms'),
+        },
+        {
+          id: 'payroll',
+          label: 'My hours & payroll',
+          icon: <Wallet className="w-[18px] h-[18px]" />,
+          active: activeTab === 'payroll',
+          onClick: () => setActiveTab('payroll'),
+        },
+      ],
+    },
+  ];
+
+  const teacherAlertCount = pendingMarkingCount + pendingReschedulesCount + atRiskStudents.length;
+
+  const teacherNotificationBanner: NotificationBannerConfig | null =
+    teacherAlertCount > 0
+      ? {
+          id: `teacher-alerts-${teacherAlertCount}`,
+          count: teacherAlertCount,
+          title:
+            pendingMarkingCount > 0
+              ? `${pendingMarkingCount} submission${pendingMarkingCount !== 1 ? 's' : ''} ready for your feedback`
+              : atRiskStudents.length > 0
+                ? `${atRiskStudents.length} student${atRiskStudents.length !== 1 ? 's' : ''} missed 2 consecutive classes`
+                : `${pendingReschedulesCount} schedule request${pendingReschedulesCount !== 1 ? 's' : ''} waiting`,
+          detail: [
+            pendingMarkingCount > 0 ? `${pendingMarkingCount} to mark` : null,
+            pendingReschedulesCount > 0 ? `${pendingReschedulesCount} reschedule requests` : null,
+            atRiskStudents.length > 0 ? `${atRiskStudents.length} at-risk attendance` : null,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          timeLabel: 'Myanmar Time (MMT)',
+          actions: [
+            {
+              label: pendingMarkingCount > 0 ? `Open marking (${pendingMarkingCount})` : 'View schedule',
+              onClick: () => setActiveTab(pendingMarkingCount > 0 ? 'marking' : 'schedule'),
+            },
+            {
+              label: 'Message class',
+              onClick: () => setActiveTab('comms'),
+            },
+          ],
+        }
+      : null;
+
+  const teacherPageHeader: PageHeaderConfig = (() => {
+    switch (activeTab) {
+      case 'attendance':
+        return {
+          title: `Hello, ${effectiveProfile?.displayName || 'Teacher'}`,
+          summary:
+            'In short: Confirm live attendance, add session notes, and check today’s Myanmar class schedule.',
+          primaryAction:
+            pendingMarkingCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab('marking')}
+                className="hq-btn-primary"
+              >
+                <Inbox className="w-4 h-4" />
+                Mark submissions ({pendingMarkingCount})
+              </button>
+            ) : undefined,
+        };
+      case 'schedule':
+        return {
+          title: 'Schedule & trials',
+          summary:
+            'In short: View your assigned class calendar, trial lessons, and student reschedule requests.',
+        };
+      case 'classes':
+        return {
+          title: 'My classes',
+          summary:
+            'In short: Open your class roster, live meeting links, and shareable student join codes.',
+        };
+      case 'lessons':
+        return {
+          title: 'Lessons & units',
+          summary:
+            'In short: Add videos, slides, notes, and safe interactive exercises, or drag to reorder them.',
+        };
+      case 'quizzes':
+        return {
+          title: 'Quizzes',
+          summary:
+            'In short: Build auto-graded quizzes for your classes and preview how they look to students.',
+        };
+      case 'marking':
+        return {
+          title: 'Marking queue',
+          summary:
+            'In short: Review speaking audio and writing work with your rubric and one-click comment bank.',
+        };
+      case 'gradebook':
+        return {
+          title: 'Gradebook & reports',
+          summary:
+            'In short: Track student scores across skills, publish report cards, and issue certificates.',
+        };
+      case 'progress':
+        return {
+          title: 'Student progress',
+          summary:
+            'In short: See attendance rates, completed units, and learners who may need an encouraging check-in.',
+        };
+      case 'comms':
+        return {
+          title: 'Messages & alerts',
+          summary:
+            'In short: Post class announcements, send direct notes, and use bilingual templates.',
+        };
+      case 'content':
+        return {
+          title: 'Content Studio',
+          summary:
+            'In short: Draft block-based lessons and 4-skill assessments for your classes, then submit for Teacher Hein to publish.',
+        };
+      case 'results':
+        return {
+          title: 'Results & mastery',
+          summary:
+            'In short: Check class Unit × Skill heat-maps, per-quiz attempts, question flags, and assign weak-tag practice in 1 click.',
+        };
+      case 'payroll':
+        return {
+          title: 'My hours & payroll',
+          summary:
+            effectiveProfile?.isVolunteer
+              ? 'In short: Track your volunteer teaching hours and printable contribution records.'
+              : 'In short: Review your taught hours, MMK earnings, and printable monthly payslips.',
+        };
+    }
+  })();
+
+  const teacherMobileBottomTabs: MobileBottomTab[] = [
+    {
+      id: 'attendance',
+      label: 'Today',
+      icon: <ClipboardCheck className="w-5 h-5" />,
+      active: activeTab === 'attendance',
+      onClick: () => selectTeacherTab('attendance'),
+    },
+    {
+      id: 'content',
+      label: 'Studio',
+      icon: <Layers className="w-5 h-5" />,
+      active: activeTab === 'content',
+      onClick: () => selectTeacherTab('content'),
+    },
+    {
+      id: 'marking',
+      label: 'Marking',
+      icon: <Inbox className="w-5 h-5" />,
+      active: activeTab === 'marking',
+      onClick: () => selectTeacherTab('marking'),
+      badge: pendingMarkingCount,
+    },
+    {
+      id: 'quizzes',
+      label: 'Quizzes',
+      icon: <FileCheck2 className="w-5 h-5" />,
+      active: activeTab === 'quizzes',
+      onClick: () => selectTeacherTab('quizzes'),
+    },
+    {
+      id: 'more',
+      label: 'More',
+      icon: <Menu className="w-5 h-5" />,
+      active: false,
+      onClick: () => openMobileDrawerRef.current?.(),
+    },
+  ];
+
+  return (
+    <Layout
+      sidebarGroups={teacherSidebarGroups}
+      portalSubtitle={effectiveProfile?.isVolunteer ? 'Volunteer Teacher' : 'Teacher Area'}
+      pageHeader={teacherPageHeader}
+      notificationBanner={teacherNotificationBanner}
+      searchItems={teacherSearchItems}
+      mobileBottomTabs={teacherMobileBottomTabs}
+      fullWidth={activeTab === 'content'}
+      onOpenMobileDrawerRef={(fn) => {
+        openMobileDrawerRef.current = fn;
+      }}
+    >
+      <div className="space-y-6">
+        {/* At-Risk Alert Banner (2 consecutive absences) */}
+        {atRiskStudents.length > 0 && (
+          <div className="rounded-2xl p-4 bg-[#FCEBEA] dark:bg-[#C4342D]/15 border border-[#C4342D]/25 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-[#C4342D] dark:text-[#F48A84] shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold text-sm text-[#A42620] dark:text-[#F48A84]">
+                  At-risk attendance ({atRiskStudents.length} student{atRiskStudents.length > 1 ? 's' : ''})
+                </div>
+                <p className="text-xs text-[#6E6468] dark:text-[#CFC3C7] mt-0.5">
+                  {atRiskStudents.map((s) => `${s.studentName} (${s.className})`).join(', ')} missed 2 consecutive classes.
+                </p>
+              </div>
+            </div>
+            <StatusChip label="At Risk" tone="danger" />
+          </div>
+        )}
+
+        {feedbackBanner && (
+          <div className="rounded-2xl px-4 py-3 bg-[#E8F5EE] dark:bg-[#2E8B57]/15 border border-[#2E8B57]/30 flex items-center justify-between text-sm font-medium text-[#1F6A41] dark:text-[#86E2B0]">
+            <span>{feedbackBanner}</span>
+            <button
+              type="button"
+              onClick={() => setFeedbackBanner(null)}
+              className="underline text-xs cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* PART 7: TEACHER RESULTS & MASTERY (/teach/results) */}
+        {activeTab === 'results' && (
+          <StaffResultsWorkspace
+            role="teacher"
+            actor={{
+              uid: teacherUid,
+              email: effectiveProfile?.email || '',
+              role: effectiveProfile?.role || 'teacher',
+              displayName: effectiveProfile?.displayName || 'Teacher',
+            }}
+            levels={levels}
+            classes={classes}
+            students={enrolledStudentProfiles}
+            quizzes={quizzes}
+            questionBank={questionBank}
+            attempts={quizAttempts}
+            unitProgress={unitProgress}
+            submissions={submissions}
+            masteryDocs={studentMastery}
+            onAssignWeakTagPractice={async (params) => {
+              const targetClass = classes.find((c) => c.id === params.classId) || classes[0];
+              if (useLocalDemo) {
+                const now = new Date().toISOString();
+                const assignedQuiz: Quiz = {
+                  id: sanitizeId(`qz_tag_${params.levelId}_u${params.unitNumber}_${params.tag}_${Date.now()}`),
+                  title: `Targeted Practice: ${params.tag} (${params.targetLabel})`,
+                  levelId: params.levelId,
+                  classId: targetClass?.id || '',
+                  unitNumber: params.unitNumber,
+                  skill: params.skill,
+                  mode: 'practice',
+                  countsTowardGrade: false,
+                  teacherIds: Array.from(new Set([teacherUid, ...(targetClass?.teacherIds || [])])),
+                  passingScorePct: 70,
+                  published: true,
+                  showAnswersMode: 'after_submit',
+                  maxScore: params.questions.reduce((s, q) => s + (q.points || 1), 0),
+                  questions: params.questions,
+                  createdBy: teacherUid,
+                  createdAt: now,
+                  updatedAt: now,
+                };
+                setDemoData((prev) => ({
+                  ...prev,
+                  quizzes: [assignedQuiz, ...prev.quizzes],
+                }));
+                setFeedbackBanner(`Assigned "${assignedQuiz.title}" to ${params.targetLabel}.`);
+                return;
+              }
+              const saved = await assignWeakTagPracticeQuiz({
+                tag: params.tag,
+                levelId: params.levelId,
+                unitNumber: params.unitNumber,
+                skill: params.skill,
+                questions: params.questions,
+                classId: targetClass?.id || '',
+                teacherIds: Array.from(new Set([teacherUid, ...(targetClass?.teacherIds || [])])),
+                targetLabel: params.targetLabel,
+                actor: {
+                  ...teacherActor,
+                  displayName: effectiveProfile?.displayName || 'Teacher',
+                },
+              });
+              setFeedbackBanner(`Assigned "${saved.title}" to ${params.targetLabel}.`);
+            }}
+            onUpdateQuizReleaseMode={async (quiz, classId, mode) => {
+              const updatedQuiz: Quiz = {
+                ...quiz,
+                releaseModeByClass: {
+                  ...(quiz.releaseModeByClass || {}),
+                  [classId]: mode,
+                },
+                updatedAt: new Date().toISOString(),
+              };
+              await handleTeacherSaveQuiz(updatedQuiz);
+              const modeLabel =
+                mode === 'open_now'
+                  ? 'Open now'
+                  : mode === 'hidden'
+                    ? 'Hidden'
+                    : 'Follow schedule';
+              setFeedbackBanner(`Updated "${quiz.title}" release mode to ${modeLabel}.`);
+            }}
+            onUpdateQuizSpeakingMode={async (quiz, classId, mode) => {
+              const updatedQuiz: Quiz = {
+                ...quiz,
+                speakingModeByClass: {
+                  ...(quiz.speakingModeByClass || {}),
+                  [classId]: mode,
+                },
+                editedByOwner: true,
+                updatedAt: new Date().toISOString(),
+              };
+              await handleTeacherSaveQuiz(updatedQuiz);
+              const modeLabel =
+                mode === 'required' ? 'Required' : mode === 'hidden' ? 'Hidden' : 'Optional';
+              setFeedbackBanner(`Updated "${quiz.title}" Speaking setting for this class to ${modeLabel}.`);
+            }}
+            onOpenMarkingQueue={() => setActiveTab('marking')}
+            onNotify={(msg) => setFeedbackBanner(msg)}
+          />
+        )}
+
+        {/* PART 6A/6B: CONTENT STUDIO (/teach/content) */}
+        {activeTab === 'content' && (
+          <ContentStudioWorkspace
+            role="teacher"
+            isTrustedTeacher={isTrustedTeacher}
+            actor={{
+              uid: teacherUid,
+              email: effectiveProfile?.email || '',
+              displayName: effectiveProfile?.displayName || 'Teacher',
+              role: 'teacher',
+            }}
+            levels={levels}
+            courses={courses}
+            classes={classes}
+            students={[]}
+            contentLessons={contentLessons}
+            assessments={studioAssessments}
+            lessonTemplates={lessonTemplates}
+            testBlueprints={testBlueprints}
+            quizzes={quizzes}
+            questionBank={questionBank}
+            rubrics={rubricLibrary}
+            quizAttempts={quizAttempts}
+            submissions={submissions}
+            versionHistory={versionHistory}
+            importJobs={importJobs}
+            approvals={approvals}
+            allowedPracticeDomains={allowedDomains}
+            onSaveLesson={async (lesson, recordVersion) => {
+              const safeStatus = isTrustedTeacher
+                ? lesson.status
+                : lesson.status === 'waiting_approval'
+                  ? 'waiting_approval'
+                  : 'draft';
+              const teacherScoped: ContentLessonDoc = {
+                ...lesson,
+                status: safeStatus,
+                authorUid: teacherUid,
+                authorName: effectiveProfile?.displayName || effectiveProfile?.email || 'Teacher',
+                teacherIds: Array.from(new Set([teacherUid, ...(lesson.teacherIds || [])])),
+                locked: false,
+              };
+              if (useLocalDemo) {
+                const saved = { ...teacherScoped, updatedAt: new Date().toISOString() };
+                setDemoData((prev) => ({
+                  ...prev,
+                  contentTree: [
+                    saved,
+                    ...(prev.contentTree || []).filter((l) => l.id !== saved.id),
+                  ],
+                }));
+                return saved;
+              }
+              return saveContentLesson(
+                teacherScoped,
+                { uid: teacherUid, email: effectiveProfile?.email || '', role: 'teacher' },
+                Boolean(recordVersion)
+              );
+            }}
+            onDeleteLessonToTrash={async (lesson) => {
+              const actor = { uid: teacherUid, email: effectiveProfile?.email || '', role: 'teacher' };
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  contentTree: (prev.contentTree || []).filter((l) => l.id !== lesson.id),
+                }));
+                return;
+              }
+              await moveToTrash({
+                collectionName: 'contentTree',
+                docId: lesson.id,
+                label: lesson.title,
+                payload: lesson,
+                actor,
+              });
+              await deleteContentLesson(lesson.id, actor);
+            }}
+            onSaveAssessment={async (asm, recordVersion) => {
+              const safeStatus = isTrustedTeacher
+                ? asm.status
+                : asm.status === 'waiting_approval'
+                  ? 'waiting_approval'
+                  : 'draft';
+              const teacherScoped: StudioAssessment = {
+                ...asm,
+                status: safeStatus,
+                authorUid: teacherUid,
+                authorName: effectiveProfile?.displayName || effectiveProfile?.email || 'Teacher',
+                teacherIds: Array.from(new Set([teacherUid, ...(asm.teacherIds || [])])),
+                locked: false,
+              };
+              if (useLocalDemo) {
+                const saved = { ...teacherScoped, updatedAt: new Date().toISOString() };
+                setDemoData((prev) => ({
+                  ...prev,
+                  assessments: [
+                    saved,
+                    ...(prev.assessments || []).filter((a) => a.id !== saved.id),
+                  ],
+                }));
+                return saved;
+              }
+              return saveStudioAssessment(
+                teacherScoped,
+                { uid: teacherUid, email: effectiveProfile?.email || '', role: 'teacher' },
+                Boolean(recordVersion)
+              );
+            }}
+            onDeleteAssessmentToTrash={async (asm) => {
+              const actor = { uid: teacherUid, email: effectiveProfile?.email || '', role: 'teacher' };
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  assessments: (prev.assessments || []).filter((a) => a.id !== asm.id),
+                }));
+                return;
+              }
+              await moveToTrash({
+                collectionName: 'assessments',
+                docId: asm.id,
+                label: asm.title,
+                payload: asm,
+                actor,
+              });
+              await deleteStudioAssessment(asm.id, actor);
+            }}
+            onSaveTemplate={async (tpl) => {
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  lessonTemplates: [
+                    tpl,
+                    ...(prev.lessonTemplates || []).filter((t) => t.id !== tpl.id),
+                  ],
+                }));
+                return tpl;
+              }
+              return saveLessonTemplate(tpl, {
+                uid: teacherUid,
+                email: effectiveProfile?.email || '',
+                role: 'teacher',
+              });
+            }}
+            onDeleteTemplate={async (tplId) => {
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  lessonTemplates: (prev.lessonTemplates || []).filter((t) => t.id !== tplId),
+                }));
+                return;
+              }
+              await deleteLessonTemplate(tplId);
+            }}
+            onSaveBlueprint={async (bp) => {
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  testBlueprints: [
+                    bp,
+                    ...(prev.testBlueprints || []).filter((b) => b.id !== bp.id),
+                  ],
+                }));
+                return bp;
+              }
+              return saveTestBlueprint(bp, {
+                uid: teacherUid,
+                email: effectiveProfile?.email || '',
+                role: 'teacher',
+              });
+            }}
+            onImportQuestionsAndQuizzes={async ({ bankItems, quizzes: createdQuizzes, job }) => {
+              const actor = { uid: teacherUid, email: effectiveProfile?.email || '', role: 'teacher' };
+              const teacherQuizzes = createdQuizzes.map((q) => ({
+                ...q,
+                teacherIds: Array.from(new Set([teacherUid, ...(q.teacherIds || [])])),
+                published: isTrustedTeacher ? q.published : false,
+              }));
+              if (useLocalDemo) {
+                setDemoData((prev) => {
+                  const bankMap = new Map((prev.questionBank || []).map((q) => [q.id, q]));
+                  bankItems.forEach((b) => bankMap.set(b.id, b));
+                  const quizMap = new Map((prev.quizzes || []).map((q) => [q.id, q]));
+                  teacherQuizzes.forEach((q) => quizMap.set(q.id, q));
+                  return {
+                    ...prev,
+                    questionBank: Array.from(bankMap.values()),
+                    quizzes: Array.from(quizMap.values()),
+                    importJobs: [job, ...(prev.importJobs || [])],
+                  };
+                });
+                return;
+              }
+              await saveQuestionBankBatch(bankItems, actor);
+              if (teacherQuizzes.length > 0) {
+                await saveQuizzesBatch(teacherQuizzes, actor);
+              }
+              await saveImportJob(job);
+            }}
+            onImportLessons={async ({ lessons: importedLessons, job }) => {
+              const actor = { uid: teacherUid, email: effectiveProfile?.email || '', role: 'teacher' };
+              const scoped = importedLessons.map((l) => ({
+                ...l,
+                status: 'draft' as const,
+                authorUid: teacherUid,
+                authorName: effectiveProfile?.displayName || effectiveProfile?.email || 'Teacher',
+                teacherIds: Array.from(new Set([teacherUid, ...(l.teacherIds || [])])),
+                locked: false,
+              }));
+              if (useLocalDemo) {
+                setDemoData((prev) => {
+                  const lessonMap = new Map((prev.contentTree || []).map((l) => [l.id, l]));
+                  scoped.forEach((l) => lessonMap.set(l.id, l));
+                  return {
+                    ...prev,
+                    contentTree: Array.from(lessonMap.values()),
+                    importJobs: [job, ...(prev.importJobs || [])],
+                  };
+                });
+                return;
+              }
+              await saveContentLessonsBatch(scoped, actor);
+              await saveImportJob(job);
+            }}
+            onSaveApproval={async (apr) => {
+              const actor = { uid: teacherUid, email: effectiveProfile?.email || '', role: 'teacher' };
+              const pendingOnly = { ...apr, status: 'pending' as const, authorUid: teacherUid };
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  approvals: [
+                    pendingOnly,
+                    ...(prev.approvals || []).filter((a) => a.id !== pendingOnly.id),
+                  ],
+                }));
+                return pendingOnly;
+              }
+              return saveContentApproval(pendingOnly, actor);
+            }}
+            onOpenLegacyQuiz={() => selectTeacherTab('quizzes')}
+            onSavePracticeQuiz={handleTeacherSaveQuiz}
+            onDeletePracticeQuiz={async (quiz) => {
+              await handleTeacherDeleteQuiz(quiz.id);
+              setFeedbackBanner(`Deleted "${quiz.title}".`);
+            }}
+          />
+        )}
+
+        {/* TAB 1: TODAY'S SESSIONS & ATTENDANCE */}
+        {activeTab === 'attendance' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Session List + Quick Scheduler */}
+            <div className="lg:col-span-5 space-y-5">
+              <div className="hq-card p-5 space-y-3">
+                <h2 className="text-lg font-semibold">My Sessions</h2>
+                {sortedSessions.length === 0 ? (
+                  <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                    No sessions scheduled for your assigned classes yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {sortedSessions.map((sess) => {
+                      const selected = activeSession?.id === sess.id;
+                      return (
+                        <button
+                          key={sess.id}
+                          type="button"
+                          onClick={() => setSelectedSessionId(sess.id)}
+                          className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                            selected
+                              ? 'bg-[#FFF6E0] dark:bg-[#B7791F]/15 border-[#1B1B1F]'
+                              : 'bg-[#FFF2EC]/50 dark:bg-[#181417] border-[#1B1B1F]/25 dark:border-[#2E272B] hover:border-[#1B1B1F]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <span className="font-bold text-sm truncate">{sess.className}</span>
+                            <StatusChip label={sess.attendanceConfirmed ? 'Confirmed' : sess.status} />
+                          </div>
+                          <div className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F] truncate">
+                            {sess.topic}
+                          </div>
+                          {(() => {
+                            const fmt = formatSessionLocalTime({
+                              startAtUtc: sess.startAtUtc,
+                              endAtUtc: sess.endAtUtc,
+                              date: sess.date,
+                              startTimeMmt: sess.startTimeMmt,
+                              endTimeMmt: sess.endTimeMmt,
+                              sourceTimeZone: sess.createdInTimeZone || schoolTimeZone,
+                              targetTimeZone: userTimeZone,
+                              schoolTimeZone,
+                              contextLabel: 'your time',
+                            });
+                            const stuTimes = getStudentTimesForSession(sess);
+                            const sameAsSchool =
+                              normalizeTimeZone(userTimeZone) === normalizeTimeZone(schoolTimeZone);
+                            return (
+                              <div className="mt-1 space-y-0.5">
+                                <div className="text-[11px] font-medium text-[#1F1A1C] dark:text-[#F4EDEF] tabular-nums flex items-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5 text-[#8A1F31] shrink-0" />
+                                  <span>{fmt.primary}</span>
+                                </div>
+                                {!sameAsSchool && (
+                                  <div className="text-[10px] text-[#6E6468] dark:text-neutral-400 pl-5">
+                                    {fmt.schoolSecondary}
+                                  </div>
+                                )}
+                                {stuTimes.length > 0 && (
+                                  <div className="text-[10px] text-[#8A1F31] dark:text-[#FF9EB0] pl-5">
+                                    Student&apos;s time: {stuTimes.join(' · ')}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Schedule Session Form */}
+              {classes.length > 0 && (
+                <div className="hq-card p-5 space-y-3">
+                  <h3 className="text-base font-semibold flex items-center gap-2">
+                    <Plus className="w-4 h-4 text-[#8A1F31]" />
+                    Schedule New Session
+                  </h3>
+                  <form onSubmit={handleCreateSession} className="space-y-2.5">
+                    <select
+                      value={newSessClassId}
+                      onChange={(e) => setNewSessClassId(e.target.value)}
+                      className="hq-input text-sm"
+                    >
+                      {classes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.levelId})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={newSessTopic}
+                      onChange={(e) => setNewSessTopic(e.target.value)}
+                      placeholder="Session topic (e.g. Unit 4 Speaking Practice)"
+                      className="hq-input text-sm"
+                      required
+                    />
+                    <div className="grid grid-cols-3 gap-2">
+                      <input
+                        type="date"
+                        value={newSessDate}
+                        onChange={(e) => setNewSessDate(e.target.value)}
+                        className="hq-input text-xs"
+                        required
+                      />
+                      <input
+                        type="time"
+                        value={newSessStart}
+                        onChange={(e) => setNewSessStart(e.target.value)}
+                        className="hq-input text-xs"
+                        required
+                      />
+                      <input
+                        type="time"
+                        value={newSessEnd}
+                        onChange={(e) => setNewSessEnd(e.target.value)}
+                        className="hq-input text-xs"
+                        required
+                      />
+                    </div>
+                    <button type="submit" className="hq-btn-secondary w-full text-xs">
+                      Add Session
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
+
+            {/* Active Session Attendance & Lesson Notes */}
+            <div className="lg:col-span-7 space-y-5">
+              {activeSession ? (
+                <div className="hq-card p-5 sm:p-6 space-y-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#EFE5E3] dark:border-[#2E272B]">
+                    <div className="space-y-1.5">
+                      <h2 className="text-xl font-semibold">{activeSession.className}</h2>
+                      <p className="text-sm text-[#6E6468] dark:text-neutral-300">{activeSession.topic}</p>
+                      <SessionLocalTimeDisplay
+                        startAtUtc={activeSession.startAtUtc}
+                        endAtUtc={activeSession.endAtUtc}
+                        date={activeSession.date}
+                        startTimeMmt={activeSession.startTimeMmt}
+                        endTimeMmt={activeSession.endTimeMmt}
+                        sourceTimeZone={activeSession.createdInTimeZone || schoolTimeZone}
+                        targetTimeZone={userTimeZone}
+                        schoolTimeZone={schoolTimeZone}
+                        contextLabel="your time"
+                        showCalendarButtons
+                        compactCalendar
+                        eventUid={`sess-${activeSession.id}`}
+                        eventTitle={`${activeSession.className} — ${activeSession.topic}`}
+                        eventLocation={activeSession.meetingUrl || 'Online'}
+                      />
+                      {(() => {
+                        const stuTimes = getStudentTimesForSession(activeSession);
+                        if (stuTimes.length === 0) return null;
+                        return (
+                          <div className="text-xs font-medium text-[#8A1F31] dark:text-[#FF9EB0] pl-5">
+                            Student&apos;s time: {stuTimes.join(' · ')}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {activeSession.meetingUrl && (
+                        <a
+                          href={activeSession.meetingUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hq-btn-primary text-xs"
+                        >
+                          <Video className="w-4 h-4" />
+                          Join class
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmSession(activeSession)}
+                        className="hq-btn-secondary text-xs"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        Confirm Attendance
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Roster Attendance Controls */}
+                  <div className="space-y-3">
+                    <div className="text-xs font-semibold text-[#6E6468] dark:text-neutral-400">
+                      Student Attendance Roster (click to set or override)
+                    </div>
+                    {enrollments
+                      .filter((e) => e.classId === activeSession.classId && e.status === 'Active')
+                      .map((enr) => {
+                        const rec = attendance.find(
+                          (a) => a.sessionId === activeSession.id && a.studentId === enr.studentId
+                        );
+                        return (
+                          <div
+                            key={enr.id}
+                            className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FFF2EC]/45 dark:bg-[#181417]"
+                          >
+                            <div>
+                              <div className="font-bold text-sm">{enr.studentName}</div>
+                              <div className="text-xs text-[#6E6468] dark:text-neutral-400">
+                                {rec
+                                  ? `${rec.source === 'auto-join' ? 'Auto Join-Class' : 'Confirmed by teacher'}`
+                                  : 'Not checked in yet'}
+                                {(enr.hoursTotal || 0) > 0 && (
+                                  <span className="ml-2 font-bold text-[#8A1F31] dark:text-[#E0596F] tabular-nums">
+                                    · {enr.hoursRemaining}/{enr.hoursTotal}h left
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {(['Present', 'Late', 'Absent', 'Excused'] as const).map((st) => {
+                                const isCurrent = rec?.status === st;
+                                return (
+                                  <button
+                                    key={st}
+                                    type="button"
+                                    onClick={() => handleMarkAttendance(activeSession, enr, st)}
+                                    className={`px-3 min-h-[38px] rounded-full text-xs font-bold border cursor-pointer transition-colors ${
+                                      isCurrent
+                                        ? st === 'Present'
+                                          ? 'bg-[#2E8B57] text-white border-[#1B1B1F]'
+                                          : st === 'Absent'
+                                          ? 'bg-[#C4342D] text-white border-[#1B1B1F]'
+                                          : 'bg-[#8A1F31] text-white border-[#1B1B1F]'
+                                        : 'bg-white dark:bg-[#1F1A1D] border-[#1B1B1F]/30 hover:border-[#1B1B1F]'
+                                    }`}
+                                  >
+                                    {st}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+
+                  {/* Session Lesson Notes */}
+                  <div className="pt-4 border-t border-[#EFE5E3] dark:border-[#2E272B] space-y-2">
+                    <label className="block text-xs font-semibold">Teacher Lesson Notes</label>
+                    <textarea
+                      rows={3}
+                      value={notesDraft}
+                      onChange={(e) => setNotesDraft(e.target.value)}
+                      placeholder="Record speaking observations, homework reminders, or pronunciation focus for next session…"
+                      className="hq-input text-sm"
+                    />
+                    <button type="button" onClick={handleSaveNotes} className="hq-btn-ghost text-xs">
+                      <Save className="w-3.5 h-3.5" />
+                      Save Lesson Notes
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="hq-card p-6 text-sm text-[#6E6468] dark:text-neutral-400">
+                  Select or schedule a session to take attendance.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* PHASE 2: MARKING QUEUE */}
+        {activeTab === 'marking' && (
+          <MarkingQueueWorkspace
+            submissions={submissions}
+            rubrics={rubrics}
+            commentBank={commentBank}
+            onApproveGrade={handleTeacherApproveSubmission}
+          />
+        )}
+
+        {/* PHASE 2: GRADEBOOK, REPORT CARDS & CERTIFICATES */}
+        {activeTab === 'gradebook' && (
+          <GradebookWorkspace
+            classes={classes}
+            courses={courses}
+            students={enrolledStudentProfiles}
+            grades={grades}
+            unitProgress={unitProgress}
+            attendance={attendance}
+            rubrics={rubrics}
+            reportCards={reportCards}
+            certificates={certificates}
+            actorName={effectiveProfile?.displayName || 'Teacher'}
+            onSaveGrade={handleTeacherSaveGrade}
+            onSaveReportCard={handleTeacherSaveReport}
+            onIssueCertificate={handleTeacherIssueCert}
+          />
+        )}
+
+        {/* PHASE 2 & PART 5B: QUIZ & TEST STUDIO */}
+        {activeTab === 'quizzes' && (
+          <QuizBuilderCard
+            levels={levels.filter((l) => myLevelIds.length === 0 || myLevelIds.includes(l.id))}
+            classes={classes}
+            quizzes={quizzes}
+            students={enrolledStudentProfiles}
+            questionBank={questionBank}
+            questionDrafts={questionDrafts}
+            quizAttempts={quizAttempts}
+            onSaveQuiz={handleTeacherSaveQuiz}
+            onDeleteQuiz={handleTeacherDeleteQuiz}
+            onSaveBankItem={handleTeacherSaveBankItem}
+            onDeleteBankItem={handleTeacherDeleteBankItem}
+            onSaveDraft={handleTeacherSaveDraft}
+            onDeleteDraft={handleTeacherDeleteDraft}
+            onApproveDraft={handleTeacherApproveDraft}
+            onOverrideAttemptScore={handleTeacherOverrideAttemptScore}
+            onPreviewQuiz={(qz) => setStudentPreview({ kind: 'quiz', quiz: qz })}
+            defaultTeacherIds={[teacherUid]}
+            createdByUid={teacherUid}
+          />
+        )}
+
+        {/* TAB 2: MY CLASSES */}
+        {activeTab === 'classes' && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {classes.map((cls) => {
+              const clsLessons = lessonItems.filter(
+                (li) => li.classId === cls.id || (li.scope === 'level' && li.levelId === cls.levelId)
+              );
+              const clsQuizzes = quizzes.filter(
+                (qz) => qz.classId === cls.id || (!qz.classId && qz.levelId === cls.levelId)
+              );
+              return (
+                <div key={cls.id} className="hq-card overflow-hidden p-0">
+                  <div
+                    className="h-2 w-full"
+                    style={{ backgroundColor: cls.coverColor || '#8A1F31' }}
+                  />
+                  <div className="p-5 space-y-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-[#8A1F31] dark:text-[#E0596F]">
+                          Level {cls.levelId} ·{' '}
+                          {cls.type === '1-on-1'
+                            ? '1-on-1'
+                            : cls.type === 'free-charity'
+                              ? 'Free / Charity'
+                              : 'Group Class'}
+                        </div>
+                        <h2 className="text-xl font-semibold">{cls.name}</h2>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStudentPreview({
+                              kind: 'class',
+                              cohort: cls,
+                              lessons: clsLessons,
+                              quizzes: clsQuizzes,
+                            })
+                          }
+                          className="hq-btn-ghost text-xs px-2.5 min-h-[36px]"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Preview
+                        </button>
+                        <StatusChip label={cls.status} />
+                      </div>
+                    </div>
+
+                    <div className="text-xs sm:text-sm text-[#6E6468] dark:text-neutral-300 space-y-1">
+                      {(() => {
+                        const rec = formatRecurringScheduleInTimeZone({
+                          scheduleDays: cls.scheduleDays,
+                          scheduleTimeMmt: cls.scheduleTimeMmt,
+                          durationMinutes: cls.durationMinutes,
+                          sourceTimeZone: cls.createdInTimeZone || schoolTimeZone,
+                          targetTimeZone: userTimeZone,
+                          schoolTimeZone,
+                        });
+                        const sameAsSchool =
+                          normalizeTimeZone(userTimeZone) === normalizeTimeZone(schoolTimeZone);
+                        return (
+                          <div>
+                            <div>
+                              Schedule:{' '}
+                              <strong className="text-[#1F1A1C] dark:text-[#F4EDEF]">
+                                {rec.localSummary}
+                              </strong>{' '}
+                              ({cls.durationMinutes} min)
+                            </div>
+                            {!sameAsSchool && (
+                              <div className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
+                                {rec.schoolSummary}
+                                {rec.dayShifted ? ' · Day differs from Myanmar' : ''}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                      <div className="tabular-nums">
+                        Seats: <strong>{cls.enrolledCount} / {cls.capacity}</strong>
+                      </div>
+                      {cls.lessonNotes && (
+                        <p className="pt-1 text-xs italic">Notes: {cls.lessonNotes}</p>
+                      )}
+                    </div>
+
+                    <JoinCodeCard cohort={cls} readOnly />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* TAB 3: LESSONS & UNITS UPLOADER */}
+        {activeTab === 'lessons' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-5">
+              <div className="hq-card p-5 space-y-4">
+                <h2 className="text-lg font-semibold flex items-center gap-2">
+                  <Plus className="w-5 h-5 text-[#8A1F31]" />
+                  Upload Lesson Item
+                </h2>
+                <form onSubmit={handleAddLessonItem} className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Level</label>
+                      <select
+                        value={liLevelId}
+                        onChange={(e) => setLiLevelId(e.target.value)}
+                        className="hq-input text-sm"
+                      >
+                        {(myLevelIds.length > 0 ? myLevelIds : ['A2', 'B2', 'C1']).map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {lvl}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Unit #</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={liUnitNum}
+                        onChange={(e) => setLiUnitNum(Number(e.target.value))}
+                        className="hq-input text-sm tabular-nums"
+                        required
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Type</label>
+                    <select
+                      value={liType}
+                      onChange={(e) => setLiType(e.target.value as LessonItemType)}
+                      className="hq-input text-sm"
+                    >
+                      <option value="Slides">Slides (Google Slides embed)</option>
+                      <option value="Video">Video (YouTube embed)</option>
+                      <option value="PDF-worksheet">PDF-worksheet</option>
+                      <option value="Practice website">Practice website (Auto-tracked iframe)</option>
+                      <option value="Quiz">Quiz</option>
+                      <option value="Homework">Homework</option>
+                      <option value="Progress test">Progress test</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Title</label>
+                    <input
+                      type="text"
+                      value={liTitle}
+                      onChange={(e) => setLiTitle(e.target.value)}
+                      placeholder="e.g. Unit 4 Practice Website — Reported Speech"
+                      className="hq-input text-sm"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Resource Link (URL)</label>
+                    <input
+                      type="text"
+                      value={liUrl}
+                      onChange={(e) => setLiUrl(e.target.value)}
+                      placeholder="https://… or /practice-demo.html?unit=4"
+                      className="hq-input text-sm font-mono"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Instructions</label>
+                    <textarea
+                      rows={2}
+                      value={liInstructions}
+                      onChange={(e) => setLiInstructions(e.target.value)}
+                      placeholder="Tell students what to complete before class…"
+                      className="hq-input text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Due Date (optional)</label>
+                    <input
+                      type="date"
+                      value={liDueDate}
+                      onChange={(e) => setLiDueDate(e.target.value)}
+                      className="hq-input text-sm"
+                    />
+                  </div>
+                  <button type="submit" className="hq-btn-primary w-full">
+                    Publish Lesson Item
+                  </button>
+                </form>
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold">Published Materials for My Levels</h2>
+                <span className="text-[11px] font-bold text-[#6E6468] dark:text-neutral-400">
+                  Drag & drop rows or use arrows to reorder
+                </span>
+              </div>
+              {sortedTeacherLessons.map((item, idx) => (
+                <div
+                  key={item.id}
+                  draggable
+                  onDragStart={() => setDragLessonId(item.id)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (dragLessonId && dragLessonId !== item.id) {
+                      void handleReorderTeacherLessons(dragLessonId, item.id);
+                    }
+                    setDragLessonId(null);
+                  }}
+                  className={`hq-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition ${
+                    dragLessonId === item.id ? 'opacity-60 border-[#8A1F31]' : ''
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="flex flex-col items-center gap-0.5 pt-0.5 text-[#6E6468] cursor-grab">
+                      <GripVertical className="w-4 h-4" />
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() =>
+                            idx > 0 &&
+                            void handleReorderTeacherLessons(
+                              item.id,
+                              sortedTeacherLessons[idx - 1].id
+                            )
+                          }
+                          aria-label="Move up"
+                          className="p-0.5 rounded hover:bg-black/10 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === sortedTeacherLessons.length - 1}
+                          onClick={() =>
+                            idx < sortedTeacherLessons.length - 1 &&
+                            void handleReorderTeacherLessons(
+                              item.id,
+                              sortedTeacherLessons[idx + 1].id
+                            )
+                          }
+                          aria-label="Move down"
+                          className="p-0.5 rounded hover:bg-black/10 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowDown className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <StatusChip label={`${item.levelId} · U${item.unitNumber}`} tone="gold" />
+                        <StatusChip label={item.type} tone="crimson" />
+                        {item.topic && <StatusChip label={item.topic} tone="neutral" />}
+                      </div>
+                      <div className="font-bold text-sm">{item.title}</div>
+                      {item.instructions && (
+                        <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                          {item.instructions}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setStudentPreview({ kind: 'lesson', lesson: item })}
+                      className="hq-btn-ghost text-xs px-3 min-h-[40px]"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Preview as student
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewLesson(item)}
+                      className="hq-btn-ghost text-xs px-2.5 min-h-[40px]"
+                      title="Open live lesson viewer"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteLessonItem(item.id)}
+                      aria-label="Delete lesson item"
+                      className="w-10 h-10 rounded-xl border border-[#C4342D]/40 text-[#C4342D] flex items-center justify-center cursor-pointer hover:bg-[#C4342D]/10"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4: STUDENT PRACTICE PROGRESS & ATTENDANCE */}
+        {activeTab === 'progress' && (
+          <div className="space-y-4">
+            <h2 className="text-xl font-semibold">My Students&apos; Progress & Attendance</h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {enrollments.map((enr) => {
+                const stuAtt = attendance.filter((a) => a.studentId === enr.studentId);
+                const attRate = computeAttendanceRate(stuAtt);
+                const isAtRisk = hasTwoConsecutiveAbsences(stuAtt);
+                const stuProg = unitProgress.filter((up) => up.studentId === enr.studentId);
+
+                return (
+                  <div key={enr.id} className="hq-card p-5 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 className="font-semibold text-base">{enr.studentName}</h3>
+                        <div className="text-xs text-[#6E6468] dark:text-neutral-400">
+                          {enr.className} · Level {enr.levelId}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {isAtRisk && <StatusChip label="At Risk" tone="danger" />}
+                        <StatusChip label={`${attRate}% Att.`} tone={attRate >= 75 ? 'success' : 'warning'} />
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-[#EFE5E3] dark:border-[#2E272B] space-y-1.5">
+                      <div className="text-xs font-bold text-[#6E6468] dark:text-neutral-400">
+                        Auto-Tracked Practice Websites ({stuProg.length} units)
+                      </div>
+                      {stuProg.length === 0 ? (
+                        <div className="text-xs text-[#6E6468] dark:text-neutral-400">
+                          No practice unit submissions yet.
+                        </div>
+                      ) : (
+                        stuProg.map((up) => (
+                          <div
+                            key={up.id}
+                            className="flex items-center justify-between text-xs bg-[#FFF2EC]/60 dark:bg-[#181417] px-3 py-2 rounded-lg border border-[#EFE5E3] dark:border-[#2E272B]"
+                          >
+                            <span className="font-semibold">
+                              Unit {up.unit}: {up.unitTitle}
+                            </span>
+                            <span className="font-mono font-bold text-[#8A1F31] dark:text-[#E0596F] tabular-nums">
+                              {up.completionPct}% · Best {up.bestScorePct}%
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 8: MY HOURS & PAYROLL (Phase 3 — Strictly Teacher's Own Records Only) */}
+        {activeTab === 'payroll' && (
+          <div className="space-y-6">
+            <div className="hq-card p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#E0596F]">
+                    Private Teacher Statement · Asia/Yangon
+                  </div>
+                  <h2 className="text-xl sm:text-2xl font-semibold mt-0.5">
+                    My Teaching Hours &amp; Monthly Payslips
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[#6E6468] dark:text-neutral-400 mt-1 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[#2E8B57] shrink-0" />
+                    Private to you — only your own sessions, volunteer/teaching hours, and monthly payslips are shown.
+                  </p>
+                </div>
+                {effectiveProfile?.isVolunteer ? (
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#8A1F31] text-white border border-[#EFE5E3] dark:border-[#2E272B] text-xs font-semibold">
+                    <HeartHandshake className="w-4 h-4 text-[#8A1F31]" />
+                    Volunteer Teacher · 0 Ks/hr (Hours Tracked)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#8A1F31]/12 text-[#8A1F31] dark:text-[#E0596F] border border-[#8A1F31] ring-2 ring-[#8A1F31]/15 text-xs font-semibold tabular-nums">
+                    Hourly Rate: {formatMmk(effectiveProfile?.hourlyRateMmk || 0)}/hr
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF2EC]/60 dark:bg-[#181417] p-4">
+                  <div className="text-xs font-bold text-[#6E6468] dark:text-neutral-400">
+                    Scheduled Hours ({currentMonthTeaching.month})
+                  </div>
+                  <div className="font-heading text-2xl mt-1 tabular-nums text-[#8A1F31] dark:text-[#E0596F]">
+                    {currentMonthTeaching.totalHours} hrs
+                  </div>
+                  <div className="text-[11px] text-[#6E6468] dark:text-neutral-400 mt-0.5 tabular-nums">
+                    {currentMonthTeaching.sessionsCount} session{currentMonthTeaching.sessionsCount !== 1 ? 's' : ''} this month
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF2EC]/60 dark:bg-[#181417] p-4">
+                  <div className="text-xs font-bold text-[#6E6468] dark:text-neutral-400">
+                    Total Hours Recorded (Payslips)
+                  </div>
+                  <div className="font-heading text-2xl mt-1 tabular-nums">
+                    {Number(
+                      sortedPayroll.reduce((sum, p) => sum + (p.totalHours || 0), 0).toFixed(2)
+                    )}{' '}
+                    hrs
+                  </div>
+                  <div className="text-[11px] text-[#6E6468] dark:text-neutral-400 mt-0.5 tabular-nums">
+                    Across {sortedPayroll.length} monthly statement{sortedPayroll.length !== 1 ? 's' : ''}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF2EC]/60 dark:bg-[#181417] p-4">
+                  <div className="text-xs font-bold text-[#6E6468] dark:text-neutral-400">
+                    {effectiveProfile?.isVolunteer ? 'Volunteer Status' : 'Total Paid (MMK)'}
+                  </div>
+                  <div className="font-heading text-2xl mt-1 tabular-nums text-[#2E8B57]">
+                    {effectiveProfile?.isVolunteer
+                      ? 'Volunteer'
+                      : formatMmk(
+                          sortedPayroll
+                            .filter((p) => p.status === 'Paid')
+                            .reduce((sum, p) => sum + (p.netPayMmk || 0), 0)
+                        )}
+                  </div>
+                  <div className="text-[11px] text-[#6E6468] dark:text-neutral-400 mt-0.5">
+                    {effectiveProfile?.isVolunteer
+                      ? 'Thank you for supporting Heinfinity learners!'
+                      : 'Verified payroll disbursements'}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="hq-card p-5 sm:p-6 space-y-4">
+              <h3 className="text-lg font-semibold">Monthly Payslip History ({sortedPayroll.length})</h3>
+              {sortedPayroll.length === 0 ? (
+                <p className="text-sm text-[#6E6468] dark:text-neutral-400">
+                  No monthly payslips have been generated for your account yet. Once Teacher Hein finalizes a payroll month, your statement and printable A4 PDF will appear here.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {sortedPayroll.map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#FFF2EC]/40 dark:bg-[#181417]"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-heading text-base tabular-nums">{rec.month}</span>
+                          <StatusChip label={rec.status} />
+                          {rec.isVolunteer && <StatusChip label="Volunteer" tone="gold" />}
+                        </div>
+                        <div className="text-xs text-[#6E6468] dark:text-neutral-300 tabular-nums">
+                          <strong>{rec.totalHours} hrs</strong> ({rec.sessionsCount} sessions) · Rate{' '}
+                          {rec.isVolunteer ? '0 Ks/hr (Volunteer)' : `${formatMmk(rec.hourlyRateMmk)}/hr`}
+                          {rec.bonusMmk > 0 ? ` · Bonus +${formatMmk(rec.bonusMmk)}` : ''}
+                          {rec.deductionMmk > 0 ? ` · Deduction −${formatMmk(rec.deductionMmk)}` : ''}
+                        </div>
+                        <div className="text-xs text-[#6E6468] dark:text-neutral-400">
+                          Net Pay:{' '}
+                          <strong className="text-[#8A1F31] dark:text-[#E0596F] tabular-nums">
+                            {formatMmk(rec.netPayMmk)}
+                          </strong>
+                          {rec.paidAt ? ` · Paid ${formatMyanmarDate(rec.paidAt)} via ${rec.paymentMethod || 'Transfer'}` : ''}
+                        </div>
+                        {rec.note && (
+                          <p className="text-xs italic text-[#6E6468] dark:text-neutral-400">
+                            Note: {rec.note}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setViewingPayslip(rec)}
+                        className="hq-btn-secondary text-xs shrink-0"
+                      >
+                        <Printer className="w-4 h-4" />
+                        View / Print Payslip PDF
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* PHASE 4: TEACHER SCHEDULE, TRIAL SLOTS & RESCHEDULE APPROVALS */}
+        {activeTab === 'schedule' && effectiveProfile && (
+          <CalendarWorkspace
+            mode="teacher"
+            currentUser={effectiveProfile}
+            classes={classes}
+            sessions={sessions}
+            trialSlots={trialSlots}
+            rescheduleRequests={rescheduleRequests}
+            holidays={publicSiteConfig.holidays}
+            teachers={[effectiveProfile]}
+            students={enrolledStudentProfiles}
+            schoolTimeZone={schoolTimeZone}
+            displayTimeZone={userTimeZone}
+            isDemoSandbox={useLocalDemo}
+            onDemoSaveTrialSlot={(slot) =>
+              setDemoData((prev) => ({
+                ...prev,
+                trialSlots: [slot, ...prev.trialSlots.filter((s) => s.id !== slot.id)],
+              }))
+            }
+            onDemoDeleteTrialSlot={(slotId) =>
+              setDemoData((prev) => ({
+                ...prev,
+                trialSlots: prev.trialSlots.filter((s) => s.id !== slotId),
+              }))
+            }
+            onDemoUpdateReschedule={(req) =>
+              setDemoData((prev) => ({
+                ...prev,
+                rescheduleRequests: prev.rescheduleRequests.map((r) =>
+                  r.id === req.id ? req : r
+                ),
+              }))
+            }
+            onToast={(msg) => setFeedbackBanner(msg)}
+          />
+        )}
+
+        {/* PHASE 4: TEACHER ANNOUNCEMENTS, DIRECT STUDENT MESSAGES & TEMPLATES */}
+        {activeTab === 'comms' && effectiveProfile && (
+          <CommunicationWorkspace
+            mode="teacher"
+            currentUser={effectiveProfile}
+            announcements={announcements}
+            messages={messages}
+            templates={templates}
+            classes={classes}
+            students={Array.from(
+              new Map(
+                enrollments.map((e) => [
+                  e.studentId,
+                  {
+                    uid: e.studentId,
+                    email: e.studentEmail || '',
+                    displayName: e.studentName,
+                    role: 'student' as const,
+                    guardianUid: e.guardianUid,
+                    status: 'Active' as const,
+                    createdAt: e.createdAt,
+                    updatedAt: e.updatedAt || e.createdAt,
+                  },
+                ])
+              ).values()
+            )}
+            isDemoSandbox={useLocalDemo}
+            onDemoSaveAnnouncement={(ann) =>
+              setDemoData((prev) => ({
+                ...prev,
+                announcements: [ann, ...prev.announcements.filter((a) => a.id !== ann.id)],
+              }))
+            }
+            onDemoDeleteAnnouncement={(annId) =>
+              setDemoData((prev) => ({
+                ...prev,
+                announcements: prev.announcements.filter((a) => a.id !== annId),
+              }))
+            }
+            onDemoMarkAnnRead={(annId, uid) =>
+              setDemoData((prev) => ({
+                ...prev,
+                announcements: prev.announcements.map((a) =>
+                  a.id === annId && !a.readBy.includes(uid)
+                    ? { ...a, readBy: [...a.readBy, uid] }
+                    : a
+                ),
+              }))
+            }
+            onDemoAddMessage={(msg) =>
+              setDemoData((prev) => ({ ...prev, messages: [...prev.messages, msg] }))
+            }
+            onToast={(msg) => setFeedbackBanner(msg)}
+          />
+        )}
+      </div>
+
+      {previewLesson && (
+        <LessonViewerModal
+          lesson={previewLesson}
+          studentName={effectiveProfile?.displayName || 'Teacher Preview'}
+          classNameLabel={classes[0]?.name || 'Teacher Preview'}
+          allowedDomains={allowedDomains}
+          onClose={() => setPreviewLesson(null)}
+          readOnly
+        />
+      )}
+
+      {viewingPayslip && (
+        <PrintablePayslip
+          record={viewingPayslip}
+          onClose={() => setViewingPayslip(null)}
+        />
+      )}
+
+      <StudentPreviewModal
+        target={studentPreview}
+        onClose={() => setStudentPreview(null)}
+      />
+    </Layout>
+  );
+};

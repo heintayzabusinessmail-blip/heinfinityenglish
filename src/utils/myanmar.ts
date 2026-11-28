@@ -1,0 +1,188 @@
+export const OWNER_EMAIL = 'heintayzabusinessmail@gmail.com';
+export const TEACHER_HEIN_AVATAR = '/assets/aistudio/IMG_9076_e1f7626e.jpeg';
+export const MYANMAR_TIMEZONE = 'Asia/Yangon';
+
+export const MYANMAR_CITIES = [
+  'Yangon',
+  'Mandalay',
+  'Naypyidaw',
+  'Taunggyi',
+  'Mawlamyine',
+  'Bago',
+  'Pathein',
+  'Pyin Oo Lwin',
+  'Monywa',
+  'Magway',
+  'Myitkyina',
+  'Dawei',
+  'Kalaw',
+  'Hpa-An',
+];
+
+export function formatMmk(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return 'Free (0 Ks)';
+  return `${Math.round(amount).toLocaleString('en-US')} Ks`;
+}
+
+export function getMyanmarTodayIso(): string {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: MYANMAR_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return formatter.format(new Date());
+}
+
+export function formatMyanmarDate(iso?: string | null): string {
+  if (!iso) return '—';
+  const trimmed = iso.trim();
+  if (!trimmed) return '—';
+  const normalized = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+    ? `${trimmed}T00:00:00+06:30`
+    : trimmed;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return trimmed;
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: MYANMAR_TIMEZONE,
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}
+
+export function formatMyanmarDateTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const trimmed = iso.trim();
+  if (!trimmed) return '—';
+  const date = new Date(trimmed);
+  if (Number.isNaN(date.getTime())) return trimmed;
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: MYANMAR_TIMEZONE,
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(date);
+}
+
+export function getMyanmarNowTime(): { date: string; time: string; minutesOfDay: number } {
+  const now = new Date();
+  const date = new Intl.DateTimeFormat('en-CA', {
+    timeZone: MYANMAR_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: MYANMAR_TIMEZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  return {
+    date,
+    time: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+    minutesOfDay: hour * 60 + minute,
+  };
+}
+
+/**
+ * Attendance rule (Section H):
+ * - From 15 min before to 10 min after start => 'Present'
+ * - More than 10 min after start => 'Late'
+ * - Early preview / outside window still allows Join and defaults to 'Present' if Live/same day within window
+ */
+export function evaluateJoinAttendanceStatus(
+  sessionDate: string,
+  startTimeMmt: string
+): 'Present' | 'Late' {
+  const nowMmt = getMyanmarNowTime();
+  if (sessionDate !== nowMmt.date) {
+    return 'Present';
+  }
+  const [hStr, mStr] = startTimeMmt.split(':');
+  const startMinutes = (Number(hStr) || 0) * 60 + (Number(mStr) || 0);
+  const diff = nowMmt.minutesOfDay - startMinutes;
+  if (diff > 10) {
+    return 'Late';
+  }
+  return 'Present';
+}
+
+export function generateJoinCode(levelCode: string, label: string): string {
+  const cleanLevel = levelCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 3) || 'CLS';
+  const cleanLabel = label.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 3) || 'HQ';
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  for (let i = 0; i < 4; i++) {
+    suffix += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `${cleanLevel}-${cleanLabel}-${suffix}`;
+}
+
+export function generateReferralCode(name: string): string {
+  const prefix = name.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 4) || 'HEIN';
+  const num = Math.floor(1000 + Math.random() * 9000);
+  return `${prefix}${num}`;
+}
+
+export function sanitizeId(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+}
+
+export function getEmbedUrl(type: string, url: string): { canEmbed: boolean; embedUrl: string } {
+  if (!url) return { canEmbed: false, embedUrl: '' };
+  if (type === 'Video') {
+    const ytMatch = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+    if (ytMatch) {
+      return { canEmbed: true, embedUrl: `https://www.youtube.com/embed/${ytMatch[1]}` };
+    }
+  }
+  if (type === 'Slides') {
+    if (url.includes('docs.google.com/presentation')) {
+      const embed = url.replace(/\/(edit|view).*$/, '/embed?start=false&loop=false&delayms=3000');
+      return { canEmbed: true, embedUrl: embed.includes('/embed') ? embed : `${url.replace(/\/$/, '')}/embed` };
+    }
+  }
+  if (type === 'Practice website') {
+    return { canEmbed: true, embedUrl: url };
+  }
+  return { canEmbed: false, embedUrl: url };
+}
+
+export async function sha256Hex(input: string): Promise<string> {
+  const data = new TextEncoder().encode(input);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function computeAttendanceRate(records: { status: string }[]): number {
+  if (records.length === 0) return 100;
+  const attended = records.filter((r) => r.status === 'Present' || r.status === 'Late').length;
+  return Math.round((attended / records.length) * 100);
+}
+
+/**
+ * Section H: 2 absences in a row creates an "at risk" alert.
+ */
+export function hasTwoConsecutiveAbsences(
+  records: { sessionDate: string; status: string }[]
+): boolean {
+  const sorted = [...records].sort((a, b) => a.sessionDate.localeCompare(b.sessionDate));
+  let streak = 0;
+  for (const r of sorted) {
+    if (r.status === 'Absent') {
+      streak += 1;
+      if (streak >= 2) return true;
+    } else if (r.status === 'Present' || r.status === 'Late') {
+      streak = 0;
+    }
+  }
+  return false;
+}

@@ -1,0 +1,1240 @@
+import React, { useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  Bell,
+  BookOpen,
+  CheckCheck,
+  ChevronUp,
+  Clock,
+  Eye,
+  Globe,
+  GraduationCap,
+  HelpCircle,
+  LogOut,
+  Menu,
+  Moon,
+  Search,
+  Shield,
+  Sun,
+  X,
+} from 'lucide-react';
+import { db } from '../firebase/config';
+import { useAuth, PreviewRole } from '../context/AuthContext';
+import { markNotificationRead } from '../services/firestoreService';
+import { AppNotification } from '../types/hq';
+import { TEACHER_HEIN_AVATAR } from '../utils/myanmar';
+import {
+  countryCodeToFlag,
+  getCityLabelForTimeZone,
+  getTimeZoneOffsetSummary,
+} from '../utils/worldTime';
+import { GlobalSearchItem, GlobalSearchModal } from './GlobalSearchModal';
+import { PageHelpDrawer, PageHelpSection } from './UxPrimitives';
+import { FirstSignInTimeZoneBanner, ProfileTimeZoneModal } from './WorldTimeComponents';
+
+interface NavItem {
+  label: string;
+  to: string;
+}
+
+const PUBLIC_NAV_ITEMS: NavItem[] = [
+  { label: 'Courses', to: '/' },
+  { label: 'Free level test', to: '/placement' },
+  { label: 'Free trial', to: '/trial' },
+  { label: 'Join a class', to: '/enroll' },
+  { label: 'Help', to: '/guide' },
+];
+
+export interface SidebarNavItem {
+  id: string;
+  label: string;
+  icon: React.ReactNode;
+  active?: boolean;
+  badge?: number | string;
+  onClick?: () => void;
+  to?: string;
+}
+
+export interface SidebarNavGroup {
+  title: string;
+  items: SidebarNavItem[];
+}
+
+export interface PageHeaderConfig {
+  title: string;
+  summary: string;
+  primaryAction?: React.ReactNode;
+}
+
+export interface NotificationBannerAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface NotificationBannerConfig {
+  id: string;
+  count: number;
+  title: string;
+  detail: string;
+  timeLabel?: string;
+  actions?: NotificationBannerAction[];
+}
+
+export interface MobileBottomTab {
+  id: string;
+  label: string;
+  icon: React.ReactNode;
+  active: boolean;
+  onClick: () => void;
+  badge?: number;
+}
+
+export interface PageHelpConfig {
+  pageTitle: string;
+  summary: string;
+  steps: PageHelpSection[];
+}
+
+function getDefaultHelpForPath(pathname: string): PageHelpConfig {
+  if (pathname.startsWith('/admin')) {
+    return {
+      pageTitle: 'Owner & Admin HQ',
+      summary:
+        'Manage your entire school in one place — classes, teachers, students, grades, Myanmar payments, and full manual edits.',
+      steps: [
+        {
+          heading: 'Create classes step-by-step',
+          body: 'Open Classes from the sidebar and click "+ New class" to launch the 6-step wizard with calendar preview and autosave.',
+        },
+        {
+          heading: 'Edit anything by hand',
+          body: 'Open Manual Control / Trash to click-to-edit any cell inline, run bulk edits, inspect Version History, or restore deleted items from 30-day Trash.',
+        },
+        {
+          heading: 'Find anything fast',
+          body: 'Use the Search button in the sidebar (or press Ctrl+K / Cmd+K) to jump straight to any student, class, lesson, quiz, or invoice.',
+        },
+      ],
+    };
+  }
+  if (pathname.startsWith('/teach')) {
+    return {
+      pageTitle: 'Teacher Workspace',
+      summary:
+        'Teach your assigned classes, take attendance, mark homework with your Comment Bank, and preview student views.',
+      steps: [
+        {
+          heading: 'Fast marking with #shortcuts',
+          body: 'Inside the Marking Queue, click any Comment Bank chip or type # (like #tense or #fluency) inside feedback to insert saved comments.',
+        },
+        {
+          heading: 'Preview as student',
+          body: 'Click "Preview as student" on any class, lesson, or quiz to verify what your learners see before class.',
+        },
+        {
+          heading: 'Mobile friendly',
+          body: 'On your phone, use the bottom bar to switch between Today, Classes, Marking, and Quizzes with one tap.',
+        },
+      ],
+    };
+  }
+  if (pathname.startsWith('/app')) {
+    return {
+      pageTitle: 'Student Home',
+      summary:
+        'Join your live classes, open lessons and quizzes, check your scores, and upload your KBZPay or WavePay payment slip.',
+      steps: [
+        {
+          heading: 'Join your live class',
+          body: 'Tap "Join live class" on your Home page. Your attendance is marked automatically.',
+        },
+        {
+          heading: 'Do quizzes and homework',
+          body: 'Open Quizzes & homework to take short quizzes or send your writing and speaking work to your teacher.',
+        },
+        {
+          heading: 'Pay fees and get receipts',
+          body: 'Open Fees & receipts to upload your transfer slip and download your official receipt.',
+        },
+      ],
+    };
+  }
+  return {
+    pageTitle: 'Heinfinity English',
+    summary:
+      'See our English courses, take a free 10-minute level test, book a free trial class, or sign in with Google.',
+    steps: [
+      {
+        heading: 'Find your English level',
+        body: 'Take the free level test to see which level (Beginner A1 to Advanced C1) fits you best.',
+      },
+      {
+        heading: 'Book a free trial class',
+        body: 'Choose a Myanmar Time (MMT) slot to meet Teacher Hein or one of our teachers.',
+      },
+      {
+        heading: 'Already a student or teacher?',
+        body: 'Click "Sign in with Google" at the top right to open your classes.',
+      },
+    ],
+  };
+}
+
+export const Layout: React.FC<{
+  children: React.ReactNode;
+  portalTitle?: string;
+  portalSubtitle?: string;
+  navItems?: NavItem[];
+  sidebarGroups?: SidebarNavGroup[];
+  pageHeader?: PageHeaderConfig;
+  notificationBanner?: NotificationBannerConfig | null;
+  searchItems?: GlobalSearchItem[];
+  pageHelp?: PageHelpConfig;
+  mobileBottomTabs?: MobileBottomTab[];
+  onOpenMobileDrawerRef?: (fn: () => void) => void;
+  fullWidth?: boolean;
+  topBarExtra?: React.ReactNode;
+}> = ({
+  children,
+  portalSubtitle,
+  navItems = [],
+  sidebarGroups,
+  pageHeader,
+  notificationBanner,
+  searchItems,
+  pageHelp,
+  mobileBottomTabs,
+  onOpenMobileDrawerRef,
+  fullWidth = false,
+  topBarExtra,
+}) => {
+  const {
+    profile,
+    effectiveProfile,
+    effectiveRole,
+    isDemoSandbox,
+    demoData,
+    setDemoData,
+    previewRole,
+    setPreviewRole,
+    exitDemoSandbox,
+    logout,
+    darkMode,
+    toggleDarkMode,
+    minutesUntilAutoLogout,
+    signInWithGoogle,
+    userTimeZone,
+    updateMyTimeZone,
+  } = useAuth();
+
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [bellOpen, setBellOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [tzModalOpen, setTzModalOpen] = useState(false);
+  const [dismissedBannerId, setDismissedBannerId] = useState<string | null>(null);
+  const [liveNotifications, setLiveNotifications] = useState<AppNotification[]>([]);
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (onOpenMobileDrawerRef) {
+      onOpenMobileDrawerRef(() => setMobileDrawerOpen(true));
+    }
+  }, [onOpenMobileDrawerRef]);
+
+  // Global Ctrl+K / Cmd+K shortcut for search
+  useEffect(() => {
+    if (!searchItems || searchItems.length === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [searchItems]);
+
+  const resolvedHelp = pageHelp || getDefaultHelpForPath(location.pathname);
+  const useSidebarShell = Boolean(sidebarGroups && sidebarGroups.length > 0);
+  const effectiveNavItems =
+    navItems.length > 0 ? navItems : !effectiveProfile ? PUBLIC_NAV_ITEMS : [];
+  const canUseRoleSwitcher = isDemoSandbox || profile?.role === 'owner';
+
+  // Live Notification Centre listener (strictly scoped to recipientUid == effectiveProfile.uid)
+  useEffect(() => {
+    if (!effectiveProfile || isDemoSandbox) {
+      setLiveNotifications([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'notifications'),
+      where('recipientUid', '==', effectiveProfile.uid)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as AppNotification)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        setLiveNotifications(list);
+      },
+      () => undefined
+    );
+    return () => unsub();
+  }, [effectiveProfile?.uid, isDemoSandbox]);
+
+  const notifications: AppNotification[] = effectiveProfile
+    ? isDemoSandbox
+      ? (demoData.notifications || [])
+          .filter((n) => n.recipientUid === effectiveProfile.uid)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : liveNotifications
+    : [];
+
+  const unreadCount = notifications.filter((n) => !n.read).length;
+
+  const handleMarkRead = async (notif: AppNotification) => {
+    if (notif.read) return;
+    if (isDemoSandbox) {
+      setDemoData((prev) => ({
+        ...prev,
+        notifications: (prev.notifications || []).map((n) =>
+          n.id === notif.id ? { ...n, read: true } : n
+        ),
+      }));
+    } else {
+      try {
+        await markNotificationRead(notif.id);
+      } catch {
+        // non-blocking
+      }
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    const unread = notifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+    if (isDemoSandbox) {
+      setDemoData((prev) => ({
+        ...prev,
+        notifications: (prev.notifications || []).map((n) =>
+          n.recipientUid === effectiveProfile?.uid ? { ...n, read: true } : n
+        ),
+      }));
+    } else {
+      await Promise.all(unread.map((n) => markNotificationRead(n.id).catch(() => undefined)));
+    }
+  };
+
+  const handleSwitchPreview = (nextRole: PreviewRole) => {
+    setPreviewRole(nextRole);
+    setUserMenuOpen(false);
+    setMobileDrawerOpen(false);
+    if (nextRole === 'owner' || nextRole === 'none') navigate('/admin');
+    else if (nextRole === 'teacher') navigate('/teach');
+    else if (nextRole === 'student' || nextRole === 'guardian') navigate('/app');
+  };
+
+  const roleSubtitle =
+    portalSubtitle ||
+    (effectiveRole === 'owner'
+      ? 'Owner Command Center'
+      : effectiveRole === 'admin'
+        ? 'Admin Workspace'
+        : effectiveRole === 'teacher'
+          ? 'Teacher Workspace'
+          : effectiveRole === 'guardian'
+            ? 'Guardian View'
+            : 'Student Portal');
+
+  const userRoleLabel =
+    effectiveRole === 'owner'
+      ? 'Owner · Full edit'
+      : effectiveRole === 'admin'
+        ? 'Admin · School staff'
+        : effectiveRole === 'teacher'
+          ? 'Teacher'
+          : effectiveRole === 'guardian'
+            ? 'Guardian · Read-only'
+            : 'Student';
+
+  const userInitial = (effectiveProfile?.displayName || 'H').charAt(0).toUpperCase();
+
+  // Notification Bell Popover (shared between desktop sidebar shell & mobile/public bars)
+  const renderBellPopover = () => (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setBellOpen((v) => !v)}
+        aria-label="Notifications"
+        className="relative w-10 h-10 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] flex items-center justify-center text-[#6E6468] dark:text-[#C4B9BD] hover:text-[#1F1A1C] dark:hover:text-white hover:bg-[#FAF5F4] dark:hover:bg-[#292327] transition-colors shrink-0 cursor-pointer"
+      >
+        <Bell className="w-[18px] h-[18px]" strokeWidth={1.75} />
+        {unreadCount > 0 && (
+          <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C4342D] text-white text-[10px] font-semibold flex items-center justify-center tabular-nums">
+            {unreadCount > 9 ? '9+' : unreadCount}
+          </span>
+        )}
+      </button>
+
+      {bellOpen && (
+        <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] shadow-[0_12px_32px_rgba(31,26,28,0.12)] z-50 overflow-hidden">
+          <div className="px-4 py-3 border-b border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between gap-2 bg-[#FCF8F7] dark:bg-[#1A1618]">
+            <div className="text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] flex items-center gap-2">
+              <Bell className="w-4 h-4 text-[#8A1F31] dark:text-[#E0596F]" strokeWidth={1.75} />
+              Notifications
+              {unreadCount > 0 && (
+                <span className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F]">
+                  ({unreadCount} new)
+                </span>
+              )}
+            </div>
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={handleMarkAllRead}
+                className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                Mark all read
+              </button>
+            )}
+          </div>
+          <div className="max-h-80 overflow-y-auto divide-y divide-[#F4ECEA] dark:divide-[#292326]">
+            {notifications.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#6E6468] dark:text-[#A99EA2]">
+                You are all caught up. Reminders for classes, grades, and invoices appear here.
+              </div>
+            ) : (
+              notifications.slice(0, 12).map((n) => (
+                <button
+                  key={n.id}
+                  type="button"
+                  onClick={() => {
+                    handleMarkRead(n);
+                    setBellOpen(false);
+                    if (n.linkPath) navigate(n.linkPath);
+                  }}
+                  className={`w-full text-left px-4 py-3 hover:bg-[#FAF5F4] dark:hover:bg-[#262023] transition-colors cursor-pointer ${
+                    !n.read ? 'bg-[#F9ECEE]/55 dark:bg-[#E0596F]/10' : ''
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] leading-snug">
+                      {n.title}
+                    </span>
+                    {!n.read && (
+                      <span className="w-2 h-2 rounded-full bg-[#8A1F31] dark:bg-[#E0596F] shrink-0 mt-1" />
+                    )}
+                  </div>
+                  <p className="text-xs text-[#6E6468] dark:text-[#B4A9AD] mt-1 line-clamp-2">
+                    {n.body}
+                  </p>
+                  <div className="text-[11px] text-[#9A8F93] mt-1">
+                    {n.createdAt.slice(0, 10)} · {n.type.replace('_', ' ')}
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  // Sidebar content (reused for fixed desktop sidebar & mobile slide-in drawer)
+  const renderSidebarContent = (isDrawer = false) => (
+    <div className="flex flex-col h-full bg-white dark:bg-[#1F1A1D]">
+      {/* Top Logo Card */}
+      <div className="px-4 pt-5 pb-4 flex items-center justify-between gap-2 border-b border-[#EFE5E3]/70 dark:border-[#2E272B]">
+        <Link
+          to="/"
+          onClick={() => setMobileDrawerOpen(false)}
+          className="flex items-center gap-3 min-w-0 group"
+        >
+          <div className="w-10 h-10 rounded-full overflow-hidden ring-1 ring-[#EFE5E3] dark:ring-[#352D31] bg-[#F9ECEE] shrink-0">
+            <img
+              src={TEACHER_HEIN_AVATAR}
+              alt="Teacher Hein — Heinfinity English"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover object-top"
+            />
+          </div>
+          <div className="min-w-0 leading-tight">
+            <div className="font-brand text-[15px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] truncate">
+              Heinfinity <span className="text-[#8A1F31] dark:text-[#E0596F]">English</span>
+            </div>
+            <div className="text-xs text-[#9A8F93] truncate mt-0.5">{roleSubtitle}</div>
+          </div>
+        </Link>
+        {isDrawer && (
+          <button
+            type="button"
+            onClick={() => setMobileDrawerOpen(false)}
+            aria-label="Close navigation"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-[#6E6468] hover:bg-[#FAF5F4] dark:hover:bg-[#292327] cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        )}
+      </div>
+
+      {/* Quick Search Trigger */}
+      {searchItems && searchItems.length > 0 && (
+        <div className="px-3 pt-3 pb-1">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileDrawerOpen(false);
+              setSearchOpen(true);
+            }}
+            className="w-full h-10 px-3 rounded-[10px] border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] flex items-center justify-between text-xs text-[#6E6468] dark:text-[#A99EA2] hover:border-[#DECFC9] hover:text-[#1F1A1C] dark:hover:text-[#F4EDEF] transition-colors cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Search className="w-4 h-4 text-[#9A8F93]" strokeWidth={1.75} />
+              <span>Search…</span>
+            </span>
+            <kbd className="font-mono text-[10px] text-[#9A8F93] px-1.5 py-0.5 rounded bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B]">
+              ⌘K
+            </kbd>
+          </button>
+        </div>
+      )}
+
+      {/* Grouped Navigation */}
+      <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-5" aria-label="Portal navigation">
+        {(sidebarGroups || []).map((group) => (
+          <div key={group.title} className="space-y-1">
+            <div className="px-3 pb-1 text-[12px] font-medium text-[#9A8F93]">
+              {group.title}
+            </div>
+            {group.items.map((item) => {
+              const baseClasses = `w-full min-h-[44px] px-3 rounded-[10px] flex items-center justify-between gap-2.5 text-[14px] transition-colors cursor-pointer ${
+                item.active
+                  ? 'bg-[#F9ECEE] dark:bg-[#E0596F]/15 text-[#8A1F31] dark:text-[#FF8FA3] font-semibold'
+                  : 'text-[#4E464A] dark:text-[#D5CBD0] font-normal hover:bg-[#FAF5F4] dark:hover:bg-white/5 hover:text-[#1F1A1C] dark:hover:text-white'
+              }`;
+
+              const inner = (
+                <>
+                  <span className="flex items-center gap-3 min-w-0">
+                    <span
+                      className={`shrink-0 ${
+                        item.active
+                          ? 'text-[#8A1F31] dark:text-[#FF8FA3]'
+                          : 'text-[#8A7F84] dark:text-[#9A8F93]'
+                      }`}
+                    >
+                      {item.icon}
+                    </span>
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badge !== undefined && item.badge !== 0 && item.badge !== '' && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums shrink-0 ${
+                        item.active
+                          ? 'bg-[#8A1F31] text-white dark:bg-[#C93D55]'
+                          : 'bg-[#F9ECEE] text-[#8A1F31] dark:bg-[#E0596F]/20 dark:text-[#FF9EB0]'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </>
+              );
+
+              if (item.to) {
+                return (
+                  <Link
+                    key={item.id}
+                    to={item.to}
+                    onClick={() => setMobileDrawerOpen(false)}
+                    className={baseClasses}
+                  >
+                    {inner}
+                  </Link>
+                );
+              }
+
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    item.onClick?.();
+                    setMobileDrawerOpen(false);
+                  }}
+                  className={baseClasses}
+                >
+                  {inner}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
+
+      {/* Bottom User Card + Owner "View as" Popover + Quiet Dark/Sign-out Row */}
+      <div className="p-3 border-t border-[#EFE5E3] dark:border-[#2E272B] space-y-2 relative">
+        {/* Owner-only "View as" & Auto-logout popover menu */}
+        {userMenuOpen && canUseRoleSwitcher && (
+          <div className="absolute bottom-[calc(100%+6px)] left-3 right-3 rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] shadow-[0_12px_32px_rgba(31,26,28,0.14)] p-3 space-y-3 z-50">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#6E6468] dark:text-[#A99EA2]">
+                View portal as
+              </span>
+              {isDemoSandbox && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#FFF6E0] text-[#8F5B14]">
+                  Demo mode
+                </span>
+              )}
+            </div>
+            <div className="space-y-1">
+              {(
+                [
+                  { key: 'owner', label: 'Owner (/admin)', icon: Shield },
+                  { key: 'teacher', label: 'Teacher (/teach)', icon: BookOpen },
+                  { key: 'student', label: 'Student (/app)', icon: GraduationCap },
+                  { key: 'guardian', label: 'Guardian (read-only)', icon: Eye },
+                ] as const
+              ).map((opt) => {
+                const Icon = opt.icon;
+                const active =
+                  (opt.key === 'owner' && (previewRole === 'owner' || previewRole === 'none')) ||
+                  previewRole === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => handleSwitchPreview(opt.key)}
+                    className={`w-full px-2.5 py-2 rounded-lg text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#F9ECEE] text-[#8A1F31] dark:bg-[#E0596F]/20 dark:text-[#FF9EB0] font-semibold'
+                        : 'text-[#4E464A] dark:text-[#D5CBD0] hover:bg-[#FAF5F4] dark:hover:bg-white/5'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {minutesUntilAutoLogout !== null && (
+              <div className="pt-2 border-t border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between text-[11px] text-[#6E6468] dark:text-[#A99EA2] tabular-nums">
+                <span className="inline-flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-[#9A8F93]" />
+                  Auto-logout timer
+                </span>
+                <span className="font-medium text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  {minutesUntilAutoLogout}m left
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {effectiveProfile && (
+          <button
+            type="button"
+            onClick={() => canUseRoleSwitcher && setUserMenuOpen((v) => !v)}
+            className={`w-full p-2 rounded-xl flex items-center gap-2.5 text-left transition-colors ${
+              canUseRoleSwitcher
+                ? 'hover:bg-[#FAF5F4] dark:hover:bg-white/5 cursor-pointer'
+                : 'cursor-default'
+            }`}
+            title={canUseRoleSwitcher ? 'Open View as & session menu' : undefined}
+          >
+            {effectiveRole === 'owner' ? (
+              <img
+                src={TEACHER_HEIN_AVATAR}
+                alt={effectiveProfile.displayName}
+                referrerPolicy="no-referrer"
+                className="w-9 h-9 rounded-full object-cover object-top shrink-0 ring-1 ring-[#EFE5E3] dark:ring-[#352D31]"
+              />
+            ) : (
+              <div className="w-9 h-9 rounded-full bg-[#F9ECEE] dark:bg-[#E0596F]/20 text-[#8A1F31] dark:text-[#FF9EB0] font-semibold text-sm flex items-center justify-center shrink-0">
+                {userInitial}
+              </div>
+            )}
+            <div className="min-w-0 flex-1 leading-tight">
+              <div className="text-[13px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] truncate">
+                {effectiveProfile.displayName}
+              </div>
+              <div className="text-[12px] text-[#6E6468] dark:text-[#A99EA2] truncate mt-0.5">
+                {userRoleLabel}
+              </div>
+            </div>
+            {canUseRoleSwitcher && (
+              <ChevronUp
+                className={`w-4 h-4 text-[#9A8F93] shrink-0 transition-transform ${
+                  userMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            )}
+          </button>
+        )}
+
+        {/* Country & Time Zone quick button (accessible anytime in Profile) */}
+        {effectiveProfile && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileDrawerOpen(false);
+              setTzModalOpen(true);
+            }}
+            className="w-full h-9 px-2.5 rounded-[10px] border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] text-xs font-medium text-[#5C5256] dark:text-[#D5CBD0] hover:border-[#8A1F31]/40 hover:text-[#1F1A1C] dark:hover:text-white flex items-center justify-between gap-2 transition-colors cursor-pointer"
+            title="Change your country & time zone"
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <span className="text-sm leading-none shrink-0" aria-hidden="true">
+                {countryCodeToFlag(effectiveProfile.country || 'MM')}
+              </span>
+              <span className="truncate">{getCityLabelForTimeZone(userTimeZone)} time</span>
+            </span>
+            <span className="text-[10px] text-[#8A1F31] dark:text-[#FF9EB0] font-semibold shrink-0">
+              Change
+            </span>
+          </button>
+        )}
+
+        {/* Quiet Bottom Action Pair: Dark Toggle & Sign Out */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggleDarkMode}
+            className="flex-1 h-9 px-3 rounded-[10px] border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] text-xs font-medium text-[#5C5256] dark:text-[#D5CBD0] hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            {darkMode ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-[#FFD23F]" />
+                <span>Light</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-[#6E6468]" />
+                <span>Dark</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setHelpOpen(true)}
+            aria-label="Page help"
+            title="Help"
+            className="w-9 h-9 rounded-[10px] border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] text-[#5C5256] dark:text-[#D5CBD0] hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <HelpCircle className="w-4 h-4" strokeWidth={1.75} />
+          </button>
+          {effectiveProfile && (
+            <button
+              type="button"
+              onClick={isDemoSandbox ? exitDemoSandbox : logout}
+              aria-label={isDemoSandbox ? 'Exit demo mode' : 'Sign out'}
+              title={isDemoSandbox ? 'Exit demo mode' : 'Sign out'}
+              className="w-9 h-9 rounded-[10px] border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] text-[#5C5256] dark:text-[#D5CBD0] hover:text-[#C4342D] hover:bg-[#FCEBEA] dark:hover:bg-[#C4342D]/20 inline-flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" strokeWidth={1.75} />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  // ==========================================
+  // RENDER 1: SIDEBAR WORKSPACE SHELL (Owner / Admin / Teacher / Student)
+  // ==========================================
+  if (useSidebarShell) {
+    const showNotificationBanner =
+      notificationBanner &&
+      notificationBanner.count > 0 &&
+      dismissedBannerId !== notificationBanner.id;
+
+    return (
+      <div className="min-h-screen flex bg-[#FCF8F7] dark:bg-[#151214] text-[#1F1A1C] dark:text-[#F4EDEF]">
+        {/* Fixed Left Sidebar (Desktop/Tablet >= lg) */}
+        <aside className="hidden lg:block w-[260px] shrink-0 border-r border-[#EFE5E3] dark:border-[#2E272B] sticky top-0 h-screen z-30">
+          {renderSidebarContent(false)}
+        </aside>
+
+        {/* Mobile Slide-in Sidebar Drawer */}
+        {mobileDrawerOpen && (
+          <div
+            className="lg:hidden fixed inset-0 z-50 flex bg-black/40 backdrop-blur-[1px]"
+            onClick={() => setMobileDrawerOpen(false)}
+          >
+            <div
+              className="w-[272px] max-w-[85vw] h-full shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {renderSidebarContent(true)}
+            </div>
+          </div>
+        )}
+
+        {/* Right Main Column */}
+        <div className="flex-1 min-w-0 flex flex-col">
+          {/* Mobile Compact Header (< lg) */}
+          <header className="lg:hidden sticky top-0 z-30 h-14 px-4 bg-white/95 dark:bg-[#1F1A1D]/95 backdrop-blur border-b border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(true)}
+                aria-label="Open menu"
+                className="w-10 h-10 -ml-1 rounded-xl flex items-center justify-center text-[#1F1A1C] dark:text-[#F4EDEF] hover:bg-[#FAF5F4] dark:hover:bg-[#292327] cursor-pointer"
+              >
+                <Menu className="w-5 h-5" strokeWidth={1.75} />
+              </button>
+              <img
+                src={TEACHER_HEIN_AVATAR}
+                alt="Heinfinity English"
+                referrerPolicy="no-referrer"
+                className="w-7 h-7 rounded-full object-cover object-top shrink-0"
+              />
+              <span className="font-brand text-sm font-semibold truncate">
+                Heinfinity <span className="text-[#8A1F31] dark:text-[#E0596F]">English</span>
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {searchItems && searchItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen(true)}
+                  aria-label="Search"
+                  className="w-10 h-10 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] flex items-center justify-center text-[#6E6468] dark:text-[#C4B9BD]"
+                >
+                  <Search className="w-[18px] h-[18px]" strokeWidth={1.75} />
+                </button>
+              )}
+              {effectiveProfile && renderBellPopover()}
+            </div>
+          </header>
+
+          {/* Main Workspace Container */}
+          <main
+            className={`flex-1 w-full ${
+              fullWidth ? 'max-w-[1600px]' : 'max-w-[1200px]'
+            } mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 ${
+              mobileBottomTabs && mobileBottomTabs.length > 0 ? 'pb-24 md:pb-8' : ''
+            }`}
+          >
+            {/* Top-Right Quiet Utility Strip on Desktop (Time Zone Switcher, Notifications & Demo/Preview Indicator) */}
+            <div className="hidden lg:flex flex-wrap items-center justify-between gap-3 -mb-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#9A8F93]">
+                {previewRole !== 'none' && profile?.role === 'owner' && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF6E0] text-[#8F5B14] font-medium">
+                    <Eye className="w-3.5 h-3.5" />
+                    Previewing as {previewRole}
+                  </span>
+                )}
+                {isDemoSandbox && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF6E0] text-[#8F5B14] font-medium">
+                    Local demo data
+                  </span>
+                )}
+                {topBarExtra}
+              </div>
+              <div className="flex items-center gap-2">
+                {effectiveProfile && (
+                  <button
+                    type="button"
+                    onClick={() => setTzModalOpen(true)}
+                    className="h-10 px-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-xs font-medium text-[#6E6468] dark:text-[#C4B9BD] hover:text-[#1F1A1C] dark:hover:text-white hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    title="Country & time zone"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-[#8A1F31]" />
+                    <span>{countryCodeToFlag(effectiveProfile.country || 'MM')}</span>
+                    <span>{getCityLabelForTimeZone(userTimeZone)}</span>
+                  </button>
+                )}
+                {effectiveProfile && renderBellPopover()}
+                <button
+                  type="button"
+                  onClick={() => setHelpOpen(true)}
+                  className="h-10 px-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-xs font-medium text-[#6E6468] dark:text-[#C4B9BD] hover:text-[#1F1A1C] dark:hover:text-white hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <HelpCircle className="w-4 h-4" strokeWidth={1.75} />
+                  Help
+                </button>
+              </div>
+            </div>
+
+            {/* Mobile topBarExtra (e.g. Owner/Admin Show times in switcher) */}
+            {topBarExtra && <div className="lg:hidden">{topBarExtra}</div>}
+
+            {/* First Sign-In Auto-Detected Time Zone Confirmation Banner */}
+            {effectiveProfile && !effectiveProfile.timeZoneConfirmed && (
+              <FirstSignInTimeZoneBanner
+                profile={effectiveProfile}
+                onConfirm={async (next) => {
+                  await updateMyTimeZone({
+                    ...next,
+                    city: getCityLabelForTimeZone(next.timeZone),
+                    timeZoneConfirmed: true,
+                  });
+                }}
+              />
+            )}
+
+            {/* Deep Crimson Gradient Notification Banner (Dismissible) */}
+            {showNotificationBanner && (
+              <div className="hq-alert-banner px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                  <div className="relative w-10 h-10 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+                    <Bell className="w-[18px] h-[18px] text-white" strokeWidth={1.75} />
+                    <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-[#C4342D] text-white text-[11px] font-semibold flex items-center justify-center ring-2 ring-[#6D1827] tabular-nums">
+                      {notificationBanner.count}
+                    </span>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[15px] font-semibold text-white leading-snug">
+                      {notificationBanner.title}
+                    </div>
+                    <p className="text-xs text-white/85 mt-0.5 leading-relaxed">
+                      {notificationBanner.detail}
+                      {notificationBanner.timeLabel && (
+                        <span className="text-white/65"> · {notificationBanner.timeLabel}</span>
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {(notificationBanner.actions || []).slice(0, 3).map((act, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={act.onClick}
+                      className={`h-9 px-3.5 rounded-[10px] text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        idx === 0
+                          ? 'bg-white text-[#8A1F31] hover:bg-[#FFF2EC]'
+                          : 'bg-white/15 text-white hover:bg-white/25'
+                      }`}
+                    >
+                      {act.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setDismissedBannerId(notificationBanner.id)}
+                    aria-label="Dismiss notification banner"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-white/75 hover:bg-white/15 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Calm Standard Page Header: Title + "In short:" + ONE Primary Action */}
+            {pageHeader && (
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-1">
+                <div className="space-y-1">
+                  <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] leading-tight">
+                    {pageHeader.title}
+                  </h1>
+                  <p className="text-sm text-[#6E6468] dark:text-[#A99EA2] max-w-2xl">
+                    <span className="font-medium text-[#1F1A1C]/80 dark:text-[#F4EDEF]/80">
+                      In short:
+                    </span>{' '}
+                    {pageHeader.summary.replace(/^In short:\s*/i, '')}
+                  </p>
+                </div>
+                {pageHeader.primaryAction && (
+                  <div className="shrink-0">{pageHeader.primaryAction}</div>
+                )}
+              </div>
+            )}
+
+            {/* Page Body */}
+            <div>{children}</div>
+          </main>
+
+          {/* Subtle Quiet Footer */}
+          <footer
+            className={`border-t border-[#EFE5E3] dark:border-[#2E272B] bg-white/70 dark:bg-[#1F1A1D]/70 mt-auto ${
+              mobileBottomTabs && mobileBottomTabs.length > 0 ? 'mb-16 md:mb-0' : ''
+            }`}
+          >
+            <div className="max-w-[1200px] mx-auto px-4 sm:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#9A8F93]">
+              <span className="font-medium text-[#8A1F31] dark:text-[#E0596F]">
+                Heinfinity English · Say it out loud.
+              </span>
+              <div className="flex flex-wrap items-center gap-4">
+                <Link to="/guide" className="hover:text-[#1F1A1C] dark:hover:text-white">
+                  How to use
+                </Link>
+                <Link to="/verify" className="hover:text-[#1F1A1C] dark:hover:text-white">
+                  Verify certificate
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setTzModalOpen(true)}
+                  className="hover:text-[#1F1A1C] dark:hover:text-white cursor-pointer"
+                >
+                  {getCityLabelForTimeZone(userTimeZone)} ({getTimeZoneOffsetSummary(userTimeZone)}) · MMK
+                </button>
+              </div>
+            </div>
+          </footer>
+        </div>
+
+        {/* Phone-Friendly Bottom Navigation Bar (Students & Teachers) */}
+        {mobileBottomTabs && mobileBottomTabs.length > 0 && (
+          <nav
+            aria-label="Mobile quick navigation"
+            className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[#EFE5E3] dark:border-[#2E272B] bg-white/95 dark:bg-[#1F1A1D]/95 backdrop-blur px-2 py-1.5"
+          >
+            <div
+              className="grid gap-1"
+              style={{
+                gridTemplateColumns: `repeat(${Math.min(5, mobileBottomTabs.length)}, minmax(0, 1fr))`,
+              }}
+            >
+              {mobileBottomTabs.slice(0, 5).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={tab.onClick}
+                  className={`relative flex min-h-[50px] flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                    tab.active
+                      ? 'bg-[#F9ECEE] dark:bg-[#E0596F]/15 text-[#8A1F31] dark:text-[#FF8FA3] font-semibold'
+                      : 'text-[#6E6468] dark:text-[#A99EA2] hover:bg-[#FAF5F4]'
+                  }`}
+                >
+                  {tab.icon}
+                  <span className="truncate max-w-full leading-none">{tab.label}</span>
+                  {typeof tab.badge === 'number' && tab.badge > 0 && (
+                    <span className="absolute top-1 right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#C4342D] text-white text-[10px] font-semibold flex items-center justify-center tabular-nums">
+                      {tab.badge > 9 ? '9+' : tab.badge}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </nav>
+        )}
+
+        {/* Global Search Modal */}
+        {searchItems && searchItems.length > 0 && (
+          <GlobalSearchModal
+            open={searchOpen}
+            onClose={() => setSearchOpen(false)}
+            items={searchItems}
+          />
+        )}
+
+        {/* Contextual Page Help Drawer */}
+        <PageHelpDrawer
+          open={helpOpen}
+          onClose={() => setHelpOpen(false)}
+          pageTitle={resolvedHelp.pageTitle}
+          summary={resolvedHelp.summary}
+          steps={resolvedHelp.steps}
+        />
+
+        {/* Profile Country & Time Zone Modal */}
+        {effectiveProfile && (
+          <ProfileTimeZoneModal
+            open={tzModalOpen}
+            onClose={() => setTzModalOpen(false)}
+            profile={effectiveProfile}
+            onSave={async (next) => {
+              await updateMyTimeZone({
+                country: next.country,
+                countryName: next.countryName,
+                timeZone: next.timeZone,
+                city: next.city,
+                timeZoneConfirmed: true,
+              });
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // ==========================================
+  // RENDER 2: CALM PUBLIC / STANDALONE TOP BAR SHELL
+  // ==========================================
+  return (
+    <div className="min-h-screen flex flex-col bg-[#FCF8F7] dark:bg-[#151214] text-[#1F1A1C] dark:text-[#F4EDEF]">
+      {/* Clean 3-Zone Calm Top Bar (No heavy black pill, no 2px border) */}
+      <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#1F1A1D]/95 backdrop-blur border-b border-[#EFE5E3] dark:border-[#2E272B]">
+        <div className="max-w-[1200px] mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-6">
+          {/* Zone 1: Teacher Hein Round Photo + Clean Brand Wordmark */}
+          <Link to="/" className="flex items-center gap-3 shrink-0">
+            <div className="w-10 h-10 rounded-full overflow-hidden ring-1 ring-[#EFE5E3] dark:ring-[#352D31] bg-[#F9ECEE] shrink-0">
+              <img
+                src={TEACHER_HEIN_AVATAR}
+                alt="Teacher Hein — Heinfinity English"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover object-top"
+              />
+            </div>
+            <span className="font-brand text-base font-semibold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] whitespace-nowrap shrink-0">
+              Heinfinity <span className="text-[#8A1F31] dark:text-[#E0596F]">English</span>
+            </span>
+          </Link>
+
+          {/* Zone 2: Clean single-line text nav links */}
+          {effectiveNavItems.length > 0 && (
+            <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+              {effectiveNavItems.map((item) => {
+                const active = location.pathname === item.to;
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    className={`whitespace-nowrap shrink-0 py-1 transition-colors ${
+                      active
+                        ? 'text-[#8A1F31] dark:text-[#FF8FA3] font-semibold'
+                        : 'text-[#6E6468] dark:text-[#B4A9AD] hover:text-[#1F1A1C] dark:hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </Link>
+                );
+              })}
+            </nav>
+          )}
+
+          {/* Zone 3: Quiet utilities + single primary CTA */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="w-10 h-10 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] flex items-center justify-center text-[#6E6468] dark:text-[#C4B9BD] hover:bg-[#FAF5F4] dark:hover:bg-[#292327] transition-colors shrink-0 cursor-pointer"
+            >
+              {darkMode ? <Sun className="w-4 h-4 text-[#FFD23F]" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            {effectiveProfile ? (
+              <div className="hidden sm:flex items-center gap-2">
+                <Link
+                  to={
+                    effectiveRole === 'owner' || effectiveRole === 'admin'
+                      ? '/admin'
+                      : effectiveRole === 'teacher'
+                        ? '/teach'
+                        : effectiveRole === 'pending'
+                          ? '/pending'
+                          : '/app'
+                  }
+                  className="hq-btn-primary text-xs sm:text-sm"
+                >
+                  Open workspace
+                </Link>
+                <button
+                  type="button"
+                  onClick={isDemoSandbox ? exitDemoSandbox : logout}
+                  className="hq-btn-secondary text-xs px-3"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>{isDemoSandbox ? 'Exit demo' : 'Sign out'}</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={signInWithGoogle}
+                className="hq-btn-primary text-xs sm:text-sm"
+              >
+                Sign in with Google
+              </button>
+            )}
+
+            {/* Mobile menu button */}
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen((v) => !v)}
+              aria-label="Toggle menu"
+              className="md:hidden w-10 h-10 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] flex items-center justify-center shrink-0"
+            >
+              {mobileDrawerOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Public Menu Drawer */}
+        {mobileDrawerOpen && (
+          <div className="md:hidden border-t border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] px-4 py-4 space-y-1.5">
+            {effectiveNavItems.map((item) => (
+              <Link
+                key={item.to}
+                to={item.to}
+                onClick={() => setMobileDrawerOpen(false)}
+                className="block py-2.5 px-3 rounded-[10px] font-medium text-sm text-[#1F1A1C] dark:text-[#F4EDEF] hover:bg-[#FAF5F4] dark:hover:bg-white/5"
+              >
+                {item.label}
+              </Link>
+            ))}
+            {effectiveProfile && (
+              <div className="pt-3 mt-2 border-t border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between gap-2">
+                <div className="text-xs">
+                  <div className="font-semibold">{effectiveProfile.displayName}</div>
+                  <div className="text-[#6E6468] dark:text-[#A99EA2] capitalize">{effectiveRole}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    if (isDemoSandbox) exitDemoSandbox();
+                    else logout();
+                  }}
+                  className="hq-btn-secondary text-xs h-9 min-h-0 px-3"
+                >
+                  {isDemoSandbox ? 'Exit demo' : 'Sign out'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </header>
+
+      {/* Main Public Content */}
+      <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-8 py-8 sm:py-10">
+        {children}
+      </main>
+
+      {/* Calm Footer */}
+      <footer className="border-t border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] mt-auto">
+        <div className="max-w-[1200px] mx-auto px-4 sm:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-sm">
+          <div className="font-brand font-semibold text-[#8A1F31] dark:text-[#E0596F]">
+            Heinfinity English · Say it out loud.
+          </div>
+          <div className="flex flex-wrap items-center gap-5 text-xs text-[#6E6468] dark:text-[#A99EA2]">
+            <Link to="/placement" className="hover:text-[#1F1A1C] dark:hover:text-white">
+              Placement test
+            </Link>
+            <Link to="/trial" className="hover:text-[#1F1A1C] dark:hover:text-white">
+              Free trial
+            </Link>
+            <Link to="/enroll" className="hover:text-[#1F1A1C] dark:hover:text-white">
+              Enroll
+            </Link>
+            <Link to="/verify" className="hover:text-[#1F1A1C] dark:hover:text-white">
+              Verify certificate
+            </Link>
+            <Link to="/guide" className="hover:text-[#1F1A1C] dark:hover:text-white">
+              How to use
+            </Link>
+            <span>Myanmar Time (Asia/Yangon) · MMK</span>
+          </div>
+        </div>
+      </footer>
+
+      <PageHelpDrawer
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        pageTitle={resolvedHelp.pageTitle}
+        summary={resolvedHelp.summary}
+        steps={resolvedHelp.steps}
+      />
+    </div>
+  );
+};

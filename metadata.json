@@ -1,0 +1,6 @@
+{
+  "name": "Heinfinity HQ",
+  "description": "Complete online English school management system for Heinfinity English — classes, join codes, lessons, practice tracking, attendance, and role-locked portals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

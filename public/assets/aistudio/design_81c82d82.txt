@@ -1,0 +1,63 @@
+DESIGN REFRESH PROMPT: HEINFINITY HQ — "Calm & Natural" look
+How to use: open your existing Heinfinity HQ app in Google AI Studio (same app, same chat), paste everything below. This changes ONLY the look and layout. Do not change any data, features, roles, permissions or routes.
+==========================================================================================
+
+Redesign the whole Heinfinity HQ interface so it looks calm, natural and professional, like a real school product made by a designer, not like an AI template. Keep every feature, page, route (/app, /teach, /admin), permission and piece of data exactly as it is.
+
+1. WHAT TO REMOVE
+- All thick 2px black outlines on cards, buttons, inputs and tabs.
+- All hard offset shadows (the crimson "5px 5px 0" block shadows).
+- The black "HEINFINITY ENGLISH" pill in the top bar and the big black "Owner View Switcher" bar.
+- Very heavy, extra-bold headings and ALL-CAPS labels everywhere.
+- Big chunky outlined buttons in rows, and horizontally scrolling tab bars.
+- Yellow used as large backgrounds or big buttons.
+
+2. NEW LAYOUT (desktop/tablet)
+- Left sidebar, 260px wide, white, with a 1px right border:
+  • Top: a small logo card (Teacher Hein's round photo, 40px) + "Heinfinity HQ" (semibold) + a small grey line under it, e.g. "Owner Command Center".
+  • Navigation in groups with small grey group titles (normal case, 12-13px): "Start here" (Home, How to use), "Teaching" (Classes, Lessons, Quizzes & Question bank, Marking, Attendance, Schedule), "Students" (Students, CRM & Leads, Enrollment, Communication), "Money" (Invoices & Payments, Expenses, Payroll, Reports), "Settings" (Levels & Courses, School settings, Roles & access, Audit log, Trash).
+  • Each item: 20px outline icon (lucide style) + label, 44px tall, rounded 10px; active item = very light crimson tint background (#F9ECEE) with crimson text and icon; hover = #FAF5F4.
+  • Bottom of sidebar: user card (round photo, name, role e.g. "Owner · Full edit"), and below it two quiet buttons: "Dark" toggle and Sign out icon.
+  • Students and teachers see only their own menu groups.
+- Main area: background #FCF8F7, content max-width 1200px, 32px padding.
+- Page header on every page: page title (28-32px, semibold), one short "In short:" sentence in grey underneath explaining the page, and ONE primary button on the right (e.g. "+ New class").
+- Tabs inside a page: a simple segmented row in a white rounded container; active tab = solid crimson pill with white text; others = plain text; if many tabs, wrap to a second line instead of scrolling.
+- "View as" (Owner / Teacher / Student / Guardian) moves into the user menu at the bottom of the sidebar as a small dropdown, owner only. Auto-logout timer moves to that menu too.
+- Notification banner (when there is something new): one full-width card at the top of the page with a deep crimson gradient (#5A1522 → #8A1F31), white text, small round icon with a red count badge, title + one line of detail + time in Myanmar time, and 2-3 small buttons on the right (e.g. "Alerts (7)", "Post notice"). Dismissible.
+- Mobile: sidebar becomes a slide-in drawer from a menu icon; students get a bottom navigation bar (Home, Lessons, Quizzes, Grades, More).
+
+3. COLOURS (Heinfinity, used gently)
+- Page background #FCF8F7; sidebar and cards #FFFFFF; borders #EFE5E3 (1px).
+- Primary crimson #8A1F31 ONLY for primary buttons, active tab/nav, links and key numbers; hover #74192A.
+- Soft crimson tint #F9ECEE for selected/active backgrounds; soft blush #FFF2EC for light highlight areas.
+- Yellow #FFD23F only for small accents: badges, a thin highlight under one word, star ratings, "New" tags. Never large areas.
+- Text #1F1A1C; secondary text #6E6468; muted #9A8F93.
+- Status: green #2E8B57 with tint #E8F5EE (online, paid, present), amber #B7791F with tint #FFF6E0 (pending, late), red #C4342D with tint #FCEBEA (overdue, absent). Small dot + label chips.
+- Dark mode: background #151214, cards #1F1A1D, borders #2E272B, text #F4EDEF, primary #E0596F (lighter crimson for contrast), yellow accents unchanged.
+
+4. TYPOGRAPHY
+- Headings: "Plus Jakarta Sans" 600-700 (not 800). Body and UI: "Inter" 400/500. Keep "Montserrat" only for the word "Heinfinity" in the logo, if used.
+- Type scale: 12 (labels), 14 (secondary), 16 (body), 20 (card titles), 28-32 (page titles), 40 (only big numbers in stat cards).
+- Sentence case everywhere ("Registered active users", not "REGISTERED ACTIVE USERS"). Line height 1.5 for text.
+
+5. COMPONENTS
+- Cards: white, 1px border #EFE5E3, radius 16px, very soft shadow (0 1px 2px rgba(31,26,28,.04), 0 8px 24px rgba(138,31,49,.05)), 24px padding.
+- Stat cards in a row: small grey label on top, big number underneath (crimson or near-black); the most important card may have a soft green or crimson border and tint (e.g. "Online now 1/8" with a green dot).
+- Buttons: radius 12px, height 44px; Primary = solid crimson, white text; Secondary = white with 1px border, dark text; Ghost = text only; Danger = red text/outline. Icons inside buttons 18px.
+- Inputs and selects: white, 1px border, radius 12px, 44px tall, crimson focus ring (0 0 0 3px rgba(138,31,49,.15)).
+- Tables: no heavy borders; light row dividers, sticky header in grey 13px, row hover #FAF5F4; on phones turn rows into cards.
+- User/student cards: round photo, name (semibold), email in grey monospace 13px, status on the right ("Online" green or "19m ago" grey), soft green border when online.
+- Chips/badges: rounded full, 12-13px, tinted background with matching text colour.
+- Empty states: small friendly line icon, one sentence, one button.
+- Icons: one consistent outline set (lucide), 20px, stroke 1.75, grey by default, crimson when active.
+- Spacing: 8px grid (8, 12, 16, 24, 32, 48). Generous white space; never cram.
+- Motion: subtle only (150-200ms fades and hovers). No bouncing.
+
+6. APPLY EVERYWHERE
+- Owner (/admin), teacher (/teach), student (/app), guardian view, public pages (landing, catalogue, placement test, enrollment), login and "waiting for approval" screens, quiz player, certificates and report cards (print versions stay clean: white page, crimson title, thin lines, Teacher Hein's photo small).
+- Public landing page: soft blush hero, large calm heading "Say it out loud." with "out loud" in crimson, a thin yellow underline under one word, teacher photo in a rounded frame with soft shadow (no hard offset shadow).
+
+7. CHECK BEFORE FINISHING
+- Show me before/after of: owner dashboard, a class page, the quiz builder, the student home on a phone.
+- Confirm that no feature, route, permission or data changed.
+- Contrast: all text must pass WCAG AA.

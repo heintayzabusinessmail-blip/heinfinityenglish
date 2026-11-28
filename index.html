@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      try {
+        var desc = Object.getOwnPropertyDescriptor(window, 'fetch');
+        if (desc && desc.get && !desc.set && desc.configurable) {
+          var currentFetch = window.fetch;
+          Object.defineProperty(window, 'fetch', {
+            configurable: true,
+            enumerable: true,
+            get: function () { return currentFetch; },
+            set: function (fn) { if (typeof fn === 'function') currentFetch = fn; }
+          });
+        }
+      } catch (e) {}
+    </script>
+    <title>Heinfinity English — Online English School</title>
+    <meta name="description" content="Complete online English school management system for Heinfinity English — classes, join codes, lessons, practice tracking, attendance, and role-locked portals." />
+    <meta property="og:title" content="Heinfinity English" />
+    <meta property="og:description" content="Say it out loud. Online English classes, lessons, and student portal for Heinfinity English." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Montserrat:wght@600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  </head>
+  <body class="bg-[#FCF8F7] text-[#1F1A1C] dark:bg-[#151214] dark:text-[#F4EDEF] antialiased selection:bg-[#F9ECEE] selection:text-[#8A1F31]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

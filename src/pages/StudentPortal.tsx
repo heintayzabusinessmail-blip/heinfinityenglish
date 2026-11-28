@@ -1,0 +1,4010 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  Video,
+  BookOpen,
+  CheckCircle2,
+  CalendarCheck,
+  KeyRound,
+  User,
+  ExternalLink,
+  Play,
+  FileText,
+  Globe,
+  Shield,
+  Trash2,
+  Eye,
+  Clock,
+  Award,
+  AlertCircle,
+  ClipboardList,
+  GraduationCap,
+  Send,
+  Mic,
+  PenTool,
+  Printer,
+  ShieldCheck,
+  Receipt,
+  Upload,
+  Lock,
+  AlertTriangle,
+  Wallet,
+  CalendarDays,
+  Megaphone,
+  Copy,
+  Check,
+  Sparkles,
+  Share2,
+  Home,
+  HelpCircle,
+  Menu,
+  Flame,
+  BarChart3,
+} from 'lucide-react';
+import { db, handleFirestoreError, OperationType } from '../firebase/config';
+import { useAuth } from '../context/AuthContext';
+import { DEFAULT_PUBLIC_SITE_CONFIG } from '../data/placementBank';
+import {
+  AttendanceRecord,
+  Certificate,
+  ClassCohort,
+  ClassSession,
+  ContentLessonDoc,
+  Enrollment,
+  FinanceSettings,
+  GeneralSettings,
+  Grade,
+  Invoice,
+  LessonItem,
+  Level,
+  PaymentProof,
+  PracticeUnitMessage,
+  Quiz,
+  QuizAnswerRecord,
+  QuizAttempt,
+  ReportCard,
+  RubricConfig,
+  StoreCredit,
+  StudentMasteryDoc,
+  StudioAssessment,
+  Submission,
+  SubmissionAssessmentType,
+  Unit,
+  UnitProgress,
+  UserProfile,
+  Announcement,
+  DirectMessage,
+  PublicSiteConfig,
+  RescheduleRequest,
+} from '../types/hq';
+import {
+  createSubmission,
+  recordPracticeUnitProgress,
+  recordStudentJoinAttendance,
+  redeemJoinCode,
+  saveStudentMastery,
+  submitDataDeletionRequest,
+  submitPaymentProof,
+  submitQuizAttempt,
+  updateOwnProfile,
+  updateUserNickname,
+} from '../services/firestoreService';
+import {
+  computeAttendanceRate,
+  evaluateJoinAttendanceStatus,
+  formatMmk,
+  formatMyanmarDate,
+  formatMyanmarDateTime,
+  MYANMAR_CITIES,
+  sanitizeId,
+} from '../utils/myanmar';
+import {
+  DEFAULT_FINANCE_SETTINGS,
+  evaluateStudentSoftLock,
+  getEffectiveInvoiceStatus,
+  getInvoiceDaysOverdue,
+  getInvoiceReminderType,
+} from '../utils/finance';
+import {
+  calculateStudentGradeSummary,
+  countWords,
+  getDefaultRubricForLevel,
+  getScoreTone,
+} from '../utils/assessment';
+import {
+  Layout,
+  MobileBottomTab,
+  NotificationBannerConfig,
+  PageHeaderConfig,
+  SidebarNavGroup,
+} from '../components/Layout';
+import { StatusChip } from '../components/StatusChip';
+import { LessonViewerModal } from '../components/LessonViewerModal';
+import { QuizRunnerModal, QuizRunnerSubmitPayload } from '../components/QuizRunnerModal';
+import { LessonBlockStudentView } from '../components/LessonBlockEditor';
+import { AssessmentStudentRunner } from '../components/SkillAssessmentEditor';
+import {
+  checkPrerequisiteMet,
+  isContentVisibleToStudent,
+  isItemClosedForStudent,
+  sanitizeAssessmentForStudent,
+} from '../utils/contentStudio';
+import { PrintableReportCard } from '../components/PrintableReportCard';
+import { PrintableCertificate } from '../components/PrintableCertificate';
+import { PaymentProofModal } from '../components/PaymentProofModal';
+import { PrintableReceipt } from '../components/PrintableReceipt';
+import { CalendarWorkspace } from '../components/CalendarWorkspace';
+import { CommunicationWorkspace } from '../components/CommunicationWorkspace';
+import { GlobalSearchItem } from '../components/GlobalSearchModal';
+import { StudentPracticeHub } from '../components/StudentPracticeHub';
+import { StudentResultsPage } from '../components/StudentResultsPage';
+import { computeStudentMasteryDoc } from '../utils/practiceHub';
+import {
+  CountryTimeZoneSelector,
+  CountryTimeZoneValue,
+  SessionLocalTimeDisplay,
+} from '../components/WorldTimeComponents';
+import {
+  DEFAULT_SCHOOL_TIMEZONE,
+  findCountryByCode,
+  formatDeadlineInTimeZone,
+  formatRecurringScheduleInTimeZone,
+  getCityLabelForTimeZone,
+  normalizeTimeZone,
+  suggestCountryFromTimeZone,
+} from '../utils/worldTime';
+import { formatLevelDisplayCode, isSameLevel } from '../utils/quizEngine';
+import { evaluatePracticeReleaseForClass } from '../services/starterSeedService';
+import { stripQuizKeysForStudent } from '../utils/b2BankLoader';
+
+type StudentTab =
+  | 'overview'
+  | 'practice'
+  | 'results'
+  | 'lessons'
+  | 'schedule'
+  | 'comms'
+  | 'work'
+  | 'grades'
+  | 'invoices'
+  | 'attendance'
+  | 'profile';
+
+export const StudentPortal: React.FC = () => {
+  const {
+    profile,
+    effectiveProfile,
+    effectiveRole,
+    isDemoSandbox,
+    demoData,
+    setDemoData,
+    previewRole,
+    userTimeZone,
+    updateMyTimeZone,
+  } = useAuth();
+
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const isGuardian = effectiveRole === 'guardian';
+  const useLocalDemo = isDemoSandbox || (profile?.role === 'owner' && previewRole !== 'none' && previewRole !== 'owner');
+  const targetStudentId = isGuardian
+    ? effectiveProfile?.linkedStudentId || 'demo_stu_htet'
+    : effectiveProfile?.uid || '';
+
+  const [activeTab, setActiveTab] = useState<StudentTab>(() => {
+    if (location.pathname.startsWith('/app/practice')) return 'practice';
+    if (location.pathname.startsWith('/app/results')) return 'results';
+    return 'overview';
+  });
+
+  useEffect(() => {
+    if (location.pathname.startsWith('/app/practice') && activeTab !== 'practice') {
+      setActiveTab('practice');
+    } else if (location.pathname.startsWith('/app/results') && activeTab !== 'results') {
+      setActiveTab('results');
+    } else if (
+      !location.pathname.startsWith('/app/practice') &&
+      !location.pathname.startsWith('/app/results') &&
+      (activeTab === 'practice' || activeTab === 'results')
+    ) {
+      setActiveTab('overview');
+    }
+  }, [location.pathname]);
+
+  const selectStudentTab = (tab: StudentTab) => {
+    setActiveTab(tab);
+    if (tab === 'practice' && !location.pathname.startsWith('/app/practice')) {
+      navigate('/app/practice');
+    } else if (tab === 'results' && !location.pathname.startsWith('/app/results')) {
+      navigate('/app/results');
+    } else if (
+      tab !== 'practice' &&
+      tab !== 'results' &&
+      (location.pathname.startsWith('/app/practice') || location.pathname.startsWith('/app/results'))
+    ) {
+      navigate('/app');
+    }
+  };
+
+  const [linkedStudent, setLinkedStudent] = useState<UserProfile | null>(null);
+  const [levels, setLevels] = useState<Level[]>([]);
+  const [studentMasteryDoc, setStudentMasteryDoc] = useState<StudentMasteryDoc | null>(null);
+  const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
+  const [classes, setClasses] = useState<ClassCohort[]>([]);
+  const [sessions, setSessions] = useState<ClassSession[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [units, setUnits] = useState<Unit[]>([]);
+  const [lessonItems, setLessonItems] = useState<LessonItem[]>([]);
+  const [unitProgress, setUnitProgress] = useState<UnitProgress[]>([]);
+  const [allowedDomains, setAllowedDomains] = useState<string[]>([
+    typeof window !== 'undefined' ? window.location.origin : '',
+  ]);
+  const [generalSettings, setGeneralSettings] = useState<GeneralSettings>(
+    demoData.generalSettings
+  );
+  const schoolTimeZone = useMemo(
+    () => normalizeTimeZone(generalSettings?.timezone || DEFAULT_SCHOOL_TIMEZONE),
+    [generalSettings?.timezone]
+  );
+
+  const [selectedLevelId, setSelectedLevelId] = useState<string>('');
+  const [activeLesson, setActiveLesson] = useState<LessonItem | null>(null);
+  const [joinBanner, setJoinBanner] = useState<string | null>(null);
+
+  // Join another class form
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinStatusMsg, setJoinStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [joiningCode, setJoiningCode] = useState(false);
+
+  // Profile edit form
+  const [editName, setEditName] = useState(effectiveProfile?.displayName || '');
+  const [editPhone, setEditPhone] = useState(effectiveProfile?.phoneTelegram || '');
+  const [editCity, setEditCity] = useState(
+    effectiveProfile?.city || getCityLabelForTimeZone(userTimeZone)
+  );
+  const [editAgeGroup, setEditAgeGroup] = useState(effectiveProfile?.ageGroup || 'Adult (18+)');
+  const [editLocation, setEditLocation] = useState<CountryTimeZoneValue>(() => {
+    const tz = normalizeTimeZone(effectiveProfile?.timeZone || userTimeZone);
+    const c = findCountryByCode(effectiveProfile?.country) || suggestCountryFromTimeZone(tz).country;
+    return { country: c.code, countryName: c.name, timeZone: tz };
+  });
+  const [profileSavedMsg, setProfileSavedMsg] = useState<string | null>(null);
+
+  // Data deletion request
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteRequested, setDeleteRequested] = useState(false);
+
+  // Phase 2 Assessment state
+  const [quizzes, setQuizzes] = useState<Quiz[]>([]);
+  const [quizAttempts, setQuizAttempts] = useState<QuizAttempt[]>([]);
+  const [submissions, setSubmissions] = useState<Submission[]>([]);
+  const [grades, setGrades] = useState<Grade[]>([]);
+  const [rubrics, setRubrics] = useState<RubricConfig[]>([]);
+  const [reportCards, setReportCards] = useState<ReportCard[]>([]);
+  const [certificates, setCertificates] = useState<Certificate[]>([]);
+
+  const [activeQuiz, setActiveQuiz] = useState<Quiz | null>(null);
+  const [lockedLevelNotice, setLockedLevelNotice] = useState<{
+    requestedLevel: string;
+    setTitle: string;
+  } | null>(null);
+  const handledDeepLinkSetRef = useRef<string | null>(null);
+  const [viewingReport, setViewingReport] = useState<ReportCard | null>(null);
+  const [viewingCert, setViewingCert] = useState<Certificate | null>(null);
+  // Part 6A/6B: Published Content Studio lessons & assessments (NEVER drafts or private templates)
+  const [publishedStudioLessons, setPublishedStudioLessons] = useState<ContentLessonDoc[]>([]);
+  const [publishedStudioAssessments, setPublishedStudioAssessments] = useState<StudioAssessment[]>([]);
+  const [activeStudioLesson, setActiveStudioLesson] = useState<ContentLessonDoc | null>(null);
+  const [activeStudioAssessment, setActiveStudioAssessment] = useState<StudioAssessment | null>(null);
+  const [viewedStudioLessonIds, setViewedStudioLessonIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('hq_viewed_studio_lessons');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Phase 3: Student Invoices, Payments, Credits & Soft Lock state
+  const [financeSettings, setFinanceSettings] = useState<FinanceSettings>(DEFAULT_FINANCE_SETTINGS);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [payments, setPayments] = useState<PaymentProof[]>([]);
+  const [credits, setCredits] = useState<StoreCredit[]>([]);
+  const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null);
+  const [viewingReceipt, setViewingReceipt] = useState<Invoice | null>(null);
+  const [paymentBanner, setPaymentBanner] = useState<string | null>(null);
+
+  // Phase 4: Student/Guardian-scoped Schedule, Reschedule Requests, Announcements & Direct Messages
+  const [rescheduleRequests, setRescheduleRequests] = useState<RescheduleRequest[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [messages, setMessages] = useState<DirectMessage[]>([]);
+  const [publicSiteConfig, setPublicSiteConfig] = useState<PublicSiteConfig>(
+    DEFAULT_PUBLIC_SITE_CONFIG
+  );
+  const [copiedRef, setCopiedRef] = useState(false);
+
+  // Homework / Writing / Speaking submission form state
+  const [subType, setSubType] = useState<SubmissionAssessmentType>('Writing');
+  const [subClassId, setSubClassId] = useState('');
+  const [subTitle, setSubTitle] = useState('');
+  const [subText, setSubText] = useState('');
+  const [subLink, setSubLink] = useState('');
+  const [submittingWork, setSubmittingWork] = useState(false);
+  const [workStatusMsg, setWorkStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (effectiveProfile) {
+      setEditName(effectiveProfile.displayName || '');
+      setEditPhone(effectiveProfile.phoneTelegram || '');
+      setEditCity(effectiveProfile.city || 'Yangon');
+      setEditAgeGroup(effectiveProfile.ageGroup || 'Adult (18+)');
+    }
+  }, [effectiveProfile]);
+
+  // Load data from either Demo State OR live Firestore (strictly scoped to student/guardian!)
+  useEffect(() => {
+    if (!effectiveProfile) return;
+
+    if (useLocalDemo) {
+      const stu = demoData.users.find((u) => u.uid === targetStudentId) || effectiveProfile;
+      setLinkedStudent(stu);
+      const stuEnr = demoData.enrollments.filter((e) => e.studentId === targetStudentId);
+      setEnrollments(stuEnr);
+      const classIds = new Set(stuEnr.map((e) => e.classId));
+      setClasses(demoData.classes.filter((c) => classIds.has(c.id) || c.studentIds.includes(targetStudentId)));
+      setSessions(demoData.sessions.filter((s) => s.studentIds.includes(targetStudentId)));
+      setAttendance(demoData.attendance.filter((a) => a.studentId === targetStudentId));
+      setUnits(demoData.units);
+      setLessonItems(demoData.lessonItems);
+      setUnitProgress(demoData.unitProgress.filter((up) => up.studentId === targetStudentId));
+      setAllowedDomains(demoData.generalSettings.allowedPracticeDomains);
+      setGeneralSettings(demoData.generalSettings);
+      setQuizzes(demoData.quizzes.filter((q) => q.published));
+      setQuizAttempts(demoData.quizAttempts.filter((a) => a.studentId === targetStudentId));
+      setSubmissions(demoData.submissions.filter((s) => s.studentId === targetStudentId));
+      setGrades(demoData.grades.filter((g) => g.studentId === targetStudentId));
+      setRubrics(demoData.rubrics);
+      setReportCards(demoData.reportCards.filter((r) => r.studentId === targetStudentId));
+      setCertificates(demoData.certificates.filter((c) => c.studentId === targetStudentId));
+      setFinanceSettings(demoData.financeSettings);
+      setInvoices(demoData.invoices.filter((i) => i.studentId === targetStudentId));
+      setPayments(demoData.payments.filter((p) => p.studentId === targetStudentId));
+      setCredits(demoData.credits.filter((c) => c.studentId === targetStudentId));
+      // Phase 4 student-scoped demo collections
+      setRescheduleRequests(
+        demoData.rescheduleRequests.filter((r) => r.studentId === targetStudentId)
+      );
+      setAnnouncements(demoData.announcements);
+      setMessages(demoData.messages.filter((m) => m.studentId === targetStudentId));
+      setPublicSiteConfig(demoData.publicSiteConfig);
+      // Part 6A: Published lessons & assessments only
+      setPublishedStudioLessons(
+        (demoData.contentTree || []).filter((l) => l.status === 'published')
+      );
+      setPublishedStudioAssessments(
+        (demoData.assessments || []).filter((a) => a.status === 'published')
+      );
+      // Part 7: Levels & studentMastery
+      setLevels(demoData.levels || []);
+      setStudentMasteryDoc(
+        (demoData.studentMastery || []).find((m) => m.studentId === targetStudentId) || null
+      );
+      return;
+    }
+
+    const unsubs: (() => void)[] = [];
+
+    if (isGuardian && targetStudentId) {
+      getDoc(doc(db, 'users', targetStudentId))
+        .then((snap) => {
+          if (snap.exists()) setLinkedStudent(snap.data() as UserProfile);
+        })
+        .catch(() => undefined);
+    } else {
+      setLinkedStudent(effectiveProfile);
+    }
+
+    const fieldFilter = isGuardian ? 'guardianUid' : 'studentId';
+    const uidToMatch = effectiveProfile.uid;
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'enrollments'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setEnrollments(snap.docs.map((d) => d.data() as Enrollment)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'classes'),
+          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
+        ),
+        (snap) => setClasses(snap.docs.map((d) => d.data() as ClassCohort)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'sessions'),
+          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
+        ),
+        (snap) => setSessions(snap.docs.map((d) => d.data() as ClassSession)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'sessions')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'attendance'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceRecord)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'attendance')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'unitProgress'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setUnitProgress(snap.docs.map((d) => d.data() as UnitProgress)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'unitProgress')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'units'), where('published', '==', true)),
+        (snap) => setUnits(snap.docs.map((d) => d.data() as Unit)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'units')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'lessonItems'), where('published', '==', true), where('scope', '==', 'level')),
+        (snap) => setLessonItems(snap.docs.map((d) => d.data() as LessonItem)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'lessonItems')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'quizzes'), where('published', '==', true)),
+        (snap) => setQuizzes(snap.docs.map((d) => d.data() as Quiz)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'quizzes')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'levels'), where('published', '==', true)),
+        (snap) => setLevels(snap.docs.map((d) => d.data() as Level).sort((a, b) => a.order - b.order)),
+        () => undefined
+      )
+    );
+    if (targetStudentId) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'studentMastery', targetStudentId),
+          (snap) => {
+            setStudentMasteryDoc(snap.exists() ? (snap.data() as StudentMasteryDoc) : null);
+          },
+          () => undefined
+        )
+      );
+    }
+    // Part 6A: Published-only Content Studio lessons & assessments (students NEVER read drafts/templates)
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'contentTree'), where('status', '==', 'published')),
+        (snap) => setPublishedStudioLessons(snap.docs.map((d) => d.data() as ContentLessonDoc)),
+        () => undefined
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'assessments'), where('status', '==', 'published')),
+        (snap) => setPublishedStudioAssessments(snap.docs.map((d) => d.data() as StudioAssessment)),
+        () => undefined
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'quizAttempts'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setQuizAttempts(snap.docs.map((d) => d.data() as QuizAttempt)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'quizAttempts')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'submissions'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setSubmissions(snap.docs.map((d) => d.data() as Submission)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'grades'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setGrades(snap.docs.map((d) => d.data() as Grade)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'grades')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'rubrics'), where('passMarkPct', '>=', 0)),
+        (snap) => setRubrics(snap.docs.map((d) => d.data() as RubricConfig)),
+        () => undefined
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'reportCards'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setReportCards(snap.docs.map((d) => d.data() as ReportCard)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'reportCards')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'certificates'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setCertificates(snap.docs.map((d) => d.data() as Certificate)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'certificates')
+      )
+    );
+
+    // Phase 3: Own invoices, payments, credits (Guardian reads linked student's only via guardianUid)
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'invoices'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setInvoices(snap.docs.map((d) => d.data() as Invoice)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'invoices')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'payments'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setPayments(snap.docs.map((d) => d.data() as PaymentProof)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'credits'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setCredits(snap.docs.map((d) => d.data() as StoreCredit)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'credits')
+      )
+    );
+
+    // Phase 4: Student/Guardian-scoped Reschedule Requests, Announcements & Messages (never reads leads/templates/trialSlots)
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'rescheduleRequests'), where(fieldFilter, '==', uidToMatch)),
+        (snap) => setRescheduleRequests(snap.docs.map((d) => d.data() as RescheduleRequest)),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'rescheduleRequests')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        collection(db, 'announcements'),
+        (snap) =>
+          setAnnouncements(
+            snap.docs
+              .map((d) => d.data() as Announcement)
+              .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          ),
+        () => undefined
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'messages'), where(fieldFilter, '==', uidToMatch)),
+        (snap) =>
+          setMessages(
+            snap.docs
+              .map((d) => d.data() as DirectMessage)
+              .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+          ),
+        (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
+      )
+    );
+
+    getDoc(doc(db, 'settings', 'public'))
+      .then((snap) => {
+        if (snap.exists()) {
+          setPublicSiteConfig({
+            ...DEFAULT_PUBLIC_SITE_CONFIG,
+            ...(snap.data() as Partial<PublicSiteConfig>),
+          });
+        }
+      })
+      .catch(() => undefined);
+
+    getDoc(doc(db, 'settings', 'finance'))
+      .then((snap) => {
+        if (snap.exists()) {
+          setFinanceSettings(snap.data() as FinanceSettings);
+        }
+      })
+      .catch(() => undefined);
+
+    getDoc(doc(db, 'settings', 'general'))
+      .then((snap) => {
+        if (snap.exists()) {
+          const gen = snap.data() as GeneralSettings;
+          setGeneralSettings(gen);
+          if (gen.allowedPracticeDomains?.length) {
+            setAllowedDomains(gen.allowedPracticeDomains);
+          }
+        }
+      })
+      .catch(() => undefined);
+
+    return () => unsubs.forEach((u) => u());
+  }, [effectiveProfile, isGuardian, targetStudentId, useLocalDemo, demoData]);
+
+  // Default selected level to the student's first enrolled level (strict Level Lock!)
+  const myLevelIds = useMemo(() => {
+    const ids = new Set<string>();
+    enrollments.forEach((e) => ids.add(e.levelId));
+    classes.forEach((c) => ids.add(c.levelId));
+    return Array.from(ids);
+  }, [enrollments, classes]);
+
+  const myLevels = useMemo(() => {
+    if (myLevelIds.length === 0) return levels;
+    const filtered = levels.filter((l) => myLevelIds.some((id) => isSameLevel(id, l.id)));
+    return filtered.length > 0 ? filtered : levels;
+  }, [levels, myLevelIds]);
+
+  // Strict Level Lock: enrolled students only receive published quizzes belonging to their enrolled level(s)
+  const levelLockedQuizzes = useMemo(() => {
+    if (myLevelIds.length === 0) return quizzes;
+    return quizzes.filter((q) => myLevelIds.some((id) => isSameLevel(id, q.levelId)));
+  }, [quizzes, myLevelIds]);
+
+  useEffect(() => {
+    if (!selectedLevelId && myLevelIds.length > 0) {
+      setSelectedLevelId(myLevelIds[0]);
+    }
+  }, [selectedLevelId, myLevelIds]);
+
+  const activeLevelId = selectedLevelId || myLevelIds[0] || 'B2';
+  const activeClass = classes.find((c) => isSameLevel(c.levelId, activeLevelId)) || classes[0];
+
+  // Handle direct deep-link ?set=<quizId> with strict Level Lock enforcement
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const requestedSetId = params.get('set');
+    if (!requestedSetId) {
+      setLockedLevelNotice(null);
+      handledDeepLinkSetRef.current = null;
+      return;
+    }
+    if (quizzes.length === 0 || myLevelIds.length === 0) return;
+
+    const foundQuiz = quizzes.find((q) => q.id === requestedSetId || q.practiceCode === requestedSetId);
+    if (!foundQuiz) {
+      // Infer requested level code from standard ID format like L3-B1-U01-1A-PRAC
+      const m = requestedSetId.match(/^L\d-([A-Z0-9+]+)-/i);
+      const inferredLevel = m ? m[1] : '';
+      if (inferredLevel && !myLevelIds.some((id) => isSameLevel(id, inferredLevel))) {
+        setLockedLevelNotice({
+          requestedLevel: formatLevelDisplayCode(inferredLevel),
+          setTitle: requestedSetId,
+        });
+      }
+      return;
+    }
+
+    const allowed = myLevelIds.some((id) => isSameLevel(id, foundQuiz.levelId));
+    if (!allowed) {
+      setLockedLevelNotice({
+        requestedLevel: formatLevelDisplayCode(foundQuiz.levelId),
+        setTitle: foundQuiz.title,
+      });
+      return;
+    }
+
+    setLockedLevelNotice(null);
+    if (handledDeepLinkSetRef.current !== foundQuiz.id) {
+      handledDeepLinkSetRef.current = foundQuiz.id;
+      setActiveQuiz(stripQuizKeysForStudent({ ...foundQuiz, mode: 'practice', displayMode: 'one_per_page' }));
+    }
+  }, [location.search, quizzes, myLevelIds]);
+
+  const upcomingSessions = useMemo(() => {
+    return [...sessions]
+      .filter((s) => s.status === 'Live' || s.status === 'Scheduled')
+      .sort((a, b) => `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`));
+  }, [sessions]);
+
+  const nextSession = upcomingSessions[0] || sessions[0];
+  const attendanceRate = useMemo(() => computeAttendanceRate(attendance), [attendance]);
+
+  const levelUnits = useMemo(() => {
+    return units
+      .filter((u) => u.levelId === activeLevelId)
+      .sort((a, b) => a.unitNumber - b.unitNumber);
+  }, [units, activeLevelId]);
+
+  const progressSummary = useMemo(() => {
+    const forLevel = unitProgress.filter((up) => up.levelId === activeLevelId);
+    const completedCount = forLevel.filter((up) => up.completionPct >= 100).length;
+    const totalUnits = Math.max(levelUnits.length, 1);
+    const pct = Math.min(100, Math.round((completedCount / totalUnits) * 100));
+    const avgBest =
+      forLevel.length > 0
+        ? Math.round(forLevel.reduce((sum, u) => sum + u.bestScorePct, 0) / forLevel.length)
+        : 0;
+    return { completedCount, totalUnits, pct, avgBest, count: forLevel.length };
+  }, [unitProgress, activeLevelId, levelUnits.length]);
+
+  // Handle "Join class" -> automatic Present / Late attendance!
+  const handleJoinSession = async (session: ClassSession) => {
+    if (isGuardian || !effectiveProfile) return;
+
+    const status = evaluateJoinAttendanceStatus(session.date, session.startTimeMmt);
+    if (useLocalDemo) {
+      const recId = sanitizeId(`${session.id}_${targetStudentId}`);
+      const newRec: AttendanceRecord = {
+        id: recId,
+        sessionId: session.id,
+        classId: session.classId,
+        className: session.className,
+        studentId: targetStudentId,
+        studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+        teacherIds: session.teacherIds,
+        sessionDate: session.date,
+        status,
+        source: 'auto-join',
+        joinedAt: new Date().toISOString(),
+        confirmedByTeacher: false,
+        updatedAt: new Date().toISOString(),
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        attendance: [...prev.attendance.filter((a) => a.id !== recId), newRec],
+      }));
+      setJoinBanner(
+        `Attendance recorded as "${status}" for ${session.className} (Asia/Yangon). Meeting link ready!`
+      );
+    } else {
+      try {
+        const rec = await recordStudentJoinAttendance(session, effectiveProfile);
+        setJoinBanner(
+          `Attendance recorded automatically as "${rec.status}" for ${session.className}.`
+        );
+      } catch (err) {
+        setJoinBanner(
+          err instanceof Error ? err.message : 'Joined class (attendance sync pending).'
+        );
+      }
+    }
+
+    if (session.meetingUrl) {
+      const link = document.createElement('a');
+      link.href = session.meetingUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.click();
+    }
+  };
+
+  // Handle Practice Website postMessage progress save
+  const handleSavePracticeProgress = async (
+    payload: PracticeUnitMessage
+  ): Promise<UnitProgress | null> => {
+    if (isGuardian || !effectiveProfile) return null;
+    const unitNum = Math.max(1, Number(payload.unit) || 1);
+    const levelId = activeLesson?.levelId || activeLevelId;
+    const cls = classes.find((c) => c.levelId === levelId) || activeClass;
+
+    if (useLocalDemo) {
+      const docId = sanitizeId(`${targetStudentId}_${levelId}_${unitNum}`);
+      const now = new Date().toISOString();
+      const existing = demoData.unitProgress.find((u) => u.id === docId);
+      const scorePct = Math.max(0, Math.min(100, Number(payload.scorePct) || 0));
+      const completionPct = Math.max(0, Math.min(100, Number(payload.completionPct) || 0));
+      const saved: UnitProgress = {
+        id: docId,
+        studentId: targetStudentId,
+        studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+        levelId,
+        classId: cls?.id || '',
+        teacherIds: cls?.teacherIds || [],
+        unit: unitNum,
+        unitTitle: payload.unitTitle || `Unit ${unitNum}`,
+        done: Number(payload.done) || 0,
+        correct: Number(payload.correct) || 0,
+        total: Number(payload.total) || 0,
+        completionPct,
+        scorePct,
+        bestScorePct: existing ? Math.max(existing.bestScorePct, scorePct) : scorePct,
+        lessons: payload.lessons || [],
+        code: payload.code || '',
+        firstCompletedAt: existing?.firstCompletedAt || (completionPct >= 100 ? now : ''),
+        sentAt: payload.sentAt || now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => {
+        const nextUnitProgress = [...prev.unitProgress.filter((u) => u.id !== docId), saved];
+        const nextMastery = computeStudentMasteryDoc({
+          studentId: targetStudentId,
+          studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+          nickname: linkedStudent?.nickname || '',
+          guardianUid: linkedStudent?.guardianUid || '',
+          levelId,
+          classId: cls?.id || '',
+          teacherIds: cls?.teacherIds || [],
+          attempts: prev.quizAttempts.filter((a) => a.studentId === targetStudentId),
+          unitProgress: nextUnitProgress.filter((up) => up.studentId === targetStudentId),
+          submissions: prev.submissions.filter((s) => s.studentId === targetStudentId),
+          quizzes: prev.quizzes,
+        });
+        return {
+          ...prev,
+          unitProgress: nextUnitProgress,
+          studentMastery: [
+            ...(prev.studentMastery || []).filter((m) => m.studentId !== targetStudentId),
+            nextMastery,
+          ],
+        };
+      });
+      return saved;
+    }
+
+    const savedLive = await recordPracticeUnitProgress({
+      student: effectiveProfile,
+      levelId,
+      classId: cls?.id || '',
+      teacherIds: cls?.teacherIds || [],
+      message: payload,
+    });
+    if (savedLive) {
+      const nextProgress = [...unitProgress.filter((u) => u.id !== savedLive.id), savedLive];
+      const nextMastery = computeStudentMasteryDoc({
+        studentId: effectiveProfile.uid,
+        studentName: effectiveProfile.displayName,
+        nickname: effectiveProfile.nickname || '',
+        guardianUid: effectiveProfile.guardianUid || '',
+        levelId,
+        classId: cls?.id || '',
+        teacherIds: cls?.teacherIds || [],
+        attempts: quizAttempts,
+        unitProgress: nextProgress,
+        submissions,
+        quizzes,
+      });
+      saveStudentMastery(nextMastery).catch(() => undefined);
+    }
+    return savedLive;
+  };
+
+  const handleJoinWithCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isGuardian || !effectiveProfile || !joinCodeInput.trim()) return;
+    setJoiningCode(true);
+    setJoinStatusMsg(null);
+    try {
+      if (useLocalDemo) {
+        const clean = joinCodeInput.trim().toUpperCase();
+        const found = demoData.classes.find((c) => c.joinCode === clean && c.joinCodeActive);
+        if (!found) {
+          throw new Error('Invalid or expired join code. Try A2-TEN-7K3Q or B2-EVE-4M9P.');
+        }
+        const isFull = found.enrolledCount >= found.capacity;
+        const status = isFull ? 'Waitlisted' : 'Active';
+        const newEnr: Enrollment = {
+          id: `enr_demo_${Date.now()}`,
+          studentId: targetStudentId,
+          studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+          studentEmail: effectiveProfile.email,
+          classId: found.id,
+          className: found.name,
+          levelId: found.levelId,
+          teacherIds: found.teacherIds,
+          startDate: new Date().toISOString().slice(0, 10),
+          pricePlan: 'Join Code Enrollment',
+          status,
+          joinCodeUsed: clean,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        setDemoData((prev) => ({
+          ...prev,
+          enrollments: [...prev.enrollments, newEnr],
+          classes: isFull
+            ? prev.classes
+            : prev.classes.map((c) =>
+                c.id === found.id && !c.studentIds.includes(targetStudentId)
+                  ? {
+                      ...c,
+                      studentIds: [...c.studentIds, targetStudentId],
+                      enrolledCount: c.enrolledCount + 1,
+                    }
+                  : c
+              ),
+        }));
+        setJoinStatusMsg({
+          type: 'ok',
+          text:
+            status === 'Waitlisted'
+              ? `${found.name} is currently full — you were placed on the waitlist!`
+              : `Successfully joined ${found.name}!`,
+        });
+      } else {
+        const res = await redeemJoinCode(joinCodeInput, effectiveProfile);
+        setJoinStatusMsg({
+          type: 'ok',
+          text:
+            res.status === 'Waitlisted'
+              ? `${res.className} is full — you've been added to the waitlist.`
+              : `Successfully joined ${res.className}!`,
+        });
+      }
+      setJoinCodeInput('');
+    } catch (err) {
+      setJoinStatusMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to redeem join code.',
+      });
+    } finally {
+      setJoiningCode(false);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isGuardian || !effectiveProfile) return;
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.uid === targetStudentId
+            ? {
+                ...u,
+                displayName: editName,
+                phoneTelegram: editPhone,
+                city: editCity,
+                country: editLocation.country,
+                countryName: editLocation.countryName,
+                timeZone: editLocation.timeZone,
+                timeZoneConfirmed: true,
+                ageGroup: editAgeGroup,
+              }
+            : u
+        ),
+      }));
+      await updateMyTimeZone({
+        country: editLocation.country,
+        countryName: editLocation.countryName,
+        timeZone: editLocation.timeZone,
+        city: editCity,
+      });
+      setProfileSavedMsg('Profile & local time zone updated in demo workspace.');
+    } else {
+      await updateOwnProfile(effectiveProfile.uid, {
+        displayName: editName,
+        phoneTelegram: editPhone,
+        city: editCity,
+        ageGroup: editAgeGroup,
+      });
+      await updateMyTimeZone({
+        country: editLocation.country,
+        countryName: editLocation.countryName,
+        timeZone: editLocation.timeZone,
+        city: editCity,
+      });
+      setProfileSavedMsg('Profile & local time zone saved.');
+    }
+    setTimeout(() => setProfileSavedMsg(null), 2500);
+  };
+
+  const handleDeletionRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isGuardian || !effectiveProfile) return;
+    if (!useLocalDemo) {
+      await submitDataDeletionRequest(effectiveProfile, deleteReason);
+    }
+    setDeleteRequested(true);
+    setDeleteReason('');
+  };
+
+  // Part 7: Optional privacy-safe nickname updater
+  const handleSaveNickname = async (nickname: string) => {
+    if (isGuardian || !effectiveProfile) return;
+    const clean = nickname.trim().slice(0, 32);
+    if (useLocalDemo) {
+      setDemoData((prev) => ({
+        ...prev,
+        users: prev.users.map((u) => (u.uid === targetStudentId ? { ...u, nickname: clean } : u)),
+        studentMastery: (prev.studentMastery || []).map((m) =>
+          m.studentId === targetStudentId ? { ...m, nickname: clean } : m
+        ),
+      }));
+      return;
+    }
+    await updateUserNickname(effectiveProfile.uid, clean);
+    if (studentMasteryDoc) {
+      await saveStudentMastery({ ...studentMasteryDoc, nickname: clean }).catch(() => undefined);
+    }
+  };
+
+  // Phase 2, Part 5B & Part 7: Quiz attempt handler (auto-marks + practice gradebook default + auto studentMastery sync)
+  const handleQuizAttemptSubmit = async (quiz: Quiz, result: QuizRunnerSubmitPayload) => {
+    if (isGuardian || !effectiveProfile) return;
+    const cls = classes.find((c) => c.id === quiz.classId || c.levelId === quiz.levelId) || activeClass;
+    const now = new Date().toISOString();
+    const { openResponses = [], ...attemptCore } = result;
+    // Part 7 rule: Practice defaults to countsTowardGrade: false; Timed Tests always count.
+    const countsTowardGrade = quiz.mode === 'test' || Boolean(quiz.countsTowardGrade);
+    const priorForQuiz = quizAttempts.filter((a) => a.quizId === quiz.id).length;
+
+    if (useLocalDemo) {
+      const attemptId = `qa_demo_${Date.now()}`;
+      const newAttempt: QuizAttempt = {
+        id: attemptId,
+        quizId: quiz.id,
+        quizTitle: quiz.title,
+        studentId: targetStudentId,
+        studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+        guardianUid: linkedStudent?.guardianUid || '',
+        classId: cls?.id || 'general',
+        levelId: quiz.levelId,
+        unitNumber: quiz.unitNumber,
+        lessonCode: quiz.lessonCode,
+        skill: quiz.skill,
+        attemptNo: priorForQuiz + 1,
+        mode: quiz.mode || 'practice',
+        teacherIds: cls?.teacherIds || quiz.teacherIds || [],
+        ...attemptCore,
+        submittedAt: now,
+      };
+      const newGrades: Grade[] = countsTowardGrade
+        ? [
+            {
+              id: `grd_demo_${Date.now()}`,
+              studentId: targetStudentId,
+              studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+              guardianUid: linkedStudent?.guardianUid || '',
+              classId: cls?.id || 'general',
+              className: cls?.name || `Level ${quiz.levelId}`,
+              levelId: quiz.levelId,
+              teacherIds: cls?.teacherIds || quiz.teacherIds || [],
+              category: quiz.mode === 'test' ? 'progress_test' : 'continuous',
+              assessmentType: quiz.mode === 'test' ? 'Progress Test' : 'Auto Quiz',
+              title: quiz.title,
+              score: result.score,
+              maxScore: result.maxScore,
+              scorePct: result.scorePct,
+              recordedBy: targetStudentId,
+              recordedAt: now,
+              updatedAt: now,
+            },
+          ]
+        : [];
+      const newSubs: Submission[] = openResponses.map((openItem, idx) => ({
+        id: `sub_demo_${Date.now()}_${idx}`,
+        studentId: targetStudentId,
+        studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+        guardianUid: linkedStudent?.guardianUid || '',
+        classId: cls?.id || 'general',
+        className: cls?.name || `Level ${quiz.levelId}`,
+        levelId: quiz.levelId,
+        teacherIds: cls?.teacherIds || quiz.teacherIds || [],
+        assessmentType:
+          openItem.questionType === 'speaking'
+            ? 'Speaking'
+            : openItem.questionType === 'writing'
+              ? 'Writing'
+              : 'Short Answer',
+        title: `${quiz.title} — ${openItem.prompt.slice(0, 70)}`,
+        contentText: openItem.responseText,
+        linkUrl: openItem.linkUrl || '',
+        wordCount: openItem.wordCount,
+        status: 'Submitted',
+        rubricType: openItem.questionType === 'speaking' ? 'speaking' : 'writing',
+        maxScore: openItem.maxPoints || 20,
+        quizId: quiz.id,
+        questionId: openItem.questionId,
+        unitNumber: quiz.unitNumber,
+        lessonCode: quiz.lessonCode,
+        ...(typeof openItem.isOptional === 'boolean' ? { isOptional: openItem.isOptional } : {}),
+        submittedAt: now,
+      }));
+      setDemoData((prev) => {
+        const nextAttempts = [newAttempt, ...prev.quizAttempts];
+        const nextSubmissions = [...newSubs, ...prev.submissions];
+        const nextMastery = computeStudentMasteryDoc({
+          studentId: targetStudentId,
+          studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+          nickname: linkedStudent?.nickname || '',
+          guardianUid: linkedStudent?.guardianUid || '',
+          levelId: quiz.levelId || activeLevelId,
+          classId: cls?.id || 'general',
+          teacherIds: cls?.teacherIds || quiz.teacherIds || [],
+          attempts: nextAttempts.filter((a) => a.studentId === targetStudentId),
+          unitProgress: prev.unitProgress.filter((up) => up.studentId === targetStudentId),
+          submissions: nextSubmissions.filter((s) => s.studentId === targetStudentId),
+          quizzes: prev.quizzes,
+        });
+        return {
+          ...prev,
+          quizAttempts: nextAttempts,
+          grades: [...newGrades, ...prev.grades],
+          submissions: nextSubmissions,
+          studentMastery: [
+            ...(prev.studentMastery || []).filter((m) => m.studentId !== targetStudentId),
+            nextMastery,
+          ],
+        };
+      });
+      return;
+    }
+
+    const { attempt: savedAttempt } = await submitQuizAttempt({
+      attempt: {
+        quizId: quiz.id,
+        quizTitle: quiz.title,
+        studentId: effectiveProfile.uid,
+        studentName: effectiveProfile.displayName,
+        guardianUid: effectiveProfile.guardianUid || '',
+        classId: cls?.id || 'general',
+        levelId: quiz.levelId,
+        unitNumber: quiz.unitNumber,
+        lessonCode: quiz.lessonCode,
+        skill: quiz.skill,
+        attemptNo: priorForQuiz + 1,
+        mode: quiz.mode || 'practice',
+        teacherIds: cls?.teacherIds || quiz.teacherIds || [],
+        ...attemptCore,
+      },
+      className: cls?.name || `Level ${quiz.levelId}`,
+      countsTowardGrade,
+    });
+
+    const createdSubs: Submission[] = [];
+    for (const openItem of openResponses) {
+      const sub = await createSubmission({
+        studentId: effectiveProfile.uid,
+        studentName: effectiveProfile.displayName,
+        guardianUid: effectiveProfile.guardianUid || '',
+        classId: cls?.id || 'general',
+        className: cls?.name || `Level ${quiz.levelId}`,
+        levelId: quiz.levelId,
+        teacherIds: cls?.teacherIds || quiz.teacherIds || [],
+        assessmentType:
+          openItem.questionType === 'speaking'
+            ? 'Speaking'
+            : openItem.questionType === 'writing'
+              ? 'Writing'
+              : 'Short Answer',
+        title: `${quiz.title} — ${openItem.prompt.slice(0, 70)}`,
+        contentText: openItem.responseText,
+        linkUrl: openItem.linkUrl || '',
+        wordCount: openItem.wordCount,
+        rubricType: openItem.questionType === 'speaking' ? 'speaking' : 'writing',
+        maxScore: openItem.maxPoints || 20,
+        quizId: quiz.id,
+        questionId: openItem.questionId,
+        unitNumber: quiz.unitNumber,
+        lessonCode: quiz.lessonCode,
+        ...(typeof openItem.isOptional === 'boolean' ? { isOptional: openItem.isOptional } : {}),
+      });
+      createdSubs.push(sub);
+    }
+
+    // Automatically update studentMastery/{studentId}
+    const nextMastery = computeStudentMasteryDoc({
+      studentId: effectiveProfile.uid,
+      studentName: effectiveProfile.displayName,
+      nickname: effectiveProfile.nickname || '',
+      guardianUid: effectiveProfile.guardianUid || '',
+      levelId: quiz.levelId || activeLevelId,
+      classId: cls?.id || 'general',
+      teacherIds: cls?.teacherIds || quiz.teacherIds || [],
+      attempts: [savedAttempt, ...quizAttempts],
+      unitProgress,
+      submissions: [...createdSubs, ...submissions],
+      quizzes,
+    });
+    saveStudentMastery(nextMastery).catch(() => undefined);
+  };
+
+  // Phase 2: Homework / Writing / Speaking submission handler
+  const handleCreateSubmission = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isGuardian || !effectiveProfile || !subTitle.trim()) return;
+    if (!subText.trim() && !subLink.trim()) {
+      setWorkStatusMsg('Please write your response or paste a Google Doc / voice note link.');
+      return;
+    }
+    const targetCls = classes.find((c) => c.id === subClassId) || activeClass;
+    if (!targetCls) {
+      setWorkStatusMsg('Join a class first before submitting homework.');
+      return;
+    }
+
+    setSubmittingWork(true);
+    setWorkStatusMsg(null);
+    const wc = countWords(subText);
+    const rubricType = subType === 'Speaking' ? 'speaking' : 'writing';
+    const maxScore = subType === 'Speaking' || subType === 'Writing' ? 20 : 10;
+
+    try {
+      if (useLocalDemo) {
+        const newSub: Submission = {
+          id: `sub_demo_${Date.now()}`,
+          studentId: targetStudentId,
+          studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+          guardianUid: linkedStudent?.guardianUid || '',
+          classId: targetCls.id,
+          className: targetCls.name,
+          levelId: targetCls.levelId,
+          teacherIds: targetCls.teacherIds,
+          assessmentType: subType,
+          title: subTitle.trim(),
+          contentText: subText.trim(),
+          wordCount: wc,
+          linkUrl: subLink.trim(),
+          status: 'Submitted',
+          rubricType,
+          maxScore,
+          submittedAt: new Date().toISOString(),
+        };
+        setDemoData((prev) => ({ ...prev, submissions: [newSub, ...prev.submissions] }));
+      } else {
+        await createSubmission({
+          studentId: effectiveProfile.uid,
+          studentName: effectiveProfile.displayName,
+          guardianUid: effectiveProfile.guardianUid || '',
+          classId: targetCls.id,
+          className: targetCls.name,
+          levelId: targetCls.levelId,
+          teacherIds: targetCls.teacherIds,
+          assessmentType: subType,
+          title: subTitle.trim(),
+          contentText: subText.trim(),
+          wordCount: wc,
+          linkUrl: subLink.trim(),
+          rubricType,
+          maxScore,
+        });
+      }
+      setSubTitle('');
+      setSubText('');
+      setSubLink('');
+      setWorkStatusMsg('Submitted to your teacher’s marking queue! You will see approved feedback once marked.');
+    } finally {
+      setSubmittingWork(false);
+    }
+  };
+
+  const activeRubricConfig = useMemo(() => {
+    return rubrics.find((r) => r.levelId === activeLevelId) || getDefaultRubricForLevel(activeLevelId);
+  }, [rubrics, activeLevelId]);
+
+  const gradeSummary = useMemo(() => {
+    const levelGrades = grades.filter((g) => g.levelId === activeLevelId);
+    const levelProg = unitProgress.filter((u) => u.levelId === activeLevelId);
+    const levelAtt = activeClass
+      ? attendance.filter((a) => a.classId === activeClass.id)
+      : attendance;
+    return calculateStudentGradeSummary({
+      grades: levelGrades,
+      unitProgress: levelProg,
+      attendance: levelAtt,
+      rubricConfig: activeRubricConfig,
+    });
+  }, [grades, unitProgress, attendance, activeLevelId, activeClass, activeRubricConfig]);
+
+  const availableQuizzes = useMemo(
+    () =>
+      quizzes.filter(
+        (q) =>
+          myLevelIds.length === 0 ||
+          myLevelIds.includes(q.levelId) ||
+          (q.classId && classes.some((c) => c.id === q.classId))
+      ),
+    [quizzes, myLevelIds, classes]
+  );
+
+  const activeReportCard = useMemo(
+    () => reportCards.find((r) => r.levelId === activeLevelId) || reportCards[0] || null,
+    [reportCards, activeLevelId]
+  );
+
+  const activeCertificate = useMemo(
+    () =>
+      certificates.find((c) => c.levelId === activeLevelId && !c.revoked) ||
+      certificates.find((c) => !c.revoked) ||
+      null,
+    [certificates, activeLevelId]
+  );
+
+  // Phase 3: Soft Lock & Invoice Reminders
+  const softLock = useMemo(
+    () => evaluateStudentSoftLock(invoices, financeSettings),
+    [invoices, financeSettings]
+  );
+
+  const unpaidInvoicesCount = useMemo(
+    () =>
+      invoices.filter((inv) =>
+        ['Unpaid', 'Overdue', 'Partially paid'].includes(getEffectiveInvoiceStatus(inv))
+      ).length,
+    [invoices]
+  );
+
+  const dueSoonInvoices = useMemo(
+    () =>
+      invoices.filter((inv) => {
+        const rem = getInvoiceReminderType(inv);
+        return rem === 'due_soon' || rem === 'due_today';
+      }),
+    [invoices]
+  );
+
+  const softLockOverdueMmk = useMemo(
+    () =>
+      softLock.overdueInvoices.reduce(
+        (sum, inv) => sum + Math.max(0, inv.totalMmk - inv.paidAmountMmk),
+        0
+      ),
+    [softLock.overdueInvoices]
+  );
+
+  const activeCreditMmk = useMemo(
+    () =>
+      credits
+        .filter((c) => c.status === 'Active')
+        .reduce((sum, c) => sum + (c.remainingMmk || 0), 0),
+    [credits]
+  );
+
+  const outstandingBalanceMmk = useMemo(
+    () =>
+      invoices
+        .filter((inv) => !['Paid', 'Refunded', 'Cancelled'].includes(inv.status))
+        .reduce((sum, inv) => sum + Math.max(0, inv.totalMmk - inv.paidAmountMmk), 0),
+    [invoices]
+  );
+
+  const totalPaidMmk = useMemo(
+    () => invoices.reduce((sum, inv) => sum + (inv.paidAmountMmk || 0), 0),
+    [invoices]
+  );
+
+  const handleSubmitPaymentProof = async (
+    invoice: Invoice,
+    payload: {
+      method: string;
+      amountMmk: number;
+      transactionId: string;
+      paymentDate: string;
+      proofUrl: string;
+      note: string;
+    }
+  ) => {
+    if (isGuardian) return;
+    if (useLocalDemo) {
+      const payId = `pay_demo_${Date.now()}`;
+      const now = new Date().toISOString();
+      const newProof: PaymentProof = {
+        id: payId,
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.invoiceNumber,
+        enrollmentId: invoice.enrollmentId || '',
+        studentId: invoice.studentId,
+        studentName: invoice.studentName,
+        guardianUid: invoice.guardianUid || '',
+        className: invoice.className || '',
+        levelId: invoice.levelId || '',
+        method: payload.method,
+        amountMmk: payload.amountMmk,
+        transactionId: payload.transactionId,
+        paymentDate: payload.paymentDate,
+        proofUrl: payload.proofUrl,
+        note: payload.note,
+        status: 'Pending',
+        createdAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        payments: [newProof, ...prev.payments],
+        invoices: prev.invoices.map((inv) =>
+          inv.id === invoice.id
+            ? { ...inv, status: 'Proof submitted', latestPaymentId: payId, updatedAt: now }
+            : inv
+        ),
+      }));
+    } else {
+      await submitPaymentProof({
+        invoice,
+        ...payload,
+      });
+    }
+    setPayingInvoice(null);
+    setPaymentBanner(
+      `Payment proof submitted for ${invoice.invoiceNumber} (${formatMmk(payload.amountMmk)} via ${payload.method}). Admin will verify and issue your official receipt shortly.`
+    );
+  };
+
+  const displayName = linkedStudent?.displayName || effectiveProfile?.displayName || 'Student';
+  const ringCircumference = 2 * Math.PI * 42;
+  const ringOffset = ringCircumference * (1 - progressSummary.pct / 100);
+
+  // Phase 5A: Strictly student-scoped global search (own classes, lessons, quizzes, invoices ONLY)
+  const studentSearchItems = useMemo<GlobalSearchItem[]>(() => {
+    const items: GlobalSearchItem[] = [];
+    for (const c of classes) {
+      items.push({
+        id: `s_cls_${c.id}`,
+        category: 'Class',
+        title: c.name,
+        subtitle: `${c.levelId} · ${c.scheduleDays.join(', ')} ${c.scheduleTimeMmt} MMT`,
+        badge: c.status,
+        onSelect: () => setActiveTab('overview'),
+      });
+    }
+    for (const li of lessonItems) {
+      items.push({
+        id: `s_li_${li.id}`,
+        category: 'Lesson',
+        title: li.title,
+        subtitle: `${li.levelId} Unit ${li.unitNumber} · ${li.type}`,
+        badge: li.topic || li.levelId,
+        onSelect: () => {
+          setActiveTab('lessons');
+          setActiveLesson(li);
+        },
+      });
+    }
+    for (const qz of quizzes) {
+      items.push({
+        id: `s_qz_${qz.id}`,
+        category: 'Quiz',
+        title: qz.title,
+        subtitle: `${qz.levelId} · ${qz.questions.length} questions`,
+        badge: 'Quiz',
+        onSelect: () => setActiveTab('work'),
+      });
+    }
+    for (const inv of invoices) {
+      items.push({
+        id: `s_inv_${inv.id}`,
+        category: 'Invoice',
+        title: inv.invoiceNumber,
+        subtitle: `${formatMmk(inv.totalMmk)} · Due ${inv.dueDate}`,
+        badge: inv.status,
+        onSelect: () => setActiveTab('invoices'),
+      });
+    }
+    return items;
+  }, [classes, lessonItems, quizzes, invoices]);
+
+  const openMobileDrawerRef = useRef<(() => void) | null>(null);
+
+  const studentSidebarGroups: SidebarNavGroup[] = [
+    {
+      title: 'My study',
+      items: [
+        {
+          id: 'overview',
+          label: 'Home',
+          icon: <Home className="w-[18px] h-[18px]" />,
+          active: activeTab === 'overview',
+          onClick: () => selectStudentTab('overview'),
+        },
+        {
+          id: 'practice',
+          label: 'Practice Hub',
+          icon: <Flame className="w-[18px] h-[18px]" />,
+          active: activeTab === 'practice',
+          onClick: () => selectStudentTab('practice'),
+        },
+        {
+          id: 'lessons',
+          label: 'Lessons & slides',
+          icon: <BookOpen className="w-[18px] h-[18px]" />,
+          active: activeTab === 'lessons',
+          onClick: () => selectStudentTab('lessons'),
+        },
+        {
+          id: 'schedule',
+          label: 'Class schedule',
+          icon: <CalendarDays className="w-[18px] h-[18px]" />,
+          active: activeTab === 'schedule',
+          onClick: () => selectStudentTab('schedule'),
+        },
+        {
+          id: 'work',
+          label: 'Quizzes & homework',
+          icon: <ClipboardList className="w-[18px] h-[18px]" />,
+          active: activeTab === 'work',
+          onClick: () => selectStudentTab('work'),
+        },
+      ],
+    },
+    {
+      title: 'My progress',
+      items: [
+        {
+          id: 'results',
+          label: 'My Results',
+          icon: <BarChart3 className="w-[18px] h-[18px]" />,
+          active: activeTab === 'results',
+          onClick: () => selectStudentTab('results'),
+        },
+        {
+          id: 'grades',
+          label: 'Scores & certificate',
+          icon: <GraduationCap className="w-[18px] h-[18px]" />,
+          active: activeTab === 'grades',
+          onClick: () => selectStudentTab('grades'),
+        },
+        {
+          id: 'attendance',
+          label: 'Attendance',
+          icon: <CalendarCheck className="w-[18px] h-[18px]" />,
+          active: activeTab === 'attendance',
+          onClick: () => selectStudentTab('attendance'),
+        },
+        {
+          id: 'invoices',
+          label: 'Fees & receipts',
+          icon: <Receipt className="w-[18px] h-[18px]" />,
+          active: activeTab === 'invoices',
+          badge: unpaidInvoicesCount,
+          onClick: () => selectStudentTab('invoices'),
+        },
+        {
+          id: 'comms',
+          label: 'Messages',
+          icon: <Megaphone className="w-[18px] h-[18px]" />,
+          active: activeTab === 'comms',
+          onClick: () => selectStudentTab('comms'),
+        },
+      ],
+    },
+    {
+      title: 'My account',
+      items: [
+        {
+          id: 'profile',
+          label: isGuardian ? 'Student details' : 'Join class & profile',
+          icon: <User className="w-[18px] h-[18px]" />,
+          active: activeTab === 'profile',
+          onClick: () => selectStudentTab('profile'),
+        },
+        {
+          id: 'guide',
+          label: 'Help guide',
+          icon: <HelpCircle className="w-[18px] h-[18px]" />,
+          to: '/guide',
+        },
+      ],
+    },
+  ];
+
+  const studentNotificationBanner: NotificationBannerConfig | null = softLock.locked
+    ? {
+        id: `student-softlock-${softLock.overdueInvoices.length}`,
+        count: softLock.overdueInvoices.length,
+        title: `Fee payment due — ${formatMmk(softLockOverdueMmk)}`,
+        detail:
+          'You can still open your lessons. Upload your KBZPay, WavePay, or AYA slip to unlock quizzes.',
+        timeLabel: 'Myanmar Time (MMT)',
+        actions: [
+          {
+            label: 'Pay & upload slip',
+            onClick: () => setActiveTab('invoices'),
+          },
+        ],
+      }
+    : dueSoonInvoices.length > 0
+      ? {
+          id: `student-duesoon-${dueSoonInvoices.length}`,
+          count: dueSoonInvoices.length,
+          title: `Reminder: ${dueSoonInvoices.length} class fee${dueSoonInvoices.length !== 1 ? 's' : ''} due soon`,
+          detail: dueSoonInvoices
+            .map(
+              (inv) =>
+                `${inv.invoiceNumber} (${formatMmk(Math.max(0, inv.totalMmk - inv.paidAmountMmk))} · Due ${inv.dueDate})`
+            )
+            .join(' · '),
+          timeLabel: 'Myanmar Time (MMT)',
+          actions: [
+            {
+              label: 'View & pay',
+              onClick: () => setActiveTab('invoices'),
+            },
+          ],
+        }
+      : null;
+
+  const studentPageHeader: PageHeaderConfig = (() => {
+    switch (activeTab) {
+      case 'overview':
+        return {
+          title: `Mingalaba, ${displayName.split(' ')[0]}`,
+          summary: isGuardian
+            ? `In short: Check ${displayName}’s classes, lessons, attendance, and scores here.`
+            : 'In short: See your next live class, your study progress, and your classes in one place.',
+          primaryAction: !isGuardian ? (
+            <button
+              type="button"
+              onClick={() => selectStudentTab('practice')}
+              className="hq-btn-primary"
+            >
+              <Flame className="w-4 h-4" />
+              Open Practice Hub
+            </button>
+          ) : undefined,
+        };
+      case 'practice':
+        return {
+          title: 'Practice Hub',
+          summary:
+            'In short: Practise every unit by skill, earn stars and streaks, and retry your mistakes anytime.',
+          primaryAction: (
+            <button
+              type="button"
+              onClick={() => selectStudentTab('results')}
+              className="hq-btn-secondary"
+            >
+              <BarChart3 className="w-4 h-4" />
+              My Results
+            </button>
+          ),
+        };
+      case 'results':
+        return {
+          title: 'My Results',
+          summary:
+            'In short: Check every attempt, your unit-by-skill progress grid, weakest tags, and printable PDF report.',
+          primaryAction: !isGuardian ? (
+            <button
+              type="button"
+              onClick={() => selectStudentTab('practice')}
+              className="hq-btn-primary"
+            >
+              <Flame className="w-4 h-4" />
+              Practise now
+            </button>
+          ) : undefined,
+        };
+      case 'lessons':
+        return {
+          title: 'Lessons & slides',
+          summary:
+            'In short: Open your class slides, watch videos, and practise each unit online.',
+        };
+      case 'schedule':
+        return {
+          title: 'Class schedule',
+          summary:
+            'In short: See your upcoming live classes in Myanmar Time, or ask for a make-up class.',
+        };
+      case 'work':
+        return {
+          title: 'Quizzes & homework',
+          summary:
+            'In short: Take short quizzes and send your writing or speaking homework to your teacher.',
+        };
+      case 'grades':
+        return {
+          title: 'Scores & certificate',
+          summary:
+            'In short: See your scores, download your report card, and view your certificate.',
+        };
+      case 'attendance':
+        return {
+          title: 'Attendance',
+          summary:
+            'In short: See the live classes you joined and your attendance score.',
+        };
+      case 'invoices':
+        return {
+          title: 'Fees & receipts',
+          summary:
+            'In short: Check your class fees in MMK, upload your payment slip, and download receipts.',
+        };
+      case 'comms':
+        return {
+          title: 'Messages',
+          summary:
+            'In short: Read news from Teacher Hein and send a message to your teacher.',
+        };
+      case 'profile':
+        return {
+          title: isGuardian ? 'Student details' : 'Join class & profile',
+          summary: isGuardian
+            ? 'In short: View student details and contact information.'
+            : 'In short: Enter a class code, update your city or Telegram, and manage your account.',
+        };
+    }
+  })();
+
+  const studentMobileBottomTabs: MobileBottomTab[] = [
+    {
+      id: 'overview',
+      label: 'Home',
+      icon: <Home className="w-5 h-5" />,
+      active: activeTab === 'overview',
+      onClick: () => selectStudentTab('overview'),
+    },
+    {
+      id: 'practice',
+      label: 'Practice',
+      icon: <Flame className="w-5 h-5" />,
+      active: activeTab === 'practice',
+      onClick: () => selectStudentTab('practice'),
+    },
+    {
+      id: 'lessons',
+      label: 'Lessons',
+      icon: <BookOpen className="w-5 h-5" />,
+      active: activeTab === 'lessons',
+      onClick: () => selectStudentTab('lessons'),
+    },
+    {
+      id: 'results',
+      label: 'Results',
+      icon: <BarChart3 className="w-5 h-5" />,
+      active: activeTab === 'results',
+      onClick: () => selectStudentTab('results'),
+    },
+    {
+      id: 'more',
+      label: 'More',
+      icon: <Menu className="w-5 h-5" />,
+      active: false,
+      onClick: () => openMobileDrawerRef.current?.(),
+      badge: unpaidInvoicesCount,
+    },
+  ];
+
+  return (
+    <Layout
+      sidebarGroups={studentSidebarGroups}
+      portalSubtitle={isGuardian ? 'Parent View' : 'Student Home'}
+      pageHeader={studentPageHeader}
+      notificationBanner={studentNotificationBanner}
+      searchItems={studentSearchItems}
+      mobileBottomTabs={studentMobileBottomTabs}
+      onOpenMobileDrawerRef={(fn) => {
+        openMobileDrawerRef.current = fn;
+      }}
+    >
+      <div className="space-y-6">
+        {/* Guardian Read-Only Banner */}
+        {isGuardian && (
+          <div className="rounded-2xl p-4 bg-[#FFF6E0] dark:bg-[#B7791F]/15 border border-[#B7791F]/25 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Eye className="w-5 h-5 text-[#8F5B14] dark:text-[#F4C46A]" />
+              <div>
+                <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Parent view (view only)
+                </div>
+                <p className="text-xs text-[#6E6468] dark:text-[#CFC3C7]">
+                  You are viewing classes, lessons, and attendance for <strong>{displayName}</strong>.
+                </p>
+              </div>
+            </div>
+            <StatusChip label="View only" tone="gold" />
+          </div>
+        )}
+
+        {paymentBanner && (
+          <div className="hq-card p-4 bg-[#2E8B57]/12 border-[#2E8B57] flex items-center justify-between gap-3 text-sm font-semibold text-[#1E633D] dark:text-[#7BE0A8]">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-5 h-5 shrink-0" />
+              <span>{paymentBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPaymentBanner(null)}
+              className="text-xs underline font-bold cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        )}
+
+        {joinBanner && (
+          <div className="hq-card p-4 bg-[#2E8B57]/12 border-[#2E8B57] flex items-center justify-between gap-3 text-sm font-semibold text-[#1E633D] dark:text-[#7BE0A8]">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-5 h-5 shrink-0" />
+              <span>{joinBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setJoinBanner(null)}
+              className="text-xs underline font-bold cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        )}
+
+        {/* STRICT LEVEL LOCK SCREEN when a student opens a direct URL for another level */}
+        {lockedLevelNotice && (
+          <div className="rounded-2xl border border-[#8A1F31]/30 bg-[#FFF2EC] dark:bg-[#2C1A1F] p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-center text-[#8A1F31] shrink-0">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-heading font-semibold text-base text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Level Locked — {lockedLevelNotice.requestedLevel} Practice
+                </h3>
+                <p className="text-xs sm:text-sm text-[#6E6468] dark:text-[#CFC3C7] mt-0.5">
+                  "{lockedLevelNotice.setTitle}" belongs to Level {lockedLevelNotice.requestedLevel}. Your enrollment gives you access to{' '}
+                  <strong>{myLevelIds.map((id) => formatLevelDisplayCode(id)).join(', ') || formatLevelDisplayCode(activeLevelId)}</strong>.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setLockedLevelNotice(null);
+                navigate('/app/practice', { replace: true });
+              }}
+              className="hq-btn-primary text-xs"
+            >
+              Go to my {formatLevelDisplayCode(activeLevelId)} practice
+            </button>
+          </div>
+        )}
+
+        {/* PART 7: STUDENT PRACTICE HUB (/app/practice) */}
+        {activeTab === 'practice' && (
+          <StudentPracticeHub
+            studentId={targetStudentId}
+            studentName={displayName}
+            studentNickname={linkedStudent?.nickname || effectiveProfile?.nickname || ''}
+            guardianUid={linkedStudent?.guardianUid || effectiveProfile?.guardianUid || ''}
+            activeLevelId={activeLevelId}
+            enrolledLevelIds={myLevelIds}
+            activeCohort={activeClass}
+            levels={myLevels}
+            units={units}
+            lessonItems={lessonItems}
+            quizzes={levelLockedQuizzes}
+            attempts={quizAttempts}
+            unitProgress={unitProgress}
+            submissions={submissions}
+            masteryDoc={studentMasteryDoc}
+            allMasteryDocs={useLocalDemo ? demoData.studentMastery || [] : studentMasteryDoc ? [studentMasteryDoc] : []}
+            users={useLocalDemo ? demoData.users : []}
+            userTimeZone={userTimeZone}
+            schoolTimeZone={schoolTimeZone}
+            onStartQuiz={(quiz) => {
+              if (softLock.locked) {
+                setPaymentBanner(
+                  'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.'
+                );
+                return;
+              }
+              setActiveQuiz(quiz);
+            }}
+            onSaveNickname={!isGuardian ? handleSaveNickname : undefined}
+            onOpenResults={() => selectStudentTab('results')}
+          />
+        )}
+
+        {/* PART 7: STUDENT MY RESULTS (/app/results) */}
+        {activeTab === 'results' && (
+          <StudentResultsPage
+            studentId={targetStudentId}
+            studentName={displayName}
+            studentEmail={linkedStudent?.email || effectiveProfile?.email}
+            classId={activeClass?.id}
+            className={activeClass?.name || `Level ${formatLevelDisplayCode(activeLevelId)}`}
+            levelId={activeLevelId}
+            levels={myLevels}
+            units={units}
+            lessonItems={lessonItems}
+            quizzes={levelLockedQuizzes}
+            attempts={quizAttempts}
+            unitProgress={unitProgress}
+            submissions={submissions}
+            masteryDoc={studentMasteryDoc}
+            onStartQuiz={(quiz) => {
+              if (softLock.locked) {
+                setPaymentBanner(
+                  'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.'
+                );
+                return;
+              }
+              setActiveQuiz(quiz);
+            }}
+          />
+        )}
+
+        {/* TAB 1: OVERVIEW (LEARNER HOMEPAGE) */}
+        {activeTab === 'overview' && (
+          <div className="space-y-6">
+            {/* Next Class + Progress Ring Grid */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+              {/* Next Class Card */}
+              <div className="lg:col-span-8 hq-card p-6 flex flex-col justify-between gap-5">
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div>
+                    <div className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                      Your next live class
+                    </div>
+                    <h2 className="text-xl sm:text-2xl font-semibold mt-1">
+                      {nextSession ? nextSession.className : 'No class scheduled yet'}
+                    </h2>
+                  </div>
+                  {nextSession && <StatusChip label={nextSession.status} />}
+                </div>
+
+                {nextSession ? (
+                  <>
+                    <div className="space-y-2.5 text-sm">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-[#8A1F31] dark:text-[#E0596F]">
+                          {nextSession.topic}
+                        </span>
+                        <span className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                          · Level {nextSession.levelId}
+                        </span>
+                      </div>
+                      <SessionLocalTimeDisplay
+                        startAtUtc={nextSession.startAtUtc}
+                        endAtUtc={nextSession.endAtUtc}
+                        date={nextSession.date}
+                        startTimeMmt={nextSession.startTimeMmt}
+                        endTimeMmt={nextSession.endTimeMmt}
+                        sourceTimeZone={nextSession.createdInTimeZone || schoolTimeZone}
+                        targetTimeZone={userTimeZone}
+                        schoolTimeZone={schoolTimeZone}
+                        contextLabel="your time"
+                        showReminders
+                        showCalendarButtons
+                        compactCalendar={false}
+                        eventUid={`sess-${nextSession.id}`}
+                        eventTitle={`${nextSession.className} — ${nextSession.topic}`}
+                        eventDescription={`Live class at Heinfinity English (${nextSession.levelId})`}
+                        eventLocation={nextSession.meetingUrl || 'Online'}
+                      />
+                    </div>
+
+                    <div className="space-y-2 pt-3 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+                      <div className="flex flex-wrap items-center gap-3">
+                        {!isGuardian && (
+                          <button
+                            type="button"
+                            onClick={() => handleJoinSession(nextSession)}
+                            className="hq-btn-primary"
+                          >
+                            <Video className="w-4 h-4" />
+                            Join live class
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('lessons')}
+                          className="hq-btn-secondary"
+                        >
+                          <BookOpen className="w-4 h-4" />
+                          Open lessons
+                        </button>
+                      </div>
+                      {!isGuardian && (
+                        <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                          Your attendance is marked automatically when you tap Join live class.
+                        </p>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="space-y-3">
+                    <p className="text-sm text-[#6E6468] dark:text-[#A89CA0]">
+                      Enter a class code from Teacher Hein to see your live classes and lessons.
+                    </p>
+                    {!isGuardian && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('profile')}
+                        className="hq-btn-primary"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        Enter class code
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Progress Ring Card */}
+              <div className="lg:col-span-4 hq-card p-6 flex flex-col items-center justify-center text-center gap-3">
+                <div className="relative w-28 h-28">
+                  <svg className="w-full h-full -rotate-90" viewBox="0 0 100 100">
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="42"
+                      fill="none"
+                      stroke="currentColor"
+                      className="text-[#1F1A1C]/10 dark:text-white/15"
+                      strokeWidth="10"
+                    />
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="42"
+                      fill="none"
+                      stroke="#8A1F31"
+                      strokeWidth="10"
+                      strokeLinecap="round"
+                      strokeDasharray={ringCircumference}
+                      strokeDashoffset={ringOffset}
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center">
+                    <span className="font-heading text-2xl font-semibold tabular-nums">{progressSummary.pct}%</span>
+                    <span className="text-[11px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                      Units done
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <div className="font-heading text-base font-semibold">Level {activeLevelId} progress</div>
+                  <div className="text-xs text-[#6E6468] dark:text-[#A89CA0] tabular-nums mt-0.5">
+                    {progressSummary.completedCount} of {progressSummary.totalUnits} units finished · Average score {progressSummary.avgBest}%
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* KPI Summary Row */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="hq-card p-5">
+                <div className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">My classes</div>
+                <div className="font-heading text-3xl font-semibold mt-1 tabular-nums">{enrollments.filter((e) => e.status === 'Active').length}</div>
+              </div>
+              <div className="hq-card p-5">
+                <div className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">Attendance</div>
+                <div className="font-heading text-3xl font-semibold mt-1 tabular-nums text-[#1F6A41] dark:text-[#86E2B0]">{attendanceRate}%</div>
+              </div>
+              <div className="hq-card p-5">
+                <div className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">Practice average</div>
+                <div className="font-heading text-3xl font-semibold mt-1 tabular-nums text-[#8A1F31] dark:text-[#E0596F]">{progressSummary.avgBest}%</div>
+              </div>
+              <div className="hq-card p-5">
+                <div className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">Hours left</div>
+                <div className="font-heading text-2xl sm:text-3xl font-semibold mt-1 tabular-nums">
+                  {enrollments.some((e) => (e.hoursTotal || 0) > 0)
+                    ? `${enrollments.reduce((s, e) => s + (e.hoursRemaining || 0), 0)} h`
+                    : 'Full course'}
+                </div>
+              </div>
+            </div>
+
+            {/* My Enrolled Classes */}
+            <div className="space-y-3">
+              <h2 className="text-lg font-semibold">My classes</h2>
+              {enrollments.length === 0 ? (
+                <div className="hq-card p-6 text-sm text-[#6E6468] dark:text-[#A89CA0]">
+                  You have not joined a class yet. Open <strong>Join class &amp; profile</strong> to enter your class code.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {enrollments.map((enr) => {
+                    const cls = classes.find((c) => c.id === enr.classId);
+                    return (
+                      <div key={enr.id} className="hq-card p-5 space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F]">
+                              Level {enr.levelId} · {enr.pricePlan}
+                            </div>
+                            <h3 className="text-lg font-semibold">{enr.className}</h3>
+                          </div>
+                          <StatusChip label={enr.status} />
+                        </div>
+                        {cls && (() => {
+                          const rec = formatRecurringScheduleInTimeZone({
+                            scheduleDays: cls.scheduleDays,
+                            scheduleTimeMmt: cls.scheduleTimeMmt,
+                            durationMinutes: cls.durationMinutes,
+                            sourceTimeZone: cls.createdInTimeZone || schoolTimeZone,
+                            targetTimeZone: userTimeZone,
+                            schoolTimeZone,
+                          });
+                          const sameAsSchool =
+                            normalizeTimeZone(userTimeZone) === normalizeTimeZone(schoolTimeZone);
+                          return (
+                            <div className="text-xs text-[#6E6468] dark:text-[#A89CA0] space-y-1">
+                              <div>
+                                Days &amp; time:{' '}
+                                <strong className="text-[#1F1A1C] dark:text-[#F4EDEF]">
+                                  {rec.localSummary}
+                                </strong>{' '}
+                                ({cls.durationMinutes} min)
+                              </div>
+                              {!sameAsSchool && (
+                                <div className="text-[11px]">
+                                  {rec.schoolSummary}
+                                  {rec.dayShifted ? ' · Day differs from Myanmar' : ''}
+                                </div>
+                              )}
+                              <div>Teacher: {(cls.teacherNames || ['Teacher Hein']).join(', ')}</div>
+                            </div>
+                          );
+                        })()}
+                        {(enr.hoursTotal || 0) > 0 && (
+                          <div className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F] tabular-nums">
+                            Hours left: {enr.hoursRemaining} of {enr.hoursTotal} hours
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Referral Code & Achievement Badges */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-5 hq-card p-5 space-y-3 bg-[#FFF6E0] dark:bg-[#B7791F]/15">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F]">
+                  <Share2 className="w-4 h-4" />
+                  Invite a friend &amp; save
+                </div>
+                <p className="text-xs text-[#6E6468] dark:text-[#CFC3C7]">
+                  Share your code when a friend books a free trial or joins a class at Heinfinity English.
+                </p>
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#181417] px-3.5 py-2.5 font-mono text-base font-semibold tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
+                    {(linkedStudent || effectiveProfile)?.referralCode ||
+                      `HEIN${targetStudentId.slice(-4).toUpperCase()}`}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const code =
+                        (linkedStudent || effectiveProfile)?.referralCode ||
+                        `HEIN${targetStudentId.slice(-4).toUpperCase()}`;
+                      navigator.clipboard?.writeText(code).catch(() => undefined);
+                      setCopiedRef(true);
+                      setTimeout(() => setCopiedRef(false), 2000);
+                    }}
+                    className="hq-btn-primary text-xs shrink-0"
+                  >
+                    {copiedRef ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                    {copiedRef ? 'Copied!' : 'Copy code'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 hq-card p-5 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F]">
+                  <Sparkles className="w-4 h-4" />
+                  Your study badges
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {[
+                    {
+                      title: 'Great Attendance',
+                      sub: '90%+ classes joined',
+                      earned: attendanceRate >= 90 && attendance.length > 0,
+                    },
+                    {
+                      title: 'Unit Finisher',
+                      sub: 'Finish 1 unit',
+                      earned: progressSummary.completedCount >= 1,
+                    },
+                    {
+                      title: 'Quiz Star',
+                      sub: '80%+ quiz score',
+                      earned:
+                        quizAttempts.length > 0 &&
+                        quizAttempts.reduce((s, a) => s + a.scorePct, 0) / quizAttempts.length >= 80,
+                    },
+                    {
+                      title: 'Course Complete',
+                      sub: 'Earn certificate',
+                      earned: certificates.some((c) => !c.revoked),
+                    },
+                  ].map((b) => (
+                    <div
+                      key={b.title}
+                      className={`rounded-xl border p-3 text-center transition-all ${
+                        b.earned
+                          ? 'bg-[#FFF6E0] dark:bg-[#B7791F]/15 border-[#E6C56B] dark:border-[#B7791F]/50'
+                          : 'bg-[#FAF5F4] dark:bg-white/5 border-dashed border-[#EFE5E3] dark:border-white/15 opacity-60'
+                      }`}
+                    >
+                      <Award
+                        className={`w-5 h-5 mx-auto mb-1 ${
+                          b.earned ? 'text-[#8A1F31] dark:text-[#E0596F]' : 'text-[#6E6468]'
+                        }`}
+                      />
+                      <div className="text-xs font-semibold leading-tight">{b.title}</div>
+                      <div className="text-[11px] text-[#6E6468] dark:text-[#A89CA0] mt-0.5">
+                        {b.earned ? 'Earned' : b.sub}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: LESSONS & PRACTICE WEBSITES */}
+        {activeTab === 'lessons' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-semibold">Units & Interactive Lessons</h2>
+                <p className="text-xs sm:text-sm text-[#6E6468] dark:text-neutral-400">
+                  Slides and videos open right inside Heinfinity English. Practice websites record your best score automatically!
+                </p>
+              </div>
+              {myLevelIds.length > 1 && (
+                <div className="flex items-center gap-1.5">
+                  {myLevelIds.map((lvl) => (
+                    <button
+                      key={lvl}
+                      type="button"
+                      onClick={() => setSelectedLevelId(lvl)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                        activeLevelId === lvl
+                          ? 'bg-[#8A1F31] text-white border-[#1B1B1F]'
+                          : 'bg-white dark:bg-[#1F1A1D] border-[#1B1B1F] dark:border-[#2E272B]'
+                      }`}
+                    >
+                      Level {lvl}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Part 6A: Published Interactive Lessons from Content Studio */}
+            {(() => {
+              const stuClassIds = classes.map((c) => c.id);
+              const visibleLessons = publishedStudioLessons
+                .filter(
+                  (l) =>
+                    l.levelId === activeLevelId &&
+                    isContentVisibleToStudent(l, targetStudentId, stuClassIds, myLevelIds)
+                )
+                .sort((a, b) => a.unitNumber - b.unitNumber || (a.order || 0) - (b.order || 0));
+
+              if (visibleLessons.length === 0) return null;
+              return (
+                <section className="hq-card p-5 space-y-3.5">
+                  <div>
+                    <div className="text-xs font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
+                      Level {activeLevelId} Interactive Class Lessons
+                    </div>
+                    <h3 className="text-lg font-semibold">
+                      Step-by-step lessons ({visibleLessons.length})
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {visibleLessons.map((lesson) => {
+                      const prereq = checkPrerequisiteMet(
+                        lesson,
+                        targetStudentId,
+                        quizAttempts,
+                        submissions,
+                        viewedStudioLessonIds
+                      );
+                      const closed = isItemClosedForStudent(lesson.closeAt);
+                      return (
+                        <div
+                          key={lesson.id}
+                          className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] p-4 flex flex-col justify-between gap-3"
+                        >
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-medium text-[#8A1F31] dark:text-[#FF8FA3]">
+                              Unit {lesson.unitNumber} · {lesson.skill}
+                              {lesson.differentiationGroup ? ` · ${lesson.differentiationGroup}` : ''}
+                              {(() => {
+                                const dl = formatDeadlineInTimeZone(
+                                  lesson.dueAt,
+                                  userTimeZone,
+                                  schoolTimeZone
+                                );
+                                return dl ? ` · Due ${dl.localLabel}` : '';
+                              })()}
+                            </div>
+                            <div className="font-semibold text-sm sm:text-base">{lesson.title}</div>
+                            {lesson.summary && (
+                              <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                                {lesson.summary}
+                              </p>
+                            )}
+                            {!prereq.unlocked && prereq.reason && (
+                              <p className="text-xs text-[#9A5B13] font-medium pt-0.5">
+                                Locked: {prereq.reason}
+                              </p>
+                            )}
+                            {closed && (
+                              <p className="text-xs text-[#C4342D] font-medium pt-0.5">
+                                Closed (
+                                {formatDeadlineInTimeZone(
+                                  lesson.closeAt,
+                                  userTimeZone,
+                                  schoolTimeZone
+                                )?.localLabel || lesson.closeAt?.replace('T', ' ')}
+                                )
+                              </p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!prereq.unlocked || closed}
+                            onClick={() => {
+                              setActiveStudioLesson(lesson);
+                              if (!viewedStudioLessonIds.includes(lesson.id)) {
+                                const next = [...viewedStudioLessonIds, lesson.id];
+                                setViewedStudioLessonIds(next);
+                                try {
+                                  localStorage.setItem('hq_viewed_studio_lessons', JSON.stringify(next));
+                                } catch {
+                                  // ignore storage quota error
+                                }
+                              }
+                            }}
+                            className="hq-btn-primary text-xs self-start disabled:opacity-50"
+                          >
+                            <BookOpen className="w-3.5 h-3.5" />{' '}
+                            {!prereq.unlocked ? 'Locked' : closed ? 'Closed' : 'Open lesson'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })()}
+
+            {levelUnits.length === 0 ? (
+              <div className="hq-card p-6 text-sm text-[#6E6468] dark:text-neutral-400">
+                No units published for Level {activeLevelId} yet.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {levelUnits.map((unit) => {
+                  const items = lessonItems
+                    .filter(
+                      (li) =>
+                        li.levelId === unit.levelId &&
+                        li.unitNumber === unit.unitNumber &&
+                        (li.scope === 'level' || !li.classId || classes.some((c) => c.id === li.classId))
+                    )
+                    .sort((a, b) => a.order - b.order);
+
+                  const prog = unitProgress.find(
+                    (up) => up.levelId === unit.levelId && up.unit === unit.unitNumber
+                  );
+
+                  return (
+                    <section key={unit.id} className="hq-card p-5 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#EFE5E3] dark:border-[#2E272B]">
+                        <div>
+                          <div className="text-xs font-bold text-[#8A1F31] dark:text-[#E0596F]">
+                            {unit.levelId} · Unit {unit.unitNumber}
+                          </div>
+                          <h3 className="text-lg font-semibold">{unit.title}</h3>
+                          {unit.summary && (
+                            <p className="text-xs text-[#6E6468] dark:text-neutral-400 mt-0.5">
+                              {unit.summary}
+                            </p>
+                          )}
+                        </div>
+
+                        {prog ? (
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <StatusChip
+                              label={`${prog.completionPct}% done · Best ${prog.bestScorePct}%`}
+                              tone={prog.completionPct >= 100 ? 'success' : 'warning'}
+                            />
+                            {prog.firstCompletedAt && (
+                              <span className="text-[11px] text-[#6E6468] dark:text-neutral-400 tabular-nums">
+                                1st done: {prog.firstCompletedAt.slice(0, 10)}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <StatusChip label="Not started" tone="neutral" />
+                        )}
+                      </div>
+
+                      {items.length === 0 ? (
+                        <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                          Materials for Unit {unit.unitNumber} will be released soon.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {items.map((item) => {
+                            const Icon =
+                              item.type === 'Practice website'
+                                ? Globe
+                                : item.type === 'Video'
+                                ? Play
+                                : item.type === 'PDF-worksheet'
+                                ? FileText
+                                : BookOpen;
+
+                            return (
+                              <div
+                                key={item.id}
+                                className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF2EC]/55 dark:bg-[#181417] p-4 flex flex-col justify-between gap-3"
+                              >
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#8A1F31] dark:text-[#E0596F]">
+                                      <Icon className="w-3.5 h-3.5" />
+                                      {item.type}
+                                    </span>
+                                    {item.dueDate && (() => {
+                                      const dl = formatDeadlineInTimeZone(
+                                        item.dueDate,
+                                        userTimeZone,
+                                        schoolTimeZone
+                                      );
+                                      return (
+                                        <span className="text-[11px] font-semibold text-[#6E6468] dark:text-neutral-400 tabular-nums">
+                                          Due {dl ? dl.localLabel : item.dueDate}
+                                        </span>
+                                      );
+                                    })()}
+                                  </div>
+                                  <div className="font-bold text-sm leading-snug">{item.title}</div>
+                                  {item.instructions && (
+                                    <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                                      {item.instructions}
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {(() => {
+                                    const matchedPracticeQuiz =
+                                      (item.practiceSetId &&
+                                        levelLockedQuizzes.find((q) => q.id === item.practiceSetId)) ||
+                                      (item.lessonCode &&
+                                        levelLockedQuizzes.find((q) => q.lessonCode === item.lessonCode)) ||
+                                      null;
+                                    if (matchedPracticeQuiz) {
+                                      const rel = evaluatePracticeReleaseForClass({
+                                        quiz: matchedPracticeQuiz,
+                                        cohort: activeClass,
+                                        lessonDayNo: item.dayNo,
+                                      });
+                                      if (!rel.isVisible) return null;
+                                      const relLabel = rel.releaseDateIso
+                                        ? formatDeadlineInTimeZone(
+                                            `${rel.releaseDateIso}T09:00`,
+                                            userTimeZone,
+                                            schoolTimeZone
+                                          )?.localLabel || rel.releaseDateIso
+                                        : '';
+                                      return rel.isOpen ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (softLock.locked) {
+                                              setPaymentBanner(
+                                                'Quizzes are temporarily paused while an overdue invoice is pending.'
+                                              );
+                                              return;
+                                            }
+                                            setActiveQuiz(
+                                              stripQuizKeysForStudent({
+                                                ...matchedPracticeQuiz,
+                                                mode: 'practice',
+                                                displayMode: 'one_per_page',
+                                              })
+                                            );
+                                          }}
+                                          className="hq-btn-primary text-xs"
+                                        >
+                                          <Play className="w-3.5 h-3.5" />
+                                          Practise this lesson ({matchedPracticeQuiz.questions.length} Qs)
+                                        </button>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1.5 text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                                          <Lock className="w-3.5 h-3.5" />
+                                          Opens {relLabel}
+                                        </span>
+                                      );
+                                    }
+                                    return null;
+                                  })()}
+                                  {item.type === 'Slides' ||
+                                  item.type === 'Video' ||
+                                  item.type === 'Practice website' ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setActiveLesson(item)}
+                                      className={
+                                        item.type === 'Practice website'
+                                          ? 'hq-btn-primary text-xs w-full'
+                                          : 'hq-btn-secondary text-xs w-full'
+                                      }
+                                    >
+                                      {item.type === 'Practice website'
+                                        ? 'Open Practice (Auto-Tracked)'
+                                        : `View ${item.type}`}
+                                    </button>
+                                  ) : (
+                                    <a
+                                      href={item.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="hq-btn-ghost text-xs w-full"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5" />
+                                      Open {item.type}
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2B: QUIZZES & HOMEWORK (Phase 2 & Part 6A) */}
+        {activeTab === 'work' && (
+          <div className="space-y-6">
+            {/* Part 6A: Published 4-Skill Assessments & Multi-Section Tests */}
+            {(() => {
+              const stuClassIds = classes.map((c) => c.id);
+              const visibleAssessments = publishedStudioAssessments
+                .filter((a) =>
+                  isContentVisibleToStudent(a, targetStudentId, stuClassIds, myLevelIds)
+                )
+                .sort((a, b) => a.unitNumber - b.unitNumber || (a.order || 0) - (b.order || 0));
+
+              if (visibleAssessments.length === 0) return null;
+              return (
+                <div className="hq-card p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
+                        4-Skill Assessments &amp; Progress Tests
+                      </p>
+                      <h2 className="text-xl font-semibold">
+                        Assigned Tests &amp; Skill Tasks ({visibleAssessments.length})
+                      </h2>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {visibleAssessments.map((asm) => {
+                      const myAttempts = quizAttempts.filter((a) => a.quizId === asm.id);
+                      const bestPct = myAttempts.length
+                        ? Math.max(...myAttempts.map((a) => a.scorePct))
+                        : null;
+                      const attemptsExhausted =
+                        (asm.attemptsAllowed || 0) > 0 && myAttempts.length >= asm.attemptsAllowed;
+                      const prereq = checkPrerequisiteMet(
+                        asm,
+                        targetStudentId,
+                        quizAttempts,
+                        submissions,
+                        viewedStudioLessonIds
+                      );
+                      const closed = isItemClosedForStudent(asm.closeAt);
+
+                      return (
+                        <div
+                          key={asm.id}
+                          className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] p-4 flex flex-col justify-between gap-3"
+                        >
+                          <div className="space-y-1.5">
+                            <div className="text-[11px] font-medium text-[#8A1F31] dark:text-[#FF8FA3]">
+                              {asm.levelId} · Unit {asm.unitNumber} · {asm.sections.length} section
+                              {asm.sections.length !== 1 ? 's' : ''} · {asm.totalPoints} pts
+                              {asm.totalTimerMinutes > 0 ? ` · ${asm.totalTimerMinutes} min` : ''}
+                              {asm.examMode ? ' · Exam Mode' : ''}
+                              {asm.differentiationGroup ? ` · ${asm.differentiationGroup}` : ''}
+                            </div>
+                            <h3 className="font-semibold text-sm sm:text-base">{asm.title}</h3>
+                            {asm.instructions && (
+                              <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                                {asm.instructions}
+                              </p>
+                            )}
+                            {!prereq.unlocked && prereq.reason && (
+                              <p className="text-xs text-[#9A5B13] font-medium">
+                                Locked: {prereq.reason}
+                              </p>
+                            )}
+                            {(asm.releaseAt || asm.dueAt || asm.closeAt) && !closed && (() => {
+                              const dlOpen = formatDeadlineInTimeZone(
+                                asm.releaseAt,
+                                userTimeZone,
+                                schoolTimeZone
+                              );
+                              const dlDue = formatDeadlineInTimeZone(
+                                asm.dueAt,
+                                userTimeZone,
+                                schoolTimeZone
+                              );
+                              const dlClose = formatDeadlineInTimeZone(
+                                asm.closeAt,
+                                userTimeZone,
+                                schoolTimeZone
+                              );
+                              const parts = [
+                                dlOpen ? `Opens ${dlOpen.localLabel}` : '',
+                                dlDue ? `Due ${dlDue.localLabel}` : '',
+                                dlClose ? `Closes ${dlClose.localLabel}` : '',
+                              ].filter(Boolean);
+                              if (parts.length === 0) return null;
+                              return (
+                                <p className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
+                                  {parts.join(' · ')}
+                                </p>
+                              );
+                            })()}
+                            {closed && (
+                              <p className="text-xs text-[#C4342D] font-medium">
+                                Closed (
+                                {formatDeadlineInTimeZone(
+                                  asm.closeAt,
+                                  userTimeZone,
+                                  schoolTimeZone
+                                )?.localLabel || asm.closeAt?.replace('T', ' ')}
+                                )
+                              </p>
+                            )}
+                            {bestPct !== null && (
+                              <div className="text-xs font-semibold text-[#1E633D] dark:text-[#7BE0A8]">
+                                Best recorded score: {bestPct}%
+                              </div>
+                            )}
+                          </div>
+                          <div>
+                            <button
+                              type="button"
+                              disabled={
+                                softLock.locked ||
+                                isGuardian ||
+                                attemptsExhausted ||
+                                !prereq.unlocked ||
+                                closed
+                              }
+                              onClick={() => setActiveStudioAssessment(asm)}
+                              className="hq-btn-primary text-xs disabled:opacity-50"
+                            >
+                              <Play className="w-3.5 h-3.5" />
+                              {!prereq.unlocked
+                                ? 'Locked'
+                                : closed
+                                  ? 'Closed'
+                                  : attemptsExhausted
+                                    ? 'Attempt limit reached'
+                                    : asm.examMode
+                                      ? 'Start timed test'
+                                      : 'Start assessment'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Built-in Auto-Graded Quizzes */}
+            <div className="hq-card p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
+                    Instant Auto-Marked Quizzes
+                  </p>
+                  <h2 className="text-xl font-semibold">Available Quizzes ({availableQuizzes.length})</h2>
+                </div>
+                <StatusChip label="Feeds Continuous Work" tone="gold" />
+              </div>
+
+              {softLock.locked && (
+                <div className="rounded-xl border border-[#C4342D]/40 bg-[#C4342D]/10 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 font-bold text-[#9E1F19] dark:text-[#FF948E]">
+                    <Lock className="w-4 h-4 shrink-0" />
+                    <span>
+                      Quizzes are temporarily locked due to an overdue invoice. Your lessons stay open — upload payment proof to unlock quizzes.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('invoices')}
+                    className="hq-btn-primary text-xs"
+                  >
+                    Pay Overdue Invoice
+                  </button>
+                </div>
+              )}
+
+              {availableQuizzes.length === 0 ? (
+                <p className="text-sm text-[#6E6468] dark:text-neutral-400">
+                  No quizzes published for your level yet.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {availableQuizzes.map((qz) => {
+                    const myAttempts = quizAttempts.filter((a) => a.quizId === qz.id);
+                    const bestPct = myAttempts.length
+                      ? Math.max(...myAttempts.map((a) => a.scorePct))
+                      : null;
+                    return (
+                      <div
+                        key={qz.id}
+                        className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF2EC]/50 dark:bg-[#181417] p-4 flex flex-col justify-between gap-3"
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusChip label={qz.levelId} tone="crimson" />
+                            <StatusChip label={`Unit ${qz.unitNumber}`} tone="neutral" />
+                            <StatusChip label={`${qz.questions.length} Qs`} tone="gold" />
+                            {bestPct !== null && (
+                              <StatusChip
+                                label={`Best ${bestPct}%`}
+                                tone={bestPct >= 80 ? 'success' : bestPct >= 60 ? 'warning' : 'danger'}
+                              />
+                            )}
+                          </div>
+                          <h3 className="font-semibold text-sm sm:text-base">{qz.title}</h3>
+                          {qz.instructions && (
+                            <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                              {qz.instructions}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between pt-2 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+                          <span className="text-xs text-[#6E6468] dark:text-neutral-400">
+                            {myAttempts.length} attempt{myAttempts.length !== 1 ? 's' : ''}
+                          </span>
+                          {!isGuardian &&
+                            (softLock.locked ? (
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab('invoices')}
+                                className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl bg-[#C4342D]/15 text-[#9E1F19] dark:text-[#FF948E] border border-[#C4342D] text-xs font-bold cursor-pointer"
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                                Locked (Overdue)
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setActiveQuiz(qz)}
+                                className="hq-btn-primary text-xs"
+                              >
+                                {myAttempts.length > 0 ? 'Retake Quiz' : 'Start Quiz'}
+                              </button>
+                            ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Submit Writing / Speaking / Homework */}
+            {!isGuardian && (
+              <form onSubmit={handleCreateSubmission} className="hq-card p-5 sm:p-6 space-y-4">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
+                    Teacher Marking Queue
+                  </p>
+                  <h2 className="text-xl font-semibold">
+                    Submit Writing, Speaking, or Homework
+                  </h2>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Task Type</label>
+                    <select
+                      value={subType}
+                      onChange={(e) => setSubType(e.target.value as SubmissionAssessmentType)}
+                      className="hq-input text-xs"
+                    >
+                      <option value="Writing">Writing (20-pt Rubric)</option>
+                      <option value="Speaking">Speaking Voice/Video (20-pt Rubric)</option>
+                      <option value="Weekly Reflection">Weekly Reflection</option>
+                      <option value="Weekly Assignment">Weekly Assignment</option>
+                      <option value="Homework">Homework</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Class</label>
+                    <select
+                      value={subClassId || activeClass?.id || ''}
+                      onChange={(e) => setSubClassId(e.target.value)}
+                      className="hq-input text-xs"
+                    >
+                      {classes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.levelId} · {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Title / Prompt</label>
+                    <input
+                      type="text"
+                      required
+                      value={subTitle}
+                      onChange={(e) => setSubTitle(e.target.value)}
+                      placeholder={
+                        subType === 'Speaking'
+                          ? 'e.g. Unit 4 Voice Note — My Future Plans'
+                          : 'e.g. Unit 4 Essay — Online Learning'
+                      }
+                      className="hq-input text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-bold flex items-center gap-1.5">
+                      {subType === 'Speaking' ? (
+                        <>
+                          <Mic className="w-3.5 h-3.5 text-[#8A1F31]" />
+                          Speaking Notes / Transcript (Optional)
+                        </>
+                      ) : (
+                        <>
+                          <PenTool className="w-3.5 h-3.5 text-[#8A1F31]" />
+                          Write Your Response Here
+                        </>
+                      )}
+                    </label>
+                    <span className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F] tabular-nums">
+                      {countWords(subText)} words
+                    </span>
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={subText}
+                    onChange={(e) => setSubText(e.target.value)}
+                    placeholder={
+                      subType === 'Speaking'
+                        ? 'Add any speaking notes or questions for Teacher Hein...'
+                        : 'Type your essay, paragraph, or weekly reflection directly here...'
+                    }
+                    className="hq-input text-sm leading-relaxed"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold mb-1">
+                    {subType === 'Speaking'
+                      ? 'Voice Note / Video Link (Google Drive, Vocaroo, Loom, Telegram)'
+                      : 'Or Paste a Google Doc / Drive Link (Optional)'}
+                  </label>
+                  <input
+                    type="url"
+                    value={subLink}
+                    onChange={(e) => setSubLink(e.target.value)}
+                    placeholder="https://drive.google.com/..."
+                    className="hq-input text-xs"
+                  />
+                </div>
+
+                {workStatusMsg && (
+                  <div className="rounded-xl border border-[#2E8B57] bg-[#2E8B57]/12 px-4 py-2.5 text-xs font-bold text-[#1E633D] dark:text-[#7BE0A8]">
+                    {workStatusMsg}
+                  </div>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={submittingWork}
+                    className="hq-btn-primary disabled:opacity-50"
+                  >
+                    <Send className="w-4 h-4" />
+                    {submittingWork ? 'Submitting...' : 'Submit to Teacher'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* My Submissions & Approved Feedback */}
+            <div className="hq-card p-5 sm:p-6 space-y-4">
+              <h2 className="text-lg font-semibold">
+                My Submissions &amp; Teacher Feedback ({submissions.length})
+              </h2>
+              {submissions.length === 0 ? (
+                <p className="text-sm text-[#6E6468] dark:text-neutral-400">
+                  No writing or speaking submissions yet.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {[...submissions]
+                    .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
+                    .map((sub) => (
+                      <div
+                        key={sub.id}
+                        className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] p-4 space-y-2.5 bg-white dark:bg-[#1F1A1D]"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusChip label={sub.assessmentType} tone="crimson" />
+                            <StatusChip label={sub.className} tone="neutral" />
+                            <span className="font-semibold text-sm">{sub.title}</span>
+                          </div>
+                          <StatusChip
+                            label={
+                              sub.status === 'Graded'
+                                ? `Marked: ${sub.score}/${sub.maxScore}`
+                                : 'In Marking Queue'
+                            }
+                            tone={sub.status === 'Graded' ? 'success' : 'warning'}
+                          />
+                        </div>
+                        <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                          Submitted {formatMyanmarDateTime(sub.submittedAt)}
+                          {sub.wordCount ? ` · ${sub.wordCount} words` : ''}
+                        </p>
+                        {sub.status === 'Graded' && sub.approvedFeedback && (
+                          <div className="rounded-xl border border-[#2E8B57]/50 bg-[#2E8B57]/10 p-3.5 text-xs sm:text-sm space-y-1.5">
+                            <p className="font-semibold text-[#1E633D] dark:text-[#7BE0A8]">
+                              Teacher Approved Feedback:
+                            </p>
+                            <p className="leading-relaxed">{sub.approvedFeedback}</p>
+                            {sub.rubricScores && Object.keys(sub.rubricScores).length > 0 && (
+                              <div className="flex flex-wrap gap-2 pt-1">
+                                {Object.entries(sub.rubricScores).map(([k, v]) => (
+                                  <span
+                                    key={k}
+                                    className="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] text-[11px] font-bold capitalize"
+                                  >
+                                    {k}: {v}/5
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2C: GRADES, REPORT CARD & CERTIFICATE (Phase 2) */}
+        {activeTab === 'grades' && (
+          <div className="space-y-6">
+            {/* Weighted Summary Banner */}
+            <div className="hq-card p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
+                    CEFR {activeLevelId} Academic Standing
+                  </p>
+                  <h2 className="text-xl sm:text-2xl font-bold">
+                    Weighted Course Summary &amp; Official Certificate
+                  </h2>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {activeReportCard && (
+                    <button
+                      type="button"
+                      onClick={() => setViewingReport(activeReportCard)}
+                      className="hq-btn-secondary text-xs"
+                    >
+                      <Printer className="w-4 h-4" />
+                      Print A4 Report Card
+                    </button>
+                  )}
+                  {activeCertificate && (
+                    <button
+                      type="button"
+                      onClick={() => setViewingCert(activeCertificate)}
+                      className="hq-btn-primary text-xs"
+                    >
+                      <Award className="w-4 h-4" />
+                      Open Official Certificate
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* 5 KPI Weighting Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] p-3.5 bg-[#FFF2EC]/50 dark:bg-white/5">
+                  <div className="text-[11px] font-bold text-[#6E6468] dark:text-neutral-400">
+                    Continuous ({activeRubricConfig.weights.continuous}%)
+                  </div>
+                  <div className="text-2xl font-bold mt-1">
+                    {gradeSummary.continuousPct !== null ? `${gradeSummary.continuousPct}%` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] p-3.5 bg-[#FFF2EC]/50 dark:bg-white/5">
+                  <div className="text-[11px] font-bold text-[#6E6468] dark:text-neutral-400">
+                    Progress Tests ({activeRubricConfig.weights.progressTests}%)
+                  </div>
+                  <div className="text-2xl font-bold mt-1">
+                    {gradeSummary.progressTestsPct !== null ? `${gradeSummary.progressTestsPct}%` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] p-3.5 bg-[#FFF2EC]/50 dark:bg-white/5">
+                  <div className="text-[11px] font-bold text-[#6E6468] dark:text-neutral-400">
+                    Midterm ({activeRubricConfig.weights.midterm}%)
+                  </div>
+                  <div className="text-2xl font-bold mt-1">
+                    {gradeSummary.midtermPct !== null ? `${gradeSummary.midtermPct}%` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] p-3.5 bg-[#FFF2EC]/50 dark:bg-white/5">
+                  <div className="text-[11px] font-bold text-[#6E6468] dark:text-neutral-400">
+                    Final Exam ({activeRubricConfig.weights.final}%)
+                  </div>
+                  <div className="text-2xl font-bold mt-1">
+                    {gradeSummary.finalPct !== null ? `${gradeSummary.finalPct}%` : '—'}
+                  </div>
+                </div>
+                <div className="col-span-2 sm:col-span-1 rounded-2xl border border-[#8A1F31] ring-2 ring-[#8A1F31]/15 p-3.5 bg-[#8A1F31] text-white">
+                  <div className="text-[11px] font-bold text-[#FFD23F]">Weighted Total</div>
+                  <div className="text-2xl font-bold mt-1">{gradeSummary.weightedTotalPct}%</div>
+                  <div className="text-[11px] font-bold opacity-90">{gradeSummary.gradeLabel}</div>
+                </div>
+              </div>
+
+              {/* Certificate Unlock Status */}
+              <div
+                className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+                  activeCertificate || gradeSummary.certificateEligible
+                    ? 'border-[#2E8B57] bg-[#2E8B57]/12'
+                    : 'border-[#1B1B1F]/15 dark:border-white/15 bg-[#FFF2EC]/40 dark:bg-white/5'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <ShieldCheck
+                    className={`w-6 h-6 shrink-0 mt-0.5 ${
+                      activeCertificate || gradeSummary.certificateEligible
+                        ? 'text-[#2E8B57]'
+                        : 'text-[#6E6468]'
+                    }`}
+                  />
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-sm">
+                      {activeCertificate
+                        ? `Certificate Unlocked & Issued (${activeCertificate.id})`
+                        : gradeSummary.certificateEligible
+                          ? 'Certificate Requirements Met! Awaiting Teacher Issue'
+                          : 'Certificate of Completion Unlock Checklist'}
+                    </div>
+                    <p className="text-xs text-[#6E6468] dark:text-neutral-300">
+                      Requires Weighted Total ≥ {activeRubricConfig.passMarkPct}% ({gradeSummary.weightedTotalPct}%),
+                      Final Exam marked ({gradeSummary.finalMarked ? 'Done ✓' : 'Pending'}), and Attendance ≥{' '}
+                      {activeRubricConfig.minAttendancePct}% ({gradeSummary.attendancePct}%).
+                    </p>
+                  </div>
+                </div>
+                {activeCertificate && (
+                  <button
+                    type="button"
+                    onClick={() => setViewingCert(activeCertificate)}
+                    className="hq-btn-primary text-xs"
+                  >
+                    <Award className="w-4 h-4" />
+                    View &amp; Print A4 Certificate
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Detailed Marks List */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <div className="lg:col-span-7 hq-card p-5 space-y-3">
+                <h3 className="font-bold text-base">Recorded Scores &amp; Exams ({grades.length})</h3>
+                {grades.length === 0 ? (
+                  <p className="text-sm text-[#6E6468] dark:text-neutral-400">
+                    Your quiz marks, writing/speaking rubrics, and exam scores will appear here.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {[...grades]
+                      .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
+                      .map((g) => {
+                        const tone = getScoreTone(g.scorePct);
+                        return (
+                          <div
+                            key={g.id}
+                            className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] p-3.5 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <StatusChip label={g.assessmentType} tone="neutral" className="text-[10px] py-0 px-2" />
+                                  <span className="font-bold text-sm truncate">{g.title}</span>
+                                </div>
+                              </div>
+                              <StatusChip
+                                label={`${g.score}/${g.maxScore} (${g.scorePct}%)`}
+                                tone={tone === 'green' ? 'success' : tone === 'gold' ? 'warning' : 'danger'}
+                              />
+                            </div>
+                            {g.skillBreakdown && (
+                              <p className="text-[11px] text-[#6E6468] dark:text-neutral-400">
+                                5 Skills (/20): Listening {g.skillBreakdown.listening} · Reading{' '}
+                                {g.skillBreakdown.reading} · Grammar {g.skillBreakdown.grammar} ·
+                                Vocabulary {g.skillBreakdown.vocabulary} · Speaking{' '}
+                                {g.skillBreakdown.speaking}
+                              </p>
+                            )}
+                            {g.feedback && (
+                              <p className="text-xs text-[#6E6468] dark:text-neutral-300 italic">
+                                “{g.feedback}”
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+
+              {/* CEFR Can-Do Checklist */}
+              <div className="lg:col-span-5 hq-card p-5 space-y-3">
+                <h3 className="font-bold text-base">
+                  CEFR {activeLevelId} Can-Do Milestones
+                </h3>
+                <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                  Skills checked off by your teacher on your Heinfinity Report Card:
+                </p>
+                <div className="space-y-2">
+                  {activeRubricConfig.canDoStatements.map((stmt, idx) => {
+                    const achieved = activeReportCard?.achievedCanDos?.includes(stmt);
+                    return (
+                      <div
+                        key={idx}
+                        className={`rounded-xl border p-3 text-xs flex items-start gap-2.5 ${
+                          achieved
+                            ? 'border-[#2E8B57]/50 bg-[#2E8B57]/10'
+                            : 'border-[#1B1B1F]/10 dark:border-white/10'
+                        }`}
+                      >
+                        <CheckCircle2
+                          className={`w-4 h-4 shrink-0 mt-0.5 ${
+                            achieved ? 'text-[#2E8B57]' : 'text-[#6E6468]/40'
+                          }`}
+                        />
+                        <span className="font-medium">{stmt}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2D: INVOICES, MYANMAR PAYMENT PROOF & RECEIPTS (Phase 3) */}
+        {activeTab === 'invoices' && (
+          <div className="space-y-6">
+            {/* Summary Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="hq-card p-5">
+                <div className="text-xs font-bold text-[#6E6468] dark:text-neutral-400">
+                  Outstanding Balance (MMK)
+                </div>
+                <div
+                  className={`font-heading text-2xl mt-1 tabular-nums ${
+                    outstandingBalanceMmk > 0
+                      ? 'text-[#C4342D]'
+                      : 'text-[#2E8B57]'
+                  }`}
+                >
+                  {formatMmk(outstandingBalanceMmk)}
+                </div>
+                <div className="text-[11px] text-[#6E6468] dark:text-neutral-400 mt-0.5">
+                  {unpaidInvoicesCount} unpaid/open invoice{unpaidInvoicesCount !== 1 ? 's' : ''}
+                </div>
+              </div>
+              <div className="hq-card p-5">
+                <div className="text-xs font-bold text-[#6E6468] dark:text-neutral-400">
+                  Total Verified Paid (MMK)
+                </div>
+                <div className="font-heading text-2xl mt-1 tabular-nums text-[#2E8B57]">
+                  {formatMmk(totalPaidMmk)}
+                </div>
+                <div className="text-[11px] text-[#6E6468] dark:text-neutral-400 mt-0.5">
+                  Official receipts available for printing
+                </div>
+              </div>
+              <div className="hq-card p-5">
+                <div className="text-xs font-bold text-[#6E6468] dark:text-neutral-400 flex items-center gap-1.5">
+                  <Wallet className="w-3.5 h-3.5 text-[#8A1F31]" />
+                  Store Credit Balance
+                </div>
+                <div className="font-heading text-2xl mt-1 tabular-nums text-[#8A1F31] dark:text-[#E0596F]">
+                  {formatMmk(activeCreditMmk)}
+                </div>
+                <div className="text-[11px] text-[#6E6468] dark:text-neutral-400 mt-0.5">
+                  {activeCreditMmk > 0
+                    ? 'Ask Admin to apply to your next invoice'
+                    : 'No active store credit'}
+                </div>
+              </div>
+            </div>
+
+            {/* Invoices List */}
+            <div className="hq-card p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#E0596F]">
+                    Myanmar MMK Tuition Invoices
+                  </p>
+                  <h2 className="text-xl font-semibold">My Invoices ({invoices.length})</h2>
+                </div>
+                <span className="text-xs font-bold text-[#6E6468] dark:text-neutral-400">
+                  KBZPay · WavePay · AYA · CB · UAB · Bank Transfer
+                </span>
+              </div>
+
+              {invoices.length === 0 ? (
+                <p className="text-sm text-[#6E6468] dark:text-neutral-400">
+                  No invoices have been issued for this account yet.
+                </p>
+              ) : (
+                <div className="space-y-3.5">
+                  {[...invoices]
+                    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+                    .map((inv) => {
+                      const effectiveStatus = getEffectiveInvoiceStatus(inv);
+                      const daysOver = getInvoiceDaysOverdue(inv);
+                      const balanceDue = Math.max(0, inv.totalMmk - inv.paidAmountMmk);
+                      const canPay =
+                        !isGuardian &&
+                        ['Unpaid', 'Overdue', 'Partially paid'].includes(effectiveStatus) &&
+                        balanceDue > 0;
+                      const invPayments = payments.filter((p) => p.invoiceId === inv.id);
+                      const latestRejected = invPayments.find((p) => p.status === 'Rejected');
+
+                      return (
+                        <div
+                          key={inv.id}
+                          className={`rounded-2xl border p-4 space-y-3 ${
+                            effectiveStatus === 'Overdue'
+                              ? 'border-[#C4342D] bg-[#C4342D]/5'
+                              : 'border-[#1B1B1F]/20 dark:border-white/15 bg-[#FFF2EC]/40 dark:bg-[#181417]'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-sm font-bold text-[#8A1F31] dark:text-[#E0596F]">
+                                  {inv.invoiceNumber}
+                                </span>
+                                <StatusChip label={effectiveStatus} />
+                                {daysOver > 0 && (
+                                  <StatusChip label={`${daysOver}d overdue`} tone="danger" />
+                                )}
+                                {inv.levelId && <StatusChip label={inv.levelId} tone="neutral" />}
+                              </div>
+                              <div className="font-semibold text-sm sm:text-base">
+                                {inv.className || inv.courseTitle || 'Tuition Invoice'}
+                              </div>
+                              <div className="text-xs text-[#6E6468] dark:text-neutral-400 tabular-nums">
+                                {inv.pricePlan ? `${inv.pricePlan} · ` : ''}
+                                Due: <strong>{inv.dueDate}</strong>
+                                {inv.receiptNumber ? ` · Receipt: ${inv.receiptNumber}` : ''}
+                              </div>
+                            </div>
+
+                            <div className="text-left sm:text-right tabular-nums">
+                              <div className="text-xs text-[#6E6468] dark:text-neutral-400">
+                                Total: <strong>{formatMmk(inv.totalMmk)}</strong>
+                              </div>
+                              {inv.paidAmountMmk > 0 && (
+                                <div className="text-xs text-[#2E8B57] font-bold">
+                                  Paid: {formatMmk(inv.paidAmountMmk)}
+                                </div>
+                              )}
+                              {balanceDue > 0 && (
+                                <div className="font-heading text-lg text-[#8A1F31] dark:text-[#E0596F]">
+                                  Due: {formatMmk(balanceDue)}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Breakdown line if discount/credit applied */}
+                          {(inv.discountMmk > 0 || (inv.creditAppliedMmk || 0) > 0) && (
+                            <div className="text-xs text-[#6E6468] dark:text-neutral-300 flex flex-wrap gap-3 tabular-nums">
+                              <span>Subtotal: {formatMmk(inv.subtotalMmk)}</span>
+                              {inv.discountMmk > 0 && (
+                                <span className="text-[#2E8B57] font-semibold">
+                                  Discount{inv.couponCode ? ` (${inv.couponCode})` : ''}: −{formatMmk(inv.discountMmk)}
+                                </span>
+                              )}
+                              {(inv.creditAppliedMmk || 0) > 0 && (
+                                <span className="text-[#2E8B57] font-semibold">
+                                  Store Credit: −{formatMmk(inv.creditAppliedMmk || 0)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {latestRejected && effectiveStatus !== 'Proof submitted' && (
+                            <div className="rounded-xl border border-[#C4342D]/50 bg-[#C4342D]/10 px-3 py-2 text-xs text-[#9E1F19] dark:text-[#FF948E]">
+                              <strong>Previous proof rejected:</strong> {latestRejected.rejectionReason || 'Please re-upload a clear screenshot and transaction ID.'}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+                            <span className="text-[11px] text-[#6E6468] dark:text-neutral-400">
+                              Issued {formatMyanmarDate(inv.createdAt)}
+                              {inv.notes ? ` · ${inv.notes}` : ''}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {canPay && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPayingInvoice(inv)}
+                                  className="hq-btn-primary text-xs"
+                                >
+                                  <Upload className="w-4 h-4" />
+                                  Pay / Upload Proof
+                                </button>
+                              )}
+                              {effectiveStatus === 'Proof submitted' && (
+                                <span className="text-xs font-bold text-[#8A1F31] dark:text-[#E0596F]">
+                                  Proof submitted — awaiting verification
+                                </span>
+                              )}
+                              {(inv.paidAmountMmk > 0 || inv.status === 'Paid') && (
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingReceipt(inv)}
+                                  className="hq-btn-secondary text-xs"
+                                >
+                                  <Printer className="w-4 h-4" />
+                                  Receipt PDF
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+
+            {/* Payment Proof Submissions History */}
+            {payments.length > 0 && (
+              <div className="hq-card p-5 sm:p-6 space-y-3">
+                <h3 className="text-lg font-semibold">
+                  Submitted Payment Proofs ({payments.length})
+                </h3>
+                <div className="space-y-2.5">
+                  {[...payments]
+                    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+                    .map((p) => (
+                      <div
+                        key={p.id}
+                        className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] p-3.5 flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#1F1A1D]"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-bold text-[#8A1F31] dark:text-[#E0596F]">
+                              {p.invoiceNumber}
+                            </span>
+                            <StatusChip label={p.status} />
+                            <span className="font-semibold text-sm tabular-nums">
+                              {formatMmk(p.amountMmk)}
+                            </span>
+                          </div>
+                          <div className="text-xs text-[#6E6468] dark:text-neutral-400 tabular-nums">
+                            {p.method} · TxID: <strong className="font-mono">{p.transactionId}</strong> · Paid {p.paymentDate}
+                          </div>
+                          {p.status === 'Rejected' && p.rejectionReason && (
+                            <div className="text-xs text-[#C4342D] font-semibold">
+                              Rejection note: {p.rejectionReason}
+                            </div>
+                          )}
+                        </div>
+                        {p.receiptNumber && (
+                          <span className="font-mono text-xs font-bold text-[#2E8B57]">
+                            {p.receiptNumber}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: ATTENDANCE */}
+        {activeTab === 'attendance' && (
+          <div className="space-y-5">
+            <div className="hq-card p-5 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-semibold">My Attendance Record</h2>
+                <p className="text-xs sm:text-sm text-[#6E6468] dark:text-neutral-400">
+                  Pressing &quot;Join class&quot; from 15 min before to 10 min after start logs <strong>Present</strong>; after 10 min logs <strong>Late</strong>.
+                </p>
+              </div>
+              <div className="text-right">
+                <div className="text-xs font-semibold text-[#6E6468] dark:text-neutral-400">Overall Rate</div>
+                <div className="font-heading text-3xl text-[#2E8B57] tabular-nums">{attendanceRate}%</div>
+              </div>
+            </div>
+
+            {attendance.length === 0 ? (
+              <div className="hq-card p-6 text-sm text-[#6E6468] dark:text-neutral-400">
+                No attendance records yet. Join your next live class to log attendance automatically.
+              </div>
+            ) : (
+              <>
+                {/* Desktop Table */}
+                <div className="hidden md:block hq-card overflow-hidden">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-[#FFF2EC] dark:bg-[#181417] border-t border-[#EFE5E3] dark:border-[#2E272B] dark:border-[#363642] text-xs font-semibold">
+                      <tr>
+                        <th className="px-4 py-3">Date (MMT)</th>
+                        <th className="px-4 py-3">Class</th>
+                        <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3">Recorded By</th>
+                        <th className="px-4 py-3">Teacher Confirmed</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1B1B1F]/12 dark:divide-white/10">
+                      {[...attendance]
+                        .sort((a, b) => b.sessionDate.localeCompare(a.sessionDate))
+                        .map((rec) => (
+                          <tr key={rec.id} className="hover:bg-[#FFF2EC]/40 dark:hover:bg-white/5">
+                            <td className="px-4 py-3 font-mono font-semibold tabular-nums">{rec.sessionDate}</td>
+                            <td className="px-4 py-3 font-bold">{rec.className || rec.classId}</td>
+                            <td className="px-4 py-3">
+                              <StatusChip label={rec.status} />
+                            </td>
+                            <td className="px-4 py-3 text-xs text-[#6E6468] dark:text-neutral-400">
+                              {rec.source === 'auto-join' ? 'Auto Join-Class' : 'Teacher Update'}
+                            </td>
+                            <td className="px-4 py-3 text-xs font-semibold">
+                              {rec.confirmedByTeacher ? 'Confirmed' : 'Awaiting confirmation'}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Cards */}
+                <div className="md:hidden space-y-3">
+                  {[...attendance]
+                    .sort((a, b) => b.sessionDate.localeCompare(a.sessionDate))
+                    .map((rec) => (
+                      <div key={rec.id} className="hq-card p-4 flex items-center justify-between gap-3">
+                        <div>
+                          <div className="font-bold text-sm">{rec.className || rec.classId}</div>
+                          <div className="text-xs text-[#6E6468] dark:text-neutral-400 tabular-nums mt-0.5">
+                            {rec.sessionDate} · {rec.confirmedByTeacher ? 'Confirmed' : 'Auto check-in'}
+                          </div>
+                        </div>
+                        <StatusChip label={rec.status} />
+                      </div>
+                    ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* TAB 4: JOIN CLASS & PROFILE */}
+        {activeTab === 'profile' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Profile Details */}
+            <div className="hq-card p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold">
+                  {isGuardian ? 'Linked Student Profile' : 'My Student Profile'}
+                </h2>
+                <StatusChip label={linkedStudent?.referralCode || 'HEIN2026'} tone="gold" />
+              </div>
+
+              <form onSubmit={handleSaveProfile} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    value={isGuardian ? linkedStudent?.displayName || '' : editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    disabled={isGuardian}
+                    className="hq-input"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Google Email</label>
+                  <input
+                    type="email"
+                    value={linkedStudent?.email || effectiveProfile?.email || ''}
+                    disabled
+                    className="hq-input opacity-70"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Phone / Telegram</label>
+                    <input
+                      type="text"
+                      value={isGuardian ? linkedStudent?.phoneTelegram || '' : editPhone}
+                      onChange={(e) => setEditPhone(e.target.value)}
+                      disabled={isGuardian}
+                      placeholder="09xxxxxxxxx or @handle"
+                      className="hq-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold mb-1">City</label>
+                    <input
+                      type="text"
+                      value={isGuardian ? linkedStudent?.city || 'Yangon' : editCity}
+                      onChange={(e) => setEditCity(e.target.value)}
+                      disabled={isGuardian}
+                      placeholder="Yangon, Bangkok, Tokyo, New York..."
+                      list="hq-myanmar-cities-list"
+                      className="hq-input"
+                    />
+                    <datalist id="hq-myanmar-cities-list">
+                      {MYANMAR_CITIES.map((city) => (
+                        <option key={city} value={city} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+                {!isGuardian && (
+                  <CountryTimeZoneSelector
+                    value={editLocation}
+                    onChange={(next) => {
+                      setEditLocation(next);
+                      setEditCity(getCityLabelForTimeZone(next.timeZone));
+                    }}
+                    label="Country & time zone"
+                  />
+                )}
+                <div>
+                  <label className="block text-xs font-bold mb-1">Age Group</label>
+                  <select
+                    value={isGuardian ? linkedStudent?.ageGroup || 'Adult (18+)' : editAgeGroup}
+                    onChange={(e) => setEditAgeGroup(e.target.value)}
+                    disabled={isGuardian}
+                    className="hq-input"
+                  >
+                    <option value="Kids (Under 13)">Kids (Under 13)</option>
+                    <option value="Teen (13-17)">Teen (13–17)</option>
+                    <option value="Adult (18+)">Adult (18+)</option>
+                  </select>
+                </div>
+
+                {!isGuardian && (
+                  <div className="pt-2 flex items-center gap-3">
+                    <button type="submit" className="hq-btn-primary">
+                      Save Profile
+                    </button>
+                    {profileSavedMsg && (
+                      <span className="text-xs font-bold text-[#2E8B57]">{profileSavedMsg}</span>
+                    )}
+                  </div>
+                )}
+              </form>
+            </div>
+
+            {/* Right Column: Join Class with Code + Privacy Data Deletion */}
+            <div className="space-y-6">
+              {!isGuardian && (
+                <div className="hq-card p-6 space-y-4">
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="w-5 h-5 text-[#8A1F31]" />
+                    <h2 className="text-lg font-semibold">Join Another Class</h2>
+                  </div>
+                  <p className="text-xs sm:text-sm text-[#6E6468] dark:text-neutral-300">
+                    Enter a class join code from Teacher Hein (e.g. <code className="font-mono font-bold">A2-TEN-7K3Q</code>).
+                    If the class is full, you will be placed on the waitlist automatically.
+                  </p>
+                  <form onSubmit={handleJoinWithCode} className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={joinCodeInput}
+                      onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                      placeholder="B2-EVE-4M9P"
+                      className="hq-input font-mono uppercase tracking-wider flex-1"
+                      required
+                    />
+                    <button type="submit" disabled={joiningCode} className="hq-btn-secondary">
+                      {joiningCode ? 'Joining…' : 'Join Class'}
+                    </button>
+                  </form>
+                  {joinStatusMsg && (
+                    <div
+                      className={`text-xs font-bold px-3 py-2.5 rounded-xl border flex items-center gap-2 ${
+                        joinStatusMsg.type === 'ok'
+                          ? 'bg-[#2E8B57]/15 border-[#2E8B57] text-[#1E633D] dark:text-[#7BE0A8]'
+                          : 'bg-[#C4342D]/10 border-[#C4342D] text-[#C4342D]'
+                      }`}
+                    >
+                      {joinStatusMsg.type === 'ok' ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                      )}
+                      {joinStatusMsg.text}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Privacy & Delete My Data Request (Section N) */}
+              {!isGuardian && (
+                <div className="hq-card p-6 space-y-3">
+                  <div className="flex items-center gap-2 text-[#8A1F31] dark:text-[#E0596F]">
+                    <Shield className="w-5 h-5" />
+                    <h2 className="text-base font-semibold">Privacy & Data Control</h2>
+                  </div>
+                  <p className="text-xs text-[#6E6468] dark:text-neutral-300">
+                    Your account only stores minimum learning details. You can request removal of your personal data at any time.
+                  </p>
+                  {deleteRequested ? (
+                    <div className="text-xs font-bold text-[#2E8B57] bg-[#2E8B57]/15 border border-[#2E8B57] rounded-xl p-3">
+                      Your data deletion request has been logged for Teacher Hein to process.
+                    </div>
+                  ) : (
+                    <form onSubmit={handleDeletionRequest} className="space-y-2">
+                      <input
+                        type="text"
+                        value={deleteReason}
+                        onChange={(e) => setDeleteReason(e.target.value)}
+                        placeholder="Optional note (e.g. completed course)"
+                        className="hq-input text-xs"
+                      />
+                      <button type="submit" className="hq-btn-ghost text-xs text-[#C4342D] border-[#C4342D]">
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Request &quot;Delete My Data&quot;
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* PHASE 4: STUDENT / GUARDIAN SCHEDULE, MYANMAR HOLIDAYS & MAKE-UP REQUESTS */}
+        {activeTab === 'schedule' && effectiveProfile && (
+          <CalendarWorkspace
+            mode={isGuardian ? 'guardian' : 'student'}
+            currentUser={linkedStudent || effectiveProfile}
+            classes={classes}
+            sessions={sessions}
+            trialSlots={[]}
+            rescheduleRequests={rescheduleRequests}
+            holidays={publicSiteConfig.holidays}
+            schoolTimeZone={schoolTimeZone}
+            displayTimeZone={userTimeZone}
+            isDemoSandbox={useLocalDemo}
+            onDemoAddReschedule={(req) =>
+              setDemoData((prev) => ({
+                ...prev,
+                rescheduleRequests: [req, ...prev.rescheduleRequests],
+              }))
+            }
+            onToast={(msg) => setJoinBanner(msg)}
+          />
+        )}
+
+        {/* PHASE 4: STUDENT / GUARDIAN ANNOUNCEMENTS & DIRECT MESSAGES */}
+        {activeTab === 'comms' && effectiveProfile && (
+          <CommunicationWorkspace
+            mode={isGuardian ? 'guardian' : 'student'}
+            currentUser={effectiveProfile}
+            announcements={announcements.filter((a) => {
+              if (a.targetScope === 'all') return true;
+              if (a.targetScope === 'level') return Boolean(a.targetLevelId && myLevelIds.includes(a.targetLevelId));
+              if (a.targetScope === 'class') return Boolean(a.targetClassId && classes.some((c) => c.id === a.targetClassId));
+              if (a.targetScope === 'individual') return a.targetStudentId === targetStudentId;
+              return false;
+            })}
+            messages={messages}
+            classes={classes}
+            isDemoSandbox={useLocalDemo}
+            onDemoMarkAnnRead={(annId, uid) =>
+              setDemoData((prev) => ({
+                ...prev,
+                announcements: prev.announcements.map((a) =>
+                  a.id === annId && !a.readBy.includes(uid)
+                    ? { ...a, readBy: [...a.readBy, uid] }
+                    : a
+                ),
+              }))
+            }
+            onDemoAddMessage={(msg) =>
+              setDemoData((prev) => ({ ...prev, messages: [...prev.messages, msg] }))
+            }
+            onToast={(msg) => setJoinBanner(msg)}
+          />
+        )}
+      </div>
+
+      {/* Interactive Lesson & Practice Website Auto-Tracking Modal */}
+      {activeLesson && (
+        <LessonViewerModal
+          lesson={activeLesson}
+          studentName={displayName}
+          classNameLabel={activeClass?.name || `Level ${activeLesson.levelId}`}
+          allowedDomains={allowedDomains}
+          onClose={() => setActiveLesson(null)}
+          onPracticeProgress={handleSavePracticeProgress}
+          readOnly={isGuardian}
+        />
+      )}
+
+      {/* Phase 2 & Part 5B: Interactive Quiz & Test Runner Modal */}
+      {activeQuiz && (
+        <QuizRunnerModal
+          quiz={activeQuiz}
+          classId={activeClass?.id}
+          studentSeed={targetStudentId}
+          onClose={() => setActiveQuiz(null)}
+          onSubmitAttempt={(res) => handleQuizAttemptSubmit(activeQuiz, res)}
+        />
+      )}
+
+      {/* Part 6A: Published Interactive Lesson Modal */}
+      {activeStudioLesson && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3 sm:p-5">
+          <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
+                Heinfinity English · Interactive Lesson
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveStudioLesson(null)}
+                className="hq-btn-secondary text-xs"
+              >
+                Close lesson
+              </button>
+            </div>
+            <LessonBlockStudentView
+              lesson={activeStudioLesson}
+              quizzes={quizzes}
+              studentName={displayName}
+              classNameLabel={activeClass?.name || `Level ${activeStudioLesson.levelId}`}
+              allowedDomains={allowedDomains}
+              onLaunchQuiz={(qz) => {
+                setActiveStudioLesson(null);
+                setActiveQuiz(qz);
+              }}
+              onPracticeProgress={handleSavePracticeProgress}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Part 6A/6B: Published 4-Skill Assessment / Exam Mode Runner Modal (sanitized: no transcripts/model answers before release) */}
+      {activeStudioAssessment && (
+        <AssessmentStudentRunner
+          assessment={sanitizeAssessmentForStudent(activeStudioAssessment)}
+          studentName={displayName}
+          fullScreenModal
+          onClose={() => setActiveStudioAssessment(null)}
+          onSubmitAttempt={async (payload) => {
+            if (isGuardian || !effectiveProfile) return;
+            const cls =
+              classes.find((c) => c.levelId === activeStudioAssessment.levelId) || activeClass;
+            const now = new Date().toISOString();
+            const teacherReviewNeeded =
+              payload.writingResponses.length > 0 || payload.speakingResponses.length > 0;
+
+            if (useLocalDemo) {
+              const newAttempt: QuizAttempt = {
+                id: `qa_asm_${Date.now()}`,
+                quizId: activeStudioAssessment.id,
+                quizTitle: activeStudioAssessment.title,
+                studentId: targetStudentId,
+                studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+                guardianUid: linkedStudent?.guardianUid || '',
+                classId: cls?.id || 'general',
+                levelId: activeStudioAssessment.levelId,
+                mode: activeStudioAssessment.mode,
+                teacherIds: cls?.teacherIds || activeStudioAssessment.teacherIds || [],
+                answers: payload.answers,
+                score: payload.score,
+                maxScore: payload.maxScore,
+                scorePct: payload.scorePct,
+                teacherReviewNeeded,
+                status: teacherReviewNeeded ? 'Waiting for teacher' : 'Graded',
+                timeTakenSeconds: payload.timeTakenSeconds,
+                submittedAt: now,
+              };
+              const writingSubs: Submission[] = payload.writingResponses.map((w, idx) => ({
+                id: `sub_w_${Date.now()}_${idx}`,
+                quizId: activeStudioAssessment.id,
+                title: `${activeStudioAssessment.title} — ${w.sectionTitle}`,
+                studentId: targetStudentId,
+                studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+                guardianUid: linkedStudent?.guardianUid || '',
+                classId: cls?.id || 'general',
+                className: cls?.name || `Level ${activeStudioAssessment.levelId}`,
+                levelId: activeStudioAssessment.levelId,
+                teacherIds: cls?.teacherIds || activeStudioAssessment.teacherIds || [],
+                assessmentType: 'Writing',
+                contentText: w.text,
+                wordCount: w.wordCount,
+                rubricType: 'writing',
+                maxScore: w.maxPoints,
+                status: 'Submitted',
+                submittedAt: now,
+              }));
+              const speakingSubs: Submission[] = payload.speakingResponses.map((sp, idx) => ({
+                id: `sub_s_${Date.now()}_${idx}`,
+                quizId: activeStudioAssessment.id,
+                title: `${activeStudioAssessment.title} — ${sp.sectionTitle}`,
+                studentId: targetStudentId,
+                studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+                guardianUid: linkedStudent?.guardianUid || '',
+                classId: cls?.id || 'general',
+                className: cls?.name || `Level ${activeStudioAssessment.levelId}`,
+                levelId: activeStudioAssessment.levelId,
+                teacherIds: cls?.teacherIds || activeStudioAssessment.teacherIds || [],
+                assessmentType: 'Speaking',
+                contentText: sp.notes || sp.prompt,
+                linkUrl: sp.linkUrl,
+                rubricType: 'speaking',
+                maxScore: sp.maxPoints,
+                status: 'Submitted',
+                submittedAt: now,
+              }));
+              setDemoData((prev) => ({
+                ...prev,
+                quizAttempts: [newAttempt, ...(prev.quizAttempts || [])],
+                submissions: [...writingSubs, ...speakingSubs, ...(prev.submissions || [])],
+              }));
+              return;
+            }
+
+            await submitQuizAttempt({
+              attempt: {
+                quizId: activeStudioAssessment.id,
+                quizTitle: activeStudioAssessment.title,
+                studentId: targetStudentId,
+                studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+                guardianUid: linkedStudent?.guardianUid || '',
+                classId: cls?.id || 'general',
+                levelId: activeStudioAssessment.levelId,
+                unitNumber: activeStudioAssessment.unitNumber,
+                skill: activeStudioAssessment.skill,
+                mode: activeStudioAssessment.mode,
+                teacherIds: cls?.teacherIds || activeStudioAssessment.teacherIds || [],
+                answers: payload.answers,
+                score: payload.score,
+                maxScore: payload.maxScore,
+                scorePct: payload.scorePct,
+                teacherReviewNeeded,
+                status: teacherReviewNeeded ? 'Waiting for teacher' : 'Graded',
+                timeTakenSeconds: payload.timeTakenSeconds,
+              },
+              className: cls?.name || `Level ${activeStudioAssessment.levelId}`,
+              countsTowardGrade: activeStudioAssessment.countsTowardGrade,
+            });
+
+            for (const w of payload.writingResponses) {
+              await createSubmission({
+                quizId: activeStudioAssessment.id,
+                title: `${activeStudioAssessment.title} — ${w.sectionTitle}`,
+                studentId: targetStudentId,
+                studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+                guardianUid: linkedStudent?.guardianUid || '',
+                classId: cls?.id || 'general',
+                className: cls?.name || `Level ${activeStudioAssessment.levelId}`,
+                levelId: activeStudioAssessment.levelId,
+                teacherIds: cls?.teacherIds || activeStudioAssessment.teacherIds || [],
+                assessmentType: 'Writing',
+                contentText: w.text,
+                wordCount: w.wordCount,
+                rubricType: 'writing',
+                maxScore: w.maxPoints,
+              });
+            }
+            for (const sp of payload.speakingResponses) {
+              await createSubmission({
+                quizId: activeStudioAssessment.id,
+                title: `${activeStudioAssessment.title} — ${sp.sectionTitle}`,
+                studentId: targetStudentId,
+                studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+                guardianUid: linkedStudent?.guardianUid || '',
+                classId: cls?.id || 'general',
+                className: cls?.name || `Level ${activeStudioAssessment.levelId}`,
+                levelId: activeStudioAssessment.levelId,
+                teacherIds: cls?.teacherIds || activeStudioAssessment.teacherIds || [],
+                assessmentType: 'Speaking',
+                contentText: sp.notes || sp.prompt,
+                linkUrl: sp.linkUrl,
+                rubricType: 'speaking',
+                maxScore: sp.maxPoints,
+              });
+            }
+          }}
+        />
+      )}
+
+      {/* Phase 2: A4 Printable Report Card */}
+      {viewingReport && (
+        <PrintableReportCard
+          report={viewingReport}
+          rubricConfig={activeRubricConfig}
+          onClose={() => setViewingReport(null)}
+        />
+      )}
+
+      {/* Phase 2: A4 Printable Certificate */}
+      {viewingCert && (
+        <PrintableCertificate
+          certificate={viewingCert}
+          onClose={() => setViewingCert(null)}
+        />
+      )}
+
+      {/* Phase 3 & Part B: Myanmar + Optional International Payment Proof Modal */}
+      {payingInvoice && (
+        <PaymentProofModal
+          invoice={payingInvoice}
+          financeSettings={financeSettings}
+          generalSettings={generalSettings}
+          studentCountry={linkedStudent?.country || effectiveProfile?.country || 'MM'}
+          onSubmit={(payload) => handleSubmitPaymentProof(payingInvoice, payload)}
+          onClose={() => setPayingInvoice(null)}
+        />
+      )}
+
+      {/* Phase 3: Printable A4 Payment Receipt */}
+      {viewingReceipt && (
+        <PrintableReceipt
+          invoice={viewingReceipt}
+          payments={payments}
+          onClose={() => setViewingReceipt(null)}
+        />
+      )}
+    </Layout>
+  );
+};

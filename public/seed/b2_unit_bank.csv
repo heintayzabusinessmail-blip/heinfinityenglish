@@ -1,0 +1,581 @@
+﻿question_id,set_title,level,unit,skill,type,group_id,passage_or_transcript,question,option_A,option_B,option_C,option_D,option_E,option_F,correct,accepted_answers,points,partial_credit,time_limit_sec,max_plays,word_limit,rubric,media_url,hint,explanation,tags,difficulty
+B2-U1-001,B2 Unit 1 Grammar,B2,1,Grammar,multiple_choice,,,Look! The children ___ in the garden again.,play,are playing,have played,played,,,B,,1,,,,,,,,Action happening now.,present continuous,easy
+B2-U1-002,B2 Unit 1 Grammar,B2,1,Grammar,multiple_choice,,,My grandfather ___ as a doctor for 40 years before he retired.,worked,has worked,was working,is working,,,A,,1,,,,,,,,Finished period in the past.,past simple,medium
+B2-U1-003,B2 Unit 1 Grammar,B2,1,Grammar,multiple_choice,,,"When I arrived at the party, most people ___ home.",went,have gone,had gone,were going,,,C,,1,,,,,,,,They left before I arrived.,past perfect,medium
+B2-U1-004,B2 Unit 1 Grammar,B2,1,Grammar,fill_blank,,,Water ___ (boil) at 100 degrees Celsius.,,,,,,,,boils,1,,,,,,,,General truth.,present simple,easy
+B2-U1-005,B2 Unit 1 Grammar,B2,1,Grammar,fill_blank,,,I ___ (know) Thida since we were at primary school.,,,,,,,,have known|'ve known,1,,,,,,,,Know is a state verb: no continuous form.,present perfect;state verbs,medium
+B2-U1-006,B2 Unit 1 Grammar,B2,1,Grammar,fill_blank,,,"While she ___ (study) abroad, she ___ (meet) her future business partner.",,,,,,,,was studying||met,2,yes,,,,,,,,past continuous;past simple,medium
+B2-U1-007,B2 Unit 1 Grammar,B2,1,Grammar,error_correction,,,Find and correct the mistake: I am thinking this is a great idea.,,,,,,,am thinking,think,1,,,,,,,,Think = believe (a state): use the simple form.,state verbs,hard
+B2-U1-008,B2 Unit 1 Grammar,B2,1,Grammar,multiple_choice,,,___ wrote this inspiring speech?,Who did,Who,Whom did,Who does,,,B,,1,,,,,,,,Subject question: no auxiliary.,subject questions,medium
+B2-U1-009,B2 Unit 1 Grammar,B2,1,Grammar,multiple_choice,,,Choose the best negative question to show surprise: You've never tried durian?,Haven't you ever tried durian?,Didn't you never try durian?,You haven't tried never durian?,Don't you have tried durian?,,,A,,1,,,,,,,,,negative questions,medium
+B2-U1-010,B2 Unit 1 Grammar,B2,1,Grammar,multiple_choice,,,Could you tell me ___?,where is the station,where the station is,where does the station is,the station where is,,,B,,1,,,,,,,,Indirect questions use statement word order.,indirect questions,medium
+B2-U1-011,B2 Unit 1 Grammar,B2,1,Grammar,ordering,,,Put the words in order to make a question.,Who,are,you,waiting,for?,,,,1,,,,,,,,Who are you waiting for?,questions;prepositions,medium
+B2-U1-012,B2 Unit 1 Grammar,B2,1,Grammar,fill_blank,,,Do you know what time the course ___ (start)?,,,,,,,,starts,1,,,,,,,,Statement word order: no do/does.,indirect questions,medium
+B2-U1-013,B2 Unit 1 Grammar,B2,1,Grammar,error_correction,,,Find and correct the mistake: Can you tell me where does she live?,,,,,,,does she live,she lives,1,,,,,,,,,indirect questions,hard
+B2-U1-014,B2 Unit 1 Grammar,B2,1,Grammar,multiple_choice,,,___ of these two books would you recommend?,What,Which,Who,How,,,B,,1,,,,,,,,Which = choice from a limited group.,which vs what,medium
+B2-U1-015,B2 Unit 1 Grammar,B2,1,Grammar,multiple_choice,,,He ___ to work by bike every day.,goes,is going,has gone,went,,,A,,1,,,,,,,,,present simple,easy
+B2-U1-016,B2 Unit 1 Grammar,B2,1,Grammar,fill_blank,,,___ you ever ___ (meet) a famous person?,,,,,,,,Have||met,2,yes,,,,,,,,present perfect questions,medium
+B2-U1-017,B2 Unit 1 Grammar,B2,1,Grammar,fill_blank,,,"Which ___ (do) you prefer, tea or coffee?",,,,,,,,do,1,,,,,,,,,which questions,medium
+B2-U1-018,B2 Unit 1 Vocabulary,B2,1,Vocabulary,multiple_choice,,,She never gives up until she reaches her goal. She is very ___.,naive,determined,arrogant,sensitive,,,B,,1,,,,,,,,,character adjectives,easy
+B2-U1-019,B2 Unit 1 Vocabulary,B2,1,Vocabulary,multiple_choice,,,He thinks he is better than everyone else. He's so ___.,loyal,motivated,arrogant,passionate,,,C,,1,,,,,,,,,character adjectives,easy
+B2-U1-020,B2 Unit 1 Vocabulary,B2,1,Vocabulary,multiple_choice,,,My friend always believes things will turn out well. She is very ___.,optimistic,stubborn,respected,sensitive,,,A,,1,,,,,,,,,character adjectives,medium
+B2-U1-021,B2 Unit 1 Vocabulary,B2,1,Vocabulary,categorise,,,Is each adjective usually positive or negative?,loyal => Positive,arrogant => Negative,passionate => Positive,naive => Negative,respected => Positive,stubborn => Negative,,,6,yes,,,,,,,,character adjectives,medium
+B2-U1-022,B2 Unit 1 Vocabulary,B2,1,Vocabulary,matching,,,Match the phrases with their meanings.,give up => stop trying,have a go at => try something,keep it up => continue doing well,drop out => leave before the end,work out => be successful in the end,,,,5,yes,,,,,,,,trying and succeeding,medium
+B2-U1-023,B2 Unit 1 Vocabulary,B2,1,Vocabulary,fill_blank,,,"I ___ to finish the marathon, even though my legs hurt.",,,,,,,,managed,1,,,,,,,,manage to + infinitive,trying and succeeding,medium
+B2-U1-024,B2 Unit 1 Vocabulary,B2,1,Vocabulary,fill_blank,,,"Learning a language takes time, so you need to make an ___ every day.",,,,,,,,effort,1,,,,,,,,,trying and succeeding,medium
+B2-U1-025,B2 Unit 1 Vocabulary,B2,1,Vocabulary,word_formation,,,Her ___ to help others made everyone admire her. (DETERMINE),,,,,,,,determination,1,,,,,,,,,word formation,medium
+B2-U1-026,B2 Unit 1 Vocabulary,B2,1,Vocabulary,word_formation,,,He is a highly ___ scientist. Everyone listens to him. (RESPECT),,,,,,,,respected,1,,,,,,,,,word formation,medium
+B2-U1-027,B2 Unit 1 Vocabulary,B2,1,Vocabulary,fill_blank,,,Volunteers can really make a ___ to their community.,,,,,,,,difference,1,,,,,,,,,wordpower make,medium
+B2-U1-028,B2 Unit 1 Vocabulary,B2,1,Vocabulary,multiple_choice,,,I can't make ___ of these instructions. They're too confusing.,sense,difference,friends,up,,,A,,1,,,,,,,,,wordpower make,medium
+B2-U1-029,B2 Unit 1 Vocabulary,B2,1,Vocabulary,fill_blank,,,I haven't made ___ my mind yet. I'll decide tomorrow.,,,,,,,,up,1,,,,,,,,,wordpower make,medium
+B2-U1-030,B2 Unit 1 Vocabulary,B2,1,Vocabulary,fill_blank,,,Thank you for your help. You are a very ___ friend. I can always trust you.,,,,,,,,loyal,1,,,,,,,,,character adjectives,medium
+B2-U1-031,B2 Unit 1 Vocabulary,B2,1,Vocabulary,multiple_choice,,,She's very ___. She gets upset easily when people criticise her.,sensitive,self-confident,ambitious,stubborn,,,A,,1,,,,,,,,,character adjectives,medium
+B2-U1-032,B2 Unit 1 Vocabulary,B2,1,Vocabulary,word_formation,,,Teaching is my ___. I love it. (PASSIONATE),,,,,,,,passion,1,,,,,,,,,word formation,medium
+B2-U1-033,B2 Unit 1 Pronunciation,B2,1,Pronunciation,multiple_choice,,,"Where is the main stress in ""passionate""?",PAS-sion-ate,pas-SION-ate,pas-sion-ATE,,,,A,,1,,,,,,,,,word stress,medium
+B2-U1-034,B2 Unit 1 Pronunciation,B2,1,Pronunciation,multiple_choice,,,"Which word has the same ""e"" sound as ""slept""?",serve,helpful,revise,prefer,,,B,,1,,,,,,,,,the letter e,medium
+B2-U1-035,B2 Unit 1 Pronunciation,B2,1,Pronunciation,multiple_choice,,,"Where is the main stress in ""inspiring""?",IN-spir-ing,in-SPIR-ing,in-spir-ING,,,,B,,1,,,,,,,,,word stress,medium
+B2-U1-036,B2 Unit 1 Pronunciation,B2,1,Pronunciation,multiple_choice,,,"Which word has the same ""e"" sound as ""prefer""?",serve,desire,women,slept,,,A,,1,,,,,,,,,the letter e,medium
+B2-U1-037,B2 Unit 1 Communication,B2,1,Communication,multiple_choice,,,Which phrase is best to check that someone understands your instructions?,Is that clear so far?,Must be off now.,Talk to you later.,I really must go.,,,A,,1,,,,,,,,,checking understanding,medium
+B2-U1-038,B2 Unit 1 Communication,B2,1,Communication,multiple_choice,,,Which phrase politely ends a conversation?,"Sorry, I really must go now.",Does that make sense?,"So, first you…",Have you got that?,,,A,,1,,,,,,,,,breaking off a conversation,medium
+B2-U1-039,B2 Unit 1 Communication,B2,1,Communication,multiple_choice,,,A: 'So you press this button first.' B: '___',"Sorry, could you go over that again?",Must be off now.,Talk later.,Can't talk now.,,,A,,1,,,,,,,,,checking understanding,medium
+B2-U1-040,B2 Unit 1 Communication,B2,1,Communication,multiple_choice,,,Which phrase checks the other person has understood?,Do you see what I mean?,I see.,Never mind.,Same here.,,,A,,1,,,,,,,,,explaining a process,medium
+B2-U1-041,B2 Unit 1 Communication,B2,1,Communication,multiple_choice,,,Which phrase is best when you start explaining a process?,The first thing you need to do is…,Must be off now.,See you.,Is that right?,,,A,,1,,,,,,,,,explaining a process,medium
+B2-U1-042,B2 Unit 1 Communication,B2,1,Communication,multiple_choice,,,Which reply shows you did NOT understand?,"Sorry, I'm not with you.",Got it.,That makes sense.,"OK, clear.",,,A,,1,,,,,,,,,checking understanding,medium
+B2-U1-043,B2 Unit 1 Reading,B2,1,Reading,reading_passage,U1READ,"The teacher who never stopped learning
+
+1 When Daw Nwe opened a small reading room in her village in 2012, she had only forty books and two plastic chairs. Most of the books were old and some were missing pages.
+
+2 She had worked as a primary school teacher for fifteen years, and she had noticed that many children stopped reading after they left school. ""They could read, but they had nothing to read,"" she explains.
+
+3 At first, very few people came. So she started a Saturday story club and asked older students to read aloud to younger ones. Within a year, the room was full every weekend.
+
+4 Today the reading room has more than 3,000 books, most of them donated by people from the city. Daw Nwe is now training other teachers to open similar rooms in nearby villages. ""I am still learning every day,"" she says.",Read the text and answer the questions.,,,,,,,,,1,,900,,,,,,,reading,medium
+B2-U1-044,B2 Unit 1 Reading,B2,1,Reading,true_false_ng,U1READ,,Daw Nwe started the reading room with a lot of books.,,,,,,,FALSE,,1,,,,,,,,,reading;TFNG,medium
+B2-U1-045,B2 Unit 1 Reading,B2,1,Reading,true_false_ng,U1READ,,She had been a teacher before she opened the reading room.,,,,,,,TRUE,,1,,,,,,,,,reading;TFNG,medium
+B2-U1-046,B2 Unit 1 Reading,B2,1,Reading,true_false_ng,U1READ,,The government paid for the new books.,,,,,,,NOT GIVEN,,1,,,,,,,,,reading;TFNG,medium
+B2-U1-047,B2 Unit 1 Reading,B2,1,Reading,multiple_choice,U1READ,,"Why did children stop reading, according to Daw Nwe?",They were too busy.,They had no books to read.,They could not read.,They preferred games.,,,B,,1,,,,,,,,,reading;detail,medium
+B2-U1-048,B2 Unit 1 Reading,B2,1,Reading,short_answer,U1READ,,Who read stories to the younger children?,,,,,,,,older students|the older students,1,,,,,,,No more than three words.,,reading;short answer,medium
+B2-U1-049,B2 Unit 1 Writing,B2,1,Writing,writing,,,"Write an article (180-220 words) for a school website called ""Someone who inspires me"". Say who the person is, what they have done and how they have influenced you.",,,,,,,,,20,,2400,,180-220,"Writing B2 (Content 5, Organisation 5, Language 5, Accuracy 5)",,,,article;review of tenses,medium
+B2-U1-050,B2 Unit 1 Speaking,B2,1,Speaking,speaking,,,Talk for 1-2 minutes about a challenge you once set yourself. What was it? Did you manage to do it? What did you learn?,,,,,,,,,20,,120,,,"Speaking B2 (Fluency 5, Grammar 5, Vocabulary 5, Pronunciation 5)",,Preparation time: 60 seconds,,long turn;trying and succeeding,medium
+B2-U2-001,B2 Unit 2 Grammar,B2,2,Grammar,multiple_choice,,,We ___ along the river when we saw the crocodile.,walked,were walking,had walked,have walked,,,B,,1,,,,,,,,Background action in progress.,narrative tenses,medium
+B2-U2-002,B2 Unit 2 Grammar,B2,2,Grammar,multiple_choice,,,"By the time the rescue team arrived, the climbers ___ for two days.",waited,were waiting,had been waiting,have waited,,,C,,1,,,,,,,,,past perfect continuous,medium
+B2-U2-003,B2 Unit 2 Grammar,B2,2,Grammar,fill_blank,,,I realised I ___ (leave) my phone at the hotel.,,,,,,,,had left|'d left,1,,,,,,,,,past perfect,medium
+B2-U2-004,B2 Unit 2 Grammar,B2,2,Grammar,fill_blank,,,The sun ___ (shine) and birds ___ (sing) when we set off.,,,,,,,,was shining||were singing,2,yes,,,,,,,,past continuous;narrative tenses,medium
+B2-U2-005,B2 Unit 2 Grammar,B2,2,Grammar,error_correction,,,"Find and correct the mistake: When I got to the station, the train already left.",,,,,,,already left,had already left,1,,,,,,,,,past perfect,hard
+B2-U2-006,B2 Unit 2 Grammar,B2,2,Grammar,multiple_choice,,,I'll call you as soon as I ___ at the camp.,will arrive,arrive,arrived,am arriving,,,B,,1,,,,,,,,"After as soon as / when / until, use the present.",future time clauses,medium
+B2-U2-007,B2 Unit 2 Grammar,B2,2,Grammar,multiple_choice,,,"If it ___ tomorrow, we will cancel the hike.",will rain,rains,rained,is going to rain,,,B,,1,,,,,,,,,first conditional,medium
+B2-U2-008,B2 Unit 2 Grammar,B2,2,Grammar,fill_blank,,,Don't go swimming until the lifeguard ___ (say) it's safe.,,,,,,,,says,1,,,,,,,,,future time clauses,medium
+B2-U2-009,B2 Unit 2 Grammar,B2,2,Grammar,multiple_choice,,,You won't get lost ___ you follow the map carefully.,unless,provided that,until,in case,,,B,,1,,,,,,,,Provided that = only if.,conditionals,medium
+B2-U2-010,B2 Unit 2 Grammar,B2,2,Grammar,multiple_choice,,,Take some water ___ you get thirsty.,if,unless,in case,until,,,C,,1,,,,,,,,In case = as a precaution.,in case,medium
+B2-U2-011,B2 Unit 2 Grammar,B2,2,Grammar,error_correction,,,Find and correct the mistake: I'll wait here until you will come back.,,,,,,,will come,come,1,,,,,,,,,future time clauses,hard
+B2-U2-012,B2 Unit 2 Grammar,B2,2,Grammar,ordering,,,Put the words in order.,Unless,you,"hurry,",you,will,miss,,,1,,,,,,,,"Unless you hurry, you will miss the boat.",unless,medium
+B2-U2-013,B2 Unit 2 Grammar,B2,2,Grammar,multiple_choice,,,I'll text you when I ___ home.,get,will get,got,am getting,,,A,,1,,,,,,,,,future time clauses,medium
+B2-U2-014,B2 Unit 2 Grammar,B2,2,Grammar,multiple_choice,,,She ___ for an hour when the bus finally came.,waited,was waiting,had been waiting,has waited,,,C,,1,,,,,,,,,past perfect continuous,medium
+B2-U2-015,B2 Unit 2 Grammar,B2,2,Grammar,fill_blank,,,"If you ___ (not / hurry), you will miss the flight.",,,,,,,,don't hurry|do not hurry,1,,,,,,,,,first conditional,medium
+B2-U2-016,B2 Unit 2 Grammar,B2,2,Grammar,fill_blank,,,We had just ___ (sit) down when the phone rang.,,,,,,,,sat,1,,,,,,,,,past perfect,medium
+B2-U2-017,B2 Unit 2 Vocabulary,B2,2,Vocabulary,matching,,,Match the expressions with get to their meanings.,get over something => recover from it,get rid of => throw away or remove,get on someone's nerves => annoy them,get away => escape,get carried away => become too excited,,,,5,yes,,,,,,,,expressions with get,medium
+B2-U2-018,B2 Unit 2 Vocabulary,B2,2,Vocabulary,multiple_choice,,,It took her months to ___ the shock of the accident.,get over,get away,get rid of,get across,,,A,,1,,,,,,,,,expressions with get,medium
+B2-U2-019,B2 Unit 2 Vocabulary,B2,2,Vocabulary,fill_blank,,,Please get straight to the ___. We don't have much time.,,,,,,,,point,1,,,,,,,,,expressions with get,medium
+B2-U2-020,B2 Unit 2 Vocabulary,B2,2,Vocabulary,multiple_choice,,,The tiger is an ___ species. There are very few left in the wild.,endangered,extinct,natural,protected,,,A,,1,,,,,,,,,animals and the environment,medium
+B2-U2-021,B2 Unit 2 Vocabulary,B2,2,Vocabulary,multiple_choice,,,Dinosaurs became ___ millions of years ago.,rare,at risk,extinct,endangered,,,C,,1,,,,,,,,,animals and the environment,easy
+B2-U2-022,B2 Unit 2 Vocabulary,B2,2,Vocabulary,fill_blank,,,"The forest is the bears' natural ___, so we must protect it.",,,,,,,,habitat,1,,,,,,,,,animals and the environment,medium
+B2-U2-023,B2 Unit 2 Vocabulary,B2,2,Vocabulary,word_formation,,,Many animals are now at risk because of the ___ of their habitats. (DESTROY),,,,,,,,destruction,1,,,,,,,,,word formation,medium
+B2-U2-024,B2 Unit 2 Vocabulary,B2,2,Vocabulary,categorise,,,Is it about danger to animals or protection of animals?,endangered => Danger,protected => Protection,at risk => Danger,conservation => Protection,hunt => Danger,national park => Protection,,,6,yes,,,,,,,,animals and the environment,medium
+B2-U2-025,B2 Unit 2 Vocabulary,B2,2,Vocabulary,fill_blank,,,I'm so tired. I can't ___ cooking tonight.,,,,,,,,face,1,,,,,,,,,wordpower face,medium
+B2-U2-026,B2 Unit 2 Vocabulary,B2,2,Vocabulary,multiple_choice,,,"When she heard the news, her face ___.",fell,dropped,broke,went,,,A,,1,,,,,,,,,wordpower face,medium
+B2-U2-027,B2 Unit 2 Vocabulary,B2,2,Vocabulary,fill_blank,,,"If you don't like his idea, say it to his ___.",,,,,,,,face,1,,,,,,,,,wordpower face,medium
+B2-U2-028,B2 Unit 2 Vocabulary,B2,2,Vocabulary,multiple_choice,,,The hikers managed to ___ through the storm safely.,get,make,do,take,,,A,,1,,,,,,,,,expressions with get,medium
+B2-U2-029,B2 Unit 2 Vocabulary,B2,2,Vocabulary,multiple_choice,,,Plastic in the ocean is a big threat to sea ___.,creatures,creations,creators,cream,,,A,,1,,,,,,,,,animals and the environment,medium
+B2-U2-030,B2 Unit 2 Vocabulary,B2,2,Vocabulary,fill_blank,,,It's hard to get ___ to some people. They just don't understand.,,,,,,,,through,1,,,,,,,,,expressions with get,medium
+B2-U2-031,B2 Unit 2 Vocabulary,B2,2,Vocabulary,word_formation,,,Hunting is a serious ___ to many species. (THREATEN),,,,,,,,threat,1,,,,,,,,,word formation,medium
+B2-U2-032,B2 Unit 2 Pronunciation,B2,2,Pronunciation,multiple_choice,,,"In which word is ""g"" pronounced /dʒ/?",danger,grass,give,get,,,A,,1,,,,,,,,,sound and spelling g,medium
+B2-U2-033,B2 Unit 2 Pronunciation,B2,2,Pronunciation,multiple_choice,,,"""It's a beautiful day, isn't it?"" The speaker is sure and expects agreement. The intonation on the tag goes...",down,up,flat,,,,A,,1,,,,,,,,,question tags intonation,medium
+B2-U2-034,B2 Unit 2 Pronunciation,B2,2,Pronunciation,multiple_choice,,,"In which word is ""g"" pronounced /g/?",giant,page,bigger,energy,,,C,,1,,,,,,,,,sound and spelling g,medium
+B2-U2-035,B2 Unit 2 Pronunciation,B2,2,Pronunciation,multiple_choice,,,"""You're coming, aren't you?"" The speaker is NOT sure. The intonation on the tag goes...",up,down,flat,,,,A,,1,,,,,,,,,question tags,medium
+B2-U2-036,B2 Unit 2 Communication,B2,2,Communication,multiple_choice,,,"Which is the best response to the compliment ""Your cooking is amazing!""?","Thanks, I'm glad you like it.","No, it isn't.","Yes, I know.",What do you want?,,,A,,1,,,,,,,,,giving and responding to compliments,medium
+B2-U2-037,B2 Unit 2 Communication,B2,2,Communication,multiple_choice,,,Which sentence is advice about avoiding danger?,"Whatever you do, don't run.",I ran very fast.,Running is popular.,She likes running.,,,A,,1,,,,,,,,,giving advice,medium
+B2-U2-038,B2 Unit 2 Communication,B2,2,Communication,multiple_choice,,,Which compliment is most natural?,What a lovely dress! It really suits you.,Your dress is a dress.,Dress good.,"Nice, I think, maybe.",,,A,,1,,,,,,,,,giving compliments,medium
+B2-U2-039,B2 Unit 2 Communication,B2,2,Communication,multiple_choice,,,Best reply to 'Your presentation was brilliant!',"Thanks, that's really kind of you.",I know.,No.,"Yes, it was.",,,A,,1,,,,,,,,,responding to compliments,medium
+B2-U2-040,B2 Unit 2 Communication,B2,2,Communication,multiple_choice,,,Which phrase gives a warning?,Be careful not to touch the fire.,I like fires.,Fires are hot.,Nice fire.,,,A,,1,,,,,,,,,giving advice,medium
+B2-U2-041,B2 Unit 2 Communication,B2,2,Communication,multiple_choice,,,Which reply accepts a compliment modestly?,"Oh, it was nothing really.",Of course it's great.,I'm the best.,Pay me.,,,A,,1,,,,,,,,,responding to compliments,medium
+B2-U2-042,B2 Unit 2 Communication,B2,2,Communication,multiple_choice,,,Which phrase gives strong advice?,You really should wear a helmet.,Helmets exist.,I wore a helmet.,Helmets are red.,,,A,,1,,,,,,,,,giving advice,medium
+B2-U2-043,B2 Unit 2 Reading,B2,2,Reading,reading_passage,U2READ,"Lost on the mountain
+
+1 Last March, two students from Mandalay set out to climb a small mountain near their town. The weather was sunny, so they took only one bottle of water each and no warm clothes.
+
+2 By early afternoon, thick clouds had covered the top of the mountain. They could not see the path, and they soon realised they were lost. Their phones had no signal.
+
+3 Instead of walking around in the fog, they decided to stay where they were. They found a large rock to protect them from the wind and took turns to sleep.
+
+4 The next morning, a farmer heard them shouting and showed them the way down. ""We made a lot of mistakes,"" one of them said later, ""but staying in one place was the right decision.""",Read the text and answer the questions.,,,,,,,,,1,,900,,,,,,,reading,medium
+B2-U2-044,B2 Unit 2 Reading,B2,2,Reading,true_false_ng,U2READ,,The students took plenty of food with them.,,,,,,,NOT GIVEN,,1,,,,,,,,,reading;TFNG,medium
+B2-U2-045,B2 Unit 2 Reading,B2,2,Reading,true_false_ng,U2READ,,The weather changed during the day.,,,,,,,TRUE,,1,,,,,,,,,reading;TFNG,medium
+B2-U2-046,B2 Unit 2 Reading,B2,2,Reading,true_false_ng,U2READ,,They called for help on their phones.,,,,,,,FALSE,,1,,,,,,,,,reading;TFNG,medium
+B2-U2-047,B2 Unit 2 Reading,B2,2,Reading,multiple_choice,U2READ,,What did they do when they got lost?,They kept walking.,They stayed in one place.,They ran down quickly.,They built a fire.,,,B,,1,,,,,,,,,reading;detail,medium
+B2-U2-048,B2 Unit 2 Reading,B2,2,Reading,short_answer,U2READ,,Who helped them the next morning?,,,,,,,,a farmer|the farmer|farmer,1,,,,,,,No more than three words.,,reading;short answer,medium
+B2-U2-049,B2 Unit 2 Writing,B2,2,Writing,writing,,,Write a leaflet (150-200 words) with guidelines for tourists on how to stay safe in a jungle or national park. Use headings and clear advice.,,,,,,,,,20,,2400,,150-200,"Writing B2 (Content 5, Organisation 5, Language 5, Accuracy 5)",,,,leaflet;guidelines,medium
+B2-U2-050,B2 Unit 2 Speaking,B2,2,Speaking,speaking,,,Describe a time when you were in a difficult or dangerous situation. What happened? What did you do? How did it end?,,,,,,,,,20,,120,,,"Speaking B2 (Fluency 5, Grammar 5, Vocabulary 5, Pronunciation 5)",,Preparation time: 60 seconds,,narrative tenses;storytelling,medium
+B2-U3-001,B2 Unit 3 Grammar,B2,3,Grammar,multiple_choice,,,"I ___ this book for two hours, and I'm only on page 30.",have read,have been reading,read,am reading,,,B,,1,,,,,,,,Duration of an activity up to now.,present perfect continuous,medium
+B2-U3-002,B2 Unit 3 Grammar,B2,3,Grammar,multiple_choice,,,She ___ three gold medals so far this year.,has won,has been winning,won,wins,,,A,,1,,,,,,,,Number of completed results.,present perfect simple,medium
+B2-U3-003,B2 Unit 3 Grammar,B2,3,Grammar,fill_blank,,,Your hands are dirty! What ___ you ___ (do)?,,,,,,,,have||been doing,2,yes,,,,,,,,present perfect continuous,medium
+B2-U3-004,B2 Unit 3 Grammar,B2,3,Grammar,fill_blank,,,How many countries ___ you ___ (visit)?,,,,,,,,have||visited,2,yes,,,,,,,,present perfect simple,medium
+B2-U3-005,B2 Unit 3 Grammar,B2,3,Grammar,error_correction,,,Find and correct the mistake: I've been knowing him since 2018.,,,,,,,'ve been knowing,'ve known|have known,1,,,,,,,,,state verbs,hard
+B2-U3-006,B2 Unit 3 Grammar,B2,3,Grammar,multiple_choice,,,"The meeting was cancelled, so we ___.",called off it,called it off,called off,it called off,,,B,,1,,,,,,,,Separable verb: pronoun goes in the middle.,multi-word verbs,medium
+B2-U3-007,B2 Unit 3 Grammar,B2,3,Grammar,multiple_choice,,,I really look ___ my older sister.,up to,up,after to,for to,,,A,,1,,,,,,,,,multi-word verbs,medium
+B2-U3-008,B2 Unit 3 Grammar,B2,3,Grammar,fill_blank,,,Please don't turn ___ up! The baby is sleeping. (the music / pronoun),,,,,,,,it,1,,,,,,,,Separable verb + pronoun: turn it up.,multi-word verbs;separable,medium
+B2-U3-009,B2 Unit 3 Grammar,B2,3,Grammar,error_correction,,,Find and correct the mistake: Can you look after for my cat this weekend?,,,,,,,look after for,look after,1,,,,,,,,,multi-word verbs,hard
+B2-U3-010,B2 Unit 3 Grammar,B2,3,Grammar,multiple_choice,,,Which multi-word verb is intransitive (no object)?,give up the job,grow up,pick up the phone,turn off the light,,,B,,1,,,,,,,,,multi-word verbs,medium
+B2-U3-011,B2 Unit 3 Grammar,B2,3,Grammar,ordering,,,Put the words in order.,She,has,been,training,for,the,,,1,,,,,,,,She has been training for the race since January.,present perfect continuous,medium
+B2-U3-012,B2 Unit 3 Grammar,B2,3,Grammar,fill_blank,,,We ___ (know) each other for ten years.,,,,,,,,have known|'ve known,1,,,,,,,,,present perfect simple,medium
+B2-U3-013,B2 Unit 3 Grammar,B2,3,Grammar,multiple_choice,,,I ___ my keys. I can't find them anywhere.,lost,have lost,have been losing,lose,,,B,,1,,,,,,,,,present perfect simple,medium
+B2-U3-014,B2 Unit 3 Grammar,B2,3,Grammar,multiple_choice,,,Who has she ___ to on the phone all morning?,talked,been talking,talk,talking,,,B,,1,,,,,,,,,present perfect continuous,medium
+B2-U3-015,B2 Unit 3 Grammar,B2,3,Grammar,fill_blank,,,"The concert was cancelled, so they had to give the tickets ___.",,,,,,,,back,1,,,,,,,,,multi-word verbs,medium
+B2-U3-016,B2 Unit 3 Grammar,B2,3,Grammar,fill_blank,,,"How long ___ you ___ (wait)? Not long, only five minutes.",,,,,,,,have||been waiting,2,yes,,,,,,,,present perfect continuous,medium
+B2-U3-017,B2 Unit 3 Vocabulary,B2,3,Vocabulary,multiple_choice,,,He has a natural ___ for music. He learned the piano in months.,talent,skill,ability,potential,,,A,,1,,,,,,,,,ability and achievement,medium
+B2-U3-018,B2 Unit 3 Vocabulary,B2,3,Vocabulary,multiple_choice,,,She is ___ at solving problems.,skilled,talent,ability,potential,,,A,,1,,,,,,,,,ability and achievement,medium
+B2-U3-019,B2 Unit 3 Vocabulary,B2,3,Vocabulary,word_formation,,,He showed great ___ as a young player. (ABLE),,,,,,,,ability,1,,,,,,,,,word formation,medium
+B2-U3-020,B2 Unit 3 Vocabulary,B2,3,Vocabulary,word_formation,,,The young swimmer has the ___ to win an Olympic medal. (POTENT),,,,,,,,potential,1,,,,,,,,,word formation,hard
+B2-U3-021,B2 Unit 3 Vocabulary,B2,3,Vocabulary,matching,,,Match the sports words with their meanings.,referee => person who controls a match,spectators => people who watch an event,pitch => area where football is played,champion => winner of a competition,opponent => person you play against,,,,5,yes,,,,,,,,sport,medium
+B2-U3-022,B2 Unit 3 Vocabulary,B2,3,Vocabulary,fill_blank,,,He broke the world ___ for the 100 metres.,,,,,,,,record,1,,,,,,,,,sport,medium
+B2-U3-023,B2 Unit 3 Vocabulary,B2,3,Vocabulary,categorise,,,Is each word a person or an event/place?,athlete => Person,championship => Event/place,competitor => Person,stadium => Event/place,trainer => Person,competition => Event/place,,,6,yes,,,,,,,,sport,medium
+B2-U3-024,B2 Unit 3 Vocabulary,B2,3,Vocabulary,multiple_choice,,,Her ___ in the final was outstanding.,perform,performance,performer,performing,,,B,,1,,,,,,,,,word families,medium
+B2-U3-025,B2 Unit 3 Vocabulary,B2,3,Vocabulary,multiple_choice,,,I can't put ___ with this noise any longer!,up,up with,on,off,,,A,,1,,,,,,,,,wordpower up,medium
+B2-U3-026,B2 Unit 3 Vocabulary,B2,3,Vocabulary,fill_blank,,,"Speak ___, please. I can't hear you at the back.",,,,,,,,up,1,,,,,,,,,wordpower up,medium
+B2-U3-027,B2 Unit 3 Vocabulary,B2,3,Vocabulary,multiple_choice,,,It's hard to keep ___ with all the new technology.,up,on,in,at,,,A,,1,,,,,,,,,wordpower up,medium
+B2-U3-028,B2 Unit 3 Vocabulary,B2,3,Vocabulary,multiple_choice,,,She was ___ the best player award.,awarded,given to,winned,competed,,,A,,1,,,,,,,,,sport,medium
+B2-U3-029,B2 Unit 3 Vocabulary,B2,3,Vocabulary,multiple_choice,,,The ___ blew his whistle to end the match.,referee,spectator,trainer,athlete,,,A,,1,,,,,,,,,sport,medium
+B2-U3-030,B2 Unit 3 Vocabulary,B2,3,Vocabulary,fill_blank,,,He has the ___ to become a great musician one day.,,,,,,,,potential,1,,,,,,,,,ability and achievement,medium
+B2-U3-031,B2 Unit 3 Vocabulary,B2,3,Vocabulary,word_formation,,,She is an ___ pianist. She is the best in the country. (EXCEPTION),,,,,,,,exceptional,1,,,,,,,,,word formation,medium
+B2-U3-032,B2 Unit 3 Pronunciation,B2,3,Pronunciation,multiple_choice,,,"Where is the stress in ""athletic""?",ATH-let-ic,ath-LET-ic,ath-let-IC,,,,B,,1,,,,,,,,,word stress,medium
+B2-U3-033,B2 Unit 3 Pronunciation,B2,3,Pronunciation,multiple_choice,,,"Where is the stress in ""competition""?",COM-pe-ti-tion,com-PE-ti-tion,com-pe-TI-tion,com-pe-ti-TION,,,C,,1,,,,,,,,,word stress,medium
+B2-U3-034,B2 Unit 3 Pronunciation,B2,3,Pronunciation,multiple_choice,,,Which word has the /ʃ/ sound?,champion,chorus,school,choir,,,A,,1,,,,,,,,,consonant sounds,medium
+B2-U3-035,B2 Unit 3 Pronunciation,B2,3,Pronunciation,multiple_choice,,,"Where is the stress in ""potential""?",PO-ten-tial,po-TEN-tial,po-ten-TIAL,,,,B,,1,,,,,,,,,word stress,medium
+B2-U3-036,B2 Unit 3 Communication,B2,3,Communication,multiple_choice,,,Which phrase is a careful (polite) suggestion?,It might be worth trying a different time.,Do it now!,You must change it.,That is wrong.,,,A,,1,,,,,,,,,making careful suggestions,medium
+B2-U3-037,B2 Unit 3 Communication,B2,3,Communication,multiple_choice,,,Which phrase brings a conversation back to the topic?,"Anyway, as I was saying…","By the way, did you see…",That reminds me of…,I must go.,,,A,,1,,,,,,,,,keeping to the topic,medium
+B2-U3-038,B2 Unit 3 Communication,B2,3,Communication,multiple_choice,,,Which suggestion is the most careful (polite)?,Have you thought about asking the coach?,Ask the coach!,You must ask the coach.,Go to the coach now.,,,A,,1,,,,,,,,,making careful suggestions,medium
+B2-U3-039,B2 Unit 3 Communication,B2,3,Communication,multiple_choice,,,Which phrase gets back to the main topic?,Getting back to what we were saying…,"Anyway, I'm leaving.",Whatever.,By the way…,,,A,,1,,,,,,,,,keeping to the topic,medium
+B2-U3-040,B2 Unit 3 Communication,B2,3,Communication,multiple_choice,,,Which phrase is a careful suggestion?,Maybe we could try training in the morning?,Train in the morning.,Morning is bad.,No.,,,A,,1,,,,,,,,,making careful suggestions,medium
+B2-U3-041,B2 Unit 3 Communication,B2,3,Communication,multiple_choice,,,Which phrase changes the topic politely?,"By the way, have you heard about…",Stop talking.,Whatever.,Next.,,,A,,1,,,,,,,,,keeping to the topic,medium
+B2-U3-042,B2 Unit 3 Communication,B2,3,Communication,multiple_choice,,,Which reply gently rejects a suggestion?,"That's a good idea, but I'm not sure it would work.",No way.,Stupid idea.,Never.,,,A,,1,,,,,,,,,responding to suggestions,medium
+B2-U3-043,B2 Unit 3 Reading,B2,3,Reading,reading_passage,U3READ,"Born talented or made talented?
+
+1 Some people believe that great athletes are simply born with a special gift. Others think that talent is mostly the result of hard work.
+
+2 Research suggests the truth is somewhere in the middle. Body type and height can help in some sports, such as basketball or swimming. However, studies of top musicians and players show that almost all of them have practised for thousands of hours.
+
+3 What matters most is the kind of practice. Simply repeating the same thing is not enough. Experts practise the parts they find difficult, get feedback from a coach and set small goals.
+
+4 So, if you want to become outstanding at something, choose an activity you enjoy. You will need to practise for a long time, and enjoyment helps you keep going.",Read the text and answer the questions.,,,,,,,,,1,,900,,,,,,,reading,medium
+B2-U3-044,B2 Unit 3 Reading,B2,3,Reading,true_false_ng,U3READ,,The writer thinks talent is only about hard work.,,,,,,,FALSE,,1,,,,,,,,,reading;TFNG,medium
+B2-U3-045,B2 Unit 3 Reading,B2,3,Reading,true_false_ng,U3READ,,Height can be helpful in some sports.,,,,,,,TRUE,,1,,,,,,,,,reading;TFNG,medium
+B2-U3-046,B2 Unit 3 Reading,B2,3,Reading,multiple_choice,U3READ,,"According to the text, what is the most important thing?",How much you practise,The kind of practice,Your body type,Your age,,,B,,1,,,,,,,,,reading;detail,medium
+B2-U3-047,B2 Unit 3 Reading,B2,3,Reading,true_false_ng,U3READ,,Most top musicians started before the age of five.,,,,,,,NOT GIVEN,,1,,,,,,,,,reading;TFNG,medium
+B2-U3-048,B2 Unit 3 Reading,B2,3,Reading,short_answer,U3READ,,Who gives experts feedback?,,,,,,,,a coach|coach|the coach,1,,,,,,,No more than three words.,,reading;short answer,medium
+B2-U3-049,B2 Unit 3 Writing,B2,3,Writing,writing,,,"Look at a simple set of data about a sport or hobby in your class (for example, how many students do each sport). Write a description of the data (150-180 words) using phrases like ""the majority of"", ""just over half"" and ""the most popular"".",,,,,,,,,20,,2400,,150-180,"Writing B2 (Content 5, Organisation 5, Language 5, Accuracy 5)",,,,describing data,medium
+B2-U3-050,B2 Unit 3 Speaking,B2,3,Speaking,speaking,,,Talk about something you are good at. How long have you been doing it? How did you get better? What would you still like to improve?,,,,,,,,,20,,120,,,"Speaking B2 (Fluency 5, Grammar 5, Vocabulary 5, Pronunciation 5)",,Preparation time: 60 seconds,,present perfect continuous;ability,medium
+B2-U4-001,B2 Unit 4 Grammar,B2,4,Grammar,multiple_choice,,,"When I was a child, I ___ climb the mango tree in our garden every day.",would,was,am used to,will,,,A,,1,,,,,,,,Would for repeated past actions.,used to and would,medium
+B2-U4-002,B2 Unit 4 Grammar,B2,4,Grammar,multiple_choice,,,We ___ live in a small flat before we moved here.,would,used to,use to,were used,,,B,,1,,,,,,,,Use used to (not would) for past states.,used to,medium
+B2-U4-003,B2 Unit 4 Grammar,B2,4,Grammar,error_correction,,,Find and correct the mistake: I would have long hair when I was at school.,,,,,,,would have,used to have|had,1,,,,,,,,Would cannot be used for past states.,used to vs would,hard
+B2-U4-004,B2 Unit 4 Grammar,B2,4,Grammar,fill_blank,,,Did you ___ (use to) play football?,,,,,,,,use to,1,,,,,,,,,used to questions,medium
+B2-U4-005,B2 Unit 4 Grammar,B2,4,Grammar,fill_blank,,,"I ___ (not / use to) like vegetables, but now I love them.",,,,,,,,didn't use to|did not use to,1,,,,,,,,,used to negative,medium
+B2-U4-006,B2 Unit 4 Grammar,B2,4,Grammar,multiple_choice,,,You ___ wear a uniform at work. It's a rule.,have to,don't have to,can,might,,,A,,1,,,,,,,,,obligation,easy
+B2-U4-007,B2 Unit 4 Grammar,B2,4,Grammar,multiple_choice,,,You ___ bring food into the library. It's not allowed.,mustn't,don't have to,needn't,can,,,A,,1,,,,,,,,,prohibition,medium
+B2-U4-008,B2 Unit 4 Grammar,B2,4,Grammar,multiple_choice,,,You ___ come to the meeting if you're busy. It's optional.,mustn't,don't have to,can't,aren't allowed to,,,B,,1,,,,,,,,,lack of obligation,medium
+B2-U4-009,B2 Unit 4 Grammar,B2,4,Grammar,fill_blank,,,Students are not ___ to use phones during the exam.,,,,,,,,allowed|permitted,1,,,,,,,,,permission,medium
+B2-U4-010,B2 Unit 4 Grammar,B2,4,Grammar,error_correction,,,Find and correct the mistake: You don't must park here.,,,,,,,don't must,mustn't|must not|can't|cannot,1,,,,,,,,,prohibition,hard
+B2-U4-011,B2 Unit 4 Grammar,B2,4,Grammar,multiple_choice,,,"In my last job, we ___ start at 7 am every day.",had to,must,have to,must have,,,A,,1,,,,,,,,Past of must/have to = had to.,past obligation,medium
+B2-U4-012,B2 Unit 4 Grammar,B2,4,Grammar,ordering,,,Put the words in order.,We,were,allowed,to,leave,early,,,1,,,,,,,,We were allowed to leave early on Fridays.,permission,medium
+B2-U4-013,B2 Unit 4 Grammar,B2,4,Grammar,multiple_choice,,,"There ___ be a cinema here, but now it's a supermarket.",used to,would,use to,was,,,A,,1,,,,,,,,,used to,medium
+B2-U4-014,B2 Unit 4 Grammar,B2,4,Grammar,multiple_choice,,,Employees ___ to wear jeans on Fridays. It's allowed.,are allowed,must,have,mustn't,,,A,,1,,,,,,,,,permission,medium
+B2-U4-015,B2 Unit 4 Grammar,B2,4,Grammar,fill_blank,,,"When we were kids, my dad ___ (would / read) us a story every night.",,,,,,,,would read,1,,,,,,,,,would,medium
+B2-U4-016,B2 Unit 4 Grammar,B2,4,Grammar,fill_blank,,,You ___ (not / have to) pay. It's free.,,,,,,,,don't have to|do not have to,1,,,,,,,,,lack of obligation,medium
+B2-U4-017,B2 Unit 4 Vocabulary,B2,4,Vocabulary,multiple_choice,,,Heavy rain ___ to flooding in many villages.,led,caused,resulted,affected,,,A,,1,,,,,,,,lead to,cause and result,medium
+B2-U4-018,B2 Unit 4 Vocabulary,B2,4,Vocabulary,multiple_choice,,,The new law had a positive ___ on air quality.,affect,effect,cause,result,,,B,,1,,,,,,,,,cause and result,medium
+B2-U4-019,B2 Unit 4 Vocabulary,B2,4,Vocabulary,fill_blank,,,Lack of sleep can ___ your concentration.,,,,,,,,affect,1,,,,,,,,,cause and result,medium
+B2-U4-020,B2 Unit 4 Vocabulary,B2,4,Vocabulary,fill_blank,,,The accident was the result ___ careless driving.,,,,,,,,of,1,,,,,,,,,cause and result,medium
+B2-U4-021,B2 Unit 4 Vocabulary,B2,4,Vocabulary,categorise,,,Is it easy or difficult?,straightforward => Easy,gruelling => Difficult,tricky => Difficult,demanding => Difficult,simple => Easy,exhausting => Difficult,,,6,yes,,,,,,,,talking about difficulty,medium
+B2-U4-022,B2 Unit 4 Vocabulary,B2,4,Vocabulary,multiple_choice,,,Working on a farm all day is ___ work.,backbreaking,straightforward,delicate,awkward,,,A,,1,,,,,,,,,talking about difficulty,medium
+B2-U4-023,B2 Unit 4 Vocabulary,B2,4,Vocabulary,word_formation,,,The exam was a real ___ for all the students. (CHALLENGE),,,,,,,,challenge,1,,,,,,,,,word formation,easy
+B2-U4-024,B2 Unit 4 Vocabulary,B2,4,Vocabulary,matching,,,Match the adjectives with their meanings.,tricky => difficult to deal with,rigorous => very careful and thorough,delicate => needs great care,punishing => extremely tiring,,,,,4,yes,,,,,,,,talking about difficulty,medium
+B2-U4-025,B2 Unit 4 Vocabulary,B2,4,Vocabulary,fill_blank,,,"As far ___ I know, the class starts at six.",,,,,,,,as,1,,,,,,,,,wordpower as,medium
+B2-U4-026,B2 Unit 4 Vocabulary,B2,4,Vocabulary,multiple_choice,,,"___ for me, I prefer tea.",As,So,Like,Such,,,A,,1,,,,,,,,,wordpower as,medium
+B2-U4-027,B2 Unit 4 Vocabulary,B2,4,Vocabulary,fill_blank,,,She looked ___ if she had seen a ghost.,,,,,,,,as,1,,,,,,,,,wordpower as,medium
+B2-U4-028,B2 Unit 4 Vocabulary,B2,4,Vocabulary,multiple_choice,,,Moving abroad ___ in big changes in my life.,resulted,led,caused,affected,,,A,,1,,,,,,,,,cause and result,medium
+B2-U4-029,B2 Unit 4 Vocabulary,B2,4,Vocabulary,multiple_choice,,,Learning to drive was a real ___ for me.,struggle,straightforward,delicate,simple,,,A,,1,,,,,,,,,talking about difficulty,medium
+B2-U4-030,B2 Unit 4 Vocabulary,B2,4,Vocabulary,fill_blank,,,The new rules had a negative ___ on staff.,,,,,,,,effect,1,,,,,,,,,cause and result,medium
+B2-U4-031,B2 Unit 4 Vocabulary,B2,4,Vocabulary,word_formation,,,The test was very ___. Nobody finished. (DEMAND),,,,,,,,demanding,1,,,,,,,,,word formation,medium
+B2-U4-032,B2 Unit 4 Pronunciation,B2,4,Pronunciation,multiple_choice,,,"Which word has the same ""u"" sound as ""cut""?",put,rule,fun,busy,,,C,,1,,,,,,,,,sound and spelling u,medium
+B2-U4-033,B2 Unit 4 Pronunciation,B2,4,Pronunciation,multiple_choice,,,"""I didn't say SHE took it."" Which meaning matches the stress?",Someone else took it.,"I wrote it, not said it.",She bought it.,Nobody took it.,,,A,,1,,,,,,,,,contrastive stress,medium
+B2-U4-034,B2 Unit 4 Pronunciation,B2,4,Pronunciation,multiple_choice,,,"Which word has the same ""u"" sound as ""rule""?",blue,bus,full,busy,,,A,,1,,,,,,,,,sound and spelling u,medium
+B2-U4-035,B2 Unit 4 Pronunciation,B2,4,Pronunciation,multiple_choice,,,"""I wanted the RED one, not the blue one."" Why is RED stressed?",To show a contrast,Because it is long,It is a question,No reason,,,A,,1,,,,,,,,,contrastive stress,medium
+B2-U4-036,B2 Unit 4 Communication,B2,4,Communication,multiple_choice,,,Which phrase expresses careful disagreement?,"I see what you mean, but I'm not sure that's true.",You're wrong.,No way!,That's stupid.,,,A,,1,,,,,,,,,careful disagreement,medium
+B2-U4-037,B2 Unit 4 Communication,B2,4,Communication,multiple_choice,,,Which phrase is useful for describing a photo?,"In the background, there are some mountains.",I am a photo.,Photos are nice.,I took it yesterday maybe.,,,A,,1,,,,,,,,,describing photos,medium
+B2-U4-038,B2 Unit 4 Communication,B2,4,Communication,multiple_choice,,,Which phrase disagrees politely?,I'm not sure I agree with that.,That's nonsense.,You're totally wrong.,No!,,,A,,1,,,,,,,,,careful disagreement,medium
+B2-U4-039,B2 Unit 4 Communication,B2,4,Communication,multiple_choice,,,Which phrase describes the position of something in a photo?,"On the left, you can see a small boat.",The photo is boat.,Boats are left.,I like boats.,,,A,,1,,,,,,,,,describing photos,medium
+B2-U4-040,B2 Unit 4 Communication,B2,4,Communication,multiple_choice,,,Which phrase describes something in the foreground of a photo?,"In the foreground, there is a little girl.",The photo was taken.,I like girls.,Girls are young.,,,A,,1,,,,,,,,,describing photos,medium
+B2-U4-041,B2 Unit 4 Communication,B2,4,Communication,multiple_choice,,,Which phrase speculates about a photo?,It looks as if they are at a wedding.,They are at a wedding.,Weddings are fun.,I went to a wedding.,,,A,,1,,,,,,,,,describing photos,medium
+B2-U4-042,B2 Unit 4 Communication,B2,4,Communication,multiple_choice,,,Which phrase disagrees carefully?,I'm not so sure about that.,Rubbish!,You don't know anything.,Wrong!,,,A,,1,,,,,,,,,careful disagreement,medium
+B2-U4-043,B2 Unit 4 Reading,B2,4,Reading,reading_passage,U4READ,"The year that changed everything
+
+1 When Su Su was nineteen, her family's small shop closed. She had planned to study medicine, but suddenly she had to find work to help her parents.
+
+2 She got a job in a hotel kitchen. The hours were long and the work was exhausting, but she used to watch the chefs carefully. On her days off, she would practise their recipes at home.
+
+3 After two years, the head chef noticed her skill and asked her to help with the hotel's new menu. It was the turning point in her life.
+
+4 Today, Su Su runs her own restaurant in Yangon. ""Losing the shop felt like the end of the world,"" she says. ""But it led me to the job I love.""",Read the text and answer the questions.,,,,,,,,,1,,900,,,,,,,reading,medium
+B2-U4-044,B2 Unit 4 Reading,B2,4,Reading,true_false_ng,U4READ,,Su Su had wanted to become a doctor.,,,,,,,TRUE,,1,,,,,,,,,reading;TFNG,medium
+B2-U4-045,B2 Unit 4 Reading,B2,4,Reading,true_false_ng,U4READ,,The hotel work was easy.,,,,,,,FALSE,,1,,,,,,,,,reading;TFNG,medium
+B2-U4-046,B2 Unit 4 Reading,B2,4,Reading,multiple_choice,U4READ,,What did Su Su do on her days off?,She rested.,She practised recipes.,She studied medicine.,She worked in the shop.,,,B,,1,,,,,,,,,reading;detail,medium
+B2-U4-047,B2 Unit 4 Reading,B2,4,Reading,true_false_ng,U4READ,,Su Su's parents work in her restaurant.,,,,,,,NOT GIVEN,,1,,,,,,,,,reading;TFNG,medium
+B2-U4-048,B2 Unit 4 Reading,B2,4,Reading,short_answer,U4READ,,Who noticed her skill?,,,,,,,,the head chef|head chef,1,,,,,,,No more than three words.,,reading;short answer,medium
+B2-U4-049,B2 Unit 4 Writing,B2,4,Writing,writing,,,"Write an email (150-200 words) applying for a part-time job as an English club assistant. Say why you are interested, what experience you have and when you are available.",,,,,,,,,20,,2400,,150-200,"Writing B2 (Content 5, Organisation 5, Language 5, Accuracy 5)",,,,email;applying for work,medium
+B2-U4-050,B2 Unit 4 Speaking,B2,4,Speaking,speaking,,,Talk about an event that changed your life. What happened? How was your life different before and after? Use used to and would.,,,,,,,,,20,,120,,,"Speaking B2 (Fluency 5, Grammar 5, Vocabulary 5, Pronunciation 5)",,Preparation time: 60 seconds,,used to;would;life-changing events,medium
+B2-U5-001,B2 Unit 5 Grammar,B2,5,Grammar,multiple_choice,,,"It's ___ to rain tomorrow, so take an umbrella.",likely,probably,sure,certainly,,,A,,1,,,,,,,,be likely to + infinitive,future probability,medium
+B2-U5-002,B2 Unit 5 Grammar,B2,5,Grammar,multiple_choice,,,She'll ___ pass the exam. She has studied very hard.,definitely,likely,bound,chance,,,A,,1,,,,,,,,,future probability,medium
+B2-U5-003,B2 Unit 5 Grammar,B2,5,Grammar,fill_blank,,,There's a good ___ that prices will go up next year.,,,,,,,,chance|possibility,1,,,,,,,,,future probability,medium
+B2-U5-004,B2 Unit 5 Grammar,B2,5,Grammar,error_correction,,,Find and correct the mistake: He is bound pass the test easily.,,,,,,,bound pass,bound to pass,1,,,,,,,,,future probability,hard
+B2-U5-005,B2 Unit 5 Grammar,B2,5,Grammar,multiple_choice,,,"This time next week, I ___ on a beach in Ngapali.",will lie,will be lying,will have lain,lie,,,B,,1,,,,,,,,Action in progress at a future time.,future continuous,medium
+B2-U5-006,B2 Unit 5 Grammar,B2,5,Grammar,multiple_choice,,,"By 2030, I ___ my degree.",will finish,will be finishing,will have finished,finish,,,C,,1,,,,,,,,Completed before a future time.,future perfect,medium
+B2-U5-007,B2 Unit 5 Grammar,B2,5,Grammar,fill_blank,,,Don't call at 8. We ___ (have) dinner then.,,,,,,,,will be having|'ll be having,1,,,,,,,,,future continuous,medium
+B2-U5-008,B2 Unit 5 Grammar,B2,5,Grammar,fill_blank,,,"By the end of this month, she ___ (save) enough money for the trip.",,,,,,,,will have saved|'ll have saved,1,,,,,,,,,future perfect,medium
+B2-U5-009,B2 Unit 5 Grammar,B2,5,Grammar,error_correction,,,"Find and correct the mistake: By next June, I will be finishing all my exams.",,,,,,,will be finishing,will have finished,1,,,,,,,,,future perfect,hard
+B2-U5-010,B2 Unit 5 Grammar,B2,5,Grammar,multiple_choice,,,I doubt if he ___ in time.,will arrive,arrives,arrive,arriving,,,A,,1,,,,,,,,,future probability,medium
+B2-U5-011,B2 Unit 5 Grammar,B2,5,Grammar,ordering,,,Put the words in order.,I,will,have,finished,the,report,,,1,,,,,,,,I will have finished the report by Friday.,future perfect,medium
+B2-U5-012,B2 Unit 5 Grammar,B2,5,Grammar,multiple_choice,,,It's highly ___ that they'll cancel the concert. Tickets have already sold out.,likely,unlikely,sure,certain,,,B,,1,,,,,,,,,future probability,medium
+B2-U5-013,B2 Unit 5 Grammar,B2,5,Grammar,multiple_choice,,,"By the time you arrive, we ___ dinner.",will finish,will have finished,will be finishing,finish,,,B,,1,,,,,,,,,future perfect,medium
+B2-U5-014,B2 Unit 5 Grammar,B2,5,Grammar,multiple_choice,,,There's no chance he'll ___ late. He's always early.,be,being,been,to be,,,A,,1,,,,,,,,,future probability,medium
+B2-U5-015,B2 Unit 5 Grammar,B2,5,Grammar,fill_blank,,,"At 9 am tomorrow, I ___ (fly) to Bangkok.",,,,,,,,will be flying|'ll be flying,1,,,,,,,,,future continuous,medium
+B2-U5-016,B2 Unit 5 Vocabulary,B2,5,Vocabulary,multiple_choice,,,He always expects things to go wrong. He is very ___.,pessimistic,optimistic,positive,confident,,,A,,1,,,,,,,,,adjectives describing attitude,easy
+B2-U5-017,B2 Unit 5 Vocabulary,B2,5,Vocabulary,multiple_choice,,,She's very ___ about her chances. She thinks she'll win easily.,confident,reluctant,cautious,wary,,,A,,1,,,,,,,,,adjectives describing attitude,medium
+B2-U5-018,B2 Unit 5 Vocabulary,B2,5,Vocabulary,fill_blank,,,Be ___ when you cross this busy road.,,,,,,,,careful|cautious,1,,,,,,,,,adjectives describing attitude,medium
+B2-U5-019,B2 Unit 5 Vocabulary,B2,5,Vocabulary,categorise,,,Is the attitude positive or negative about the future?,optimistic => Positive,pessimistic => Negative,hopeful => Positive,doubtful => Negative,confident => Positive,anxious => Negative,,,6,yes,,,,,,,,adjectives describing attitude,medium
+B2-U5-020,B2 Unit 5 Vocabulary,B2,5,Vocabulary,matching,,,Match the words about the natural world with their meanings.,glacier => large mass of moving ice,coastline => land along the sea,rainforest => thick tropical forest,volcano => mountain that can erupt,desert => very dry area of land,,,,5,yes,,,,,,,,the natural world,medium
+B2-U5-021,B2 Unit 5 Vocabulary,B2,5,Vocabulary,fill_blank,,,"Penguins live in the ___, the coldest continent on Earth.",,,,,,,,Antarctic|Antarctica,1,,,,,,,,,the natural world,medium
+B2-U5-022,B2 Unit 5 Vocabulary,B2,5,Vocabulary,word_formation,,,The trip was a great ___ for all of us. (ADVENTUROUS),,,,,,,,adventure,1,,,,,,,,,word formation,easy
+B2-U5-023,B2 Unit 5 Vocabulary,B2,5,Vocabulary,word_formation,,,I am ___ about the future of the planet. (HOPE),,,,,,,,hopeful,1,,,,,,,,,word formation,medium
+B2-U5-024,B2 Unit 5 Vocabulary,B2,5,Vocabulary,fill_blank,,,"On the positive ___, the hotel was very close to the beach.",,,,,,,,side,1,,,,,,,,,wordpower side,medium
+B2-U5-025,B2 Unit 5 Vocabulary,B2,5,Vocabulary,multiple_choice,,,Try to look on the bright ___.,side,way,face,hand,,,A,,1,,,,,,,,,wordpower side,medium
+B2-U5-026,B2 Unit 5 Vocabulary,B2,5,Vocabulary,fill_blank,,,I'm on your ___. I agree with you completely.,,,,,,,,side,1,,,,,,,,,wordpower side,medium
+B2-U5-027,B2 Unit 5 Vocabulary,B2,5,Vocabulary,fill_blank,,,I'm ___ to get a place at the university. My grades are excellent.,,,,,,,,likely|bound|sure,1,,,,,,,,,future probability,medium
+B2-U5-028,B2 Unit 5 Vocabulary,B2,5,Vocabulary,multiple_choice,,,Be ___ of strangers who ask for your bank details.,wary,hopeful,keen,eager,,,A,,1,,,,,,,,,adjectives describing attitude,medium
+B2-U5-029,B2 Unit 5 Vocabulary,B2,5,Vocabulary,multiple_choice,,,The tiger lives in the ___ of South-East Asia.,rainforests,deserts,glaciers,oceans,,,A,,1,,,,,,,,,the natural world,medium
+B2-U5-030,B2 Unit 5 Vocabulary,B2,5,Vocabulary,fill_blank,,,She is very ___ about starting her new job. She can't wait!,,,,,,,,enthusiastic|excited|positive,1,,,,,,,,,adjectives describing attitude,medium
+B2-U5-031,B2 Unit 5 Vocabulary,B2,5,Vocabulary,word_formation,,,He is ___ that he will find a job soon. (DOUBT),,,,,,,,doubtful,1,,,,,,,,,word formation,medium
+B2-U5-032,B2 Unit 5 Pronunciation,B2,5,Pronunciation,multiple_choice,,,"Which word has the same ""th"" sound as ""think""?",these,both,mother,that,,,B,,1,,,,,,,,,sound and spelling th,medium
+B2-U5-033,B2 Unit 5 Pronunciation,B2,5,Pronunciation,multiple_choice,,,"How many intonation groups: ""If you want, | we can go | after lunch.""?",one,two,three,four,,,C,,1,,,,,,,,,intonation groups,medium
+B2-U5-034,B2 Unit 5 Pronunciation,B2,5,Pronunciation,multiple_choice,,,"Which word starts with the same ""th"" sound as ""they""?",those,thing,three,thank,,,A,,1,,,,,,,,,sound and spelling th,medium
+B2-U5-035,B2 Unit 5 Pronunciation,B2,5,Pronunciation,multiple_choice,,,"Where is the stress in ""optimistic""?",OP-ti-mis-tic,op-TI-mis-tic,op-ti-MIS-tic,op-ti-mis-TIC,,,C,,1,,,,,,,,,word stress,medium
+B2-U5-036,B2 Unit 5 Communication,B2,5,Communication,multiple_choice,,,Which phrase responds positively to an idea?,That sounds like a great idea.,I'm not keen on that.,"No, thanks.",Maybe not.,,,A,,1,,,,,,,,,responding to an idea,medium
+B2-U5-037,B2 Unit 5 Communication,B2,5,Communication,multiple_choice,,,Which phrase introduces a disadvantage?,The downside is that…,The main benefit is…,On the plus side…,It would be great to…,,,A,,1,,,,,,,,,advantages and disadvantages,medium
+B2-U5-038,B2 Unit 5 Communication,B2,5,Communication,multiple_choice,,,Which phrase responds to an idea with doubt?,I'm not sure that would work.,Brilliant idea!,Let's do it.,Absolutely!,,,A,,1,,,,,,,,,responding to an idea,medium
+B2-U5-039,B2 Unit 5 Communication,B2,5,Communication,multiple_choice,,,Which phrase introduces an advantage?,One good thing about it is…,The problem is…,The trouble is…,The drawback is…,,,A,,1,,,,,,,,,advantages and disadvantages,medium
+B2-U5-040,B2 Unit 5 Communication,B2,5,Communication,multiple_choice,,,Which phrase gives an opinion about an idea?,I think it's worth a try.,It is an idea.,Ideas exist.,Who knows.,,,A,,1,,,,,,,,,responding to an idea,medium
+B2-U5-041,B2 Unit 5 Communication,B2,5,Communication,multiple_choice,,,Which phrase balances both sides?,On the one hand… on the other hand…,Always… never…,"Yes, yes, yes.","First, finally.",,,A,,1,,,,,,,,,advantages and disadvantages,medium
+B2-U5-042,B2 Unit 5 Communication,B2,5,Communication,multiple_choice,,,Which phrase shows a big advantage?,The great thing about it is…,The problem is…,Unfortunately…,The worst part is…,,,A,,1,,,,,,,,,advantages and disadvantages,medium
+B2-U5-043,B2 Unit 5 Reading,B2,5,Reading,reading_passage,U5READ,"Cooking at the end of the world
+
+1 For six months each year, Min Khant works as a cook at a research station in Antarctica. Fresh food arrives only twice a year, so he has to plan every meal months in advance.
+
+2 ""By the end of winter, we will have eaten all the fresh vegetables,"" he explains. ""After that, everything comes from tins or the freezer.""
+
+3 The cold is not the biggest problem. It is the long periods of darkness. In midwinter, the sun does not rise at all. Good food, he says, keeps the team cheerful.
+
+4 Next year he hopes to work at a station in the Arctic. ""I'll probably miss the penguins,"" he laughs, ""but I'm definitely ready for something new.""",Read the text and answer the questions.,,,,,,,,,1,,900,,,,,,,reading,medium
+B2-U5-044,B2 Unit 5 Reading,B2,5,Reading,true_false_ng,U5READ,,Fresh food arrives every month.,,,,,,,FALSE,,1,,,,,,,,,reading;TFNG,medium
+B2-U5-045,B2 Unit 5 Reading,B2,5,Reading,true_false_ng,U5READ,,Min Khant thinks darkness is harder than the cold.,,,,,,,TRUE,,1,,,,,,,,,reading;TFNG,medium
+B2-U5-046,B2 Unit 5 Reading,B2,5,Reading,multiple_choice,U5READ,,Why is good food important at the station?,It is cheap.,It keeps the team cheerful.,It is easy to cook.,It comes every week.,,,B,,1,,,,,,,,,reading;detail,medium
+B2-U5-047,B2 Unit 5 Reading,B2,5,Reading,true_false_ng,U5READ,,Min Khant has worked in the Arctic before.,,,,,,,NOT GIVEN,,1,,,,,,,,,reading;TFNG,medium
+B2-U5-048,B2 Unit 5 Reading,B2,5,Reading,short_answer,U5READ,,Where does he hope to work next year?,,,,,,,,the Arctic|Arctic|a station in the Arctic,1,,,,,,,No more than three words.,,reading;short answer,medium
+B2-U5-049,B2 Unit 5 Writing,B2,5,Writing,writing,,,"Write an essay (200-250 words): ""Online learning is better than learning in a classroom."" Give arguments for and against, then your own opinion.",,,,,,,,,20,,2400,,200-250,"Writing B2 (Content 5, Organisation 5, Language 5, Accuracy 5)",,,,for and against essay,medium
+B2-U5-050,B2 Unit 5 Speaking,B2,5,Speaking,speaking,,,Talk about your plans for the next five years. What will you be doing this time next year? What will you have achieved by then? How likely are your plans to happen?,,,,,,,,,20,,120,,,"Speaking B2 (Fluency 5, Grammar 5, Vocabulary 5, Pronunciation 5)",,Preparation time: 60 seconds,,future perfect;future continuous;probability,medium
+B2-U6-001,B2 Unit 6 Grammar,B2,6,Grammar,multiple_choice,,,I really enjoy ___ to new places.,to travel,travelling,travel,travelled,,,B,,1,,,,,,,,enjoy + -ing,-ing forms,medium
+B2-U6-002,B2 Unit 6 Grammar,B2,6,Grammar,multiple_choice,,,We decided ___ the night bus to Bagan.,taking,take,to take,took,,,C,,1,,,,,,,,decide + to-infinitive,infinitives,medium
+B2-U6-003,B2 Unit 6 Grammar,B2,6,Grammar,fill_blank,,,I'm looking forward to ___ (see) the temples.,,,,,,,,seeing,1,,,,,,,,to here is a preposition.,-ing after prepositions,medium
+B2-U6-004,B2 Unit 6 Grammar,B2,6,Grammar,fill_blank,,,Don't forget ___ (book) the hotel before Friday.,,,,,,,,to book,1,,,,,,,,,infinitives,medium
+B2-U6-005,B2 Unit 6 Grammar,B2,6,Grammar,multiple_choice,,,I remember ___ that beach when I was a child. It was beautiful.,visiting,to visit,visit,visited,,,A,,1,,,,,,,,remember + -ing = memory of the past,remember + -ing,medium
+B2-U6-006,B2 Unit 6 Grammar,B2,6,Grammar,error_correction,,,Find and correct the mistake: It's not worth to wait for the next bus.,,,,,,,to wait,waiting,1,,,,,,,,,worth + -ing,hard
+B2-U6-007,B2 Unit 6 Grammar,B2,6,Grammar,multiple_choice,,,The temple ___ in the 11th century.,built,was built,has built,is building,,,B,,1,,,,,,,,,passive,medium
+B2-U6-008,B2 Unit 6 Grammar,B2,6,Grammar,fill_blank,,,A new airport ___ (build) at the moment.,,,,,,,,is being built,1,,,,,,,,,present continuous passive,medium
+B2-U6-009,B2 Unit 6 Grammar,B2,6,Grammar,fill_blank,,,More than two million tourists ___ (expect) to visit next year.,,,,,,,,are expected,1,,,,,,,,,passive,medium
+B2-U6-010,B2 Unit 6 Grammar,B2,6,Grammar,error_correction,,,Find and correct the mistake: The museum has been close for repairs since May.,,,,,,,close,closed,1,,,,,,,,,passive,hard
+B2-U6-011,B2 Unit 6 Grammar,B2,6,Grammar,multiple_choice,,,Our flight ___ because of the storm.,has cancelled,has been cancelled,cancelled,is cancel,,,B,,1,,,,,,,,,present perfect passive,medium
+B2-U6-012,B2 Unit 6 Grammar,B2,6,Grammar,ordering,,,Put the words in order.,The,old,bridge,is,being,repaired,,,1,,,,,,,,The old bridge is being repaired this month.,passive,medium
+B2-U6-013,B2 Unit 6 Grammar,B2,6,Grammar,multiple_choice,,,I'd like ___ Japan one day.,visiting,to visit,visit,visited,,,B,,1,,,,,,,,,infinitives,medium
+B2-U6-014,B2 Unit 6 Grammar,B2,6,Grammar,multiple_choice,,,She stopped ___ a photo of the sunset.,to take,taking,take,took,,,A,,1,,,,,,,,Stopped (what she was doing) in order to take a photo.,stop + infinitive,medium
+B2-U6-015,B2 Unit 6 Grammar,B2,6,Grammar,fill_blank,,,The tickets ___ (sell) out before we arrived.,,,,,,,,had been sold|had sold|were sold,1,,,,,,,,,passive,medium
+B2-U6-016,B2 Unit 6 Grammar,B2,6,Grammar,fill_blank,,,I'm not used to ___ (drive) on the left.,,,,,,,,driving,1,,,,,,,,,-ing after to,medium
+B2-U6-017,B2 Unit 6 Vocabulary,B2,6,Vocabulary,matching,,,Match the travel words with their meanings.,itinerary => plan of a journey,sightseeing => visiting famous places,off the beaten track => far from tourist areas,backpacker => traveller on a low budget,excursion => short trip for pleasure,,,,5,yes,,,,,,,,travel and tourism,medium
+B2-U6-018,B2 Unit 6 Vocabulary,B2,6,Vocabulary,multiple_choice,,,"We want somewhere quiet, ___ the beaten track.",off,out,on,away,,,A,,1,,,,,,,,,travel and tourism,medium
+B2-U6-019,B2 Unit 6 Vocabulary,B2,6,Vocabulary,fill_blank,,,Prices in the city centre have risen ___ (a lot / sharply) over the last year.,,,,,,,,sharply|dramatically|significantly,1,,,,,,,,,describing changes,medium
+B2-U6-020,B2 Unit 6 Vocabulary,B2,6,Vocabulary,multiple_choice,,,Tourist numbers have increased ___ — only by 2%.,slightly,dramatically,sharply,massively,,,A,,1,,,,,,,,,describing changes,medium
+B2-U6-021,B2 Unit 6 Vocabulary,B2,6,Vocabulary,categorise,,,Is it a big change or a small change?,dramatically => Big,slightly => Small,significantly => Big,gradually => Small,sharply => Big,marginally => Small,,,6,yes,,,,,,,,describing changes,medium
+B2-U6-022,B2 Unit 6 Vocabulary,B2,6,Vocabulary,word_formation,,,There has been a big ___ in the number of visitors. (INCREASE),,,,,,,,increase,1,,,,,,,,,word formation,easy
+B2-U6-023,B2 Unit 6 Vocabulary,B2,6,Vocabulary,word_formation,,,Many languages are in danger of ___. (DISAPPEAR),,,,,,,,disappearance|disappearing,1,,,,,,,,,word formation,hard
+B2-U6-024,B2 Unit 6 Vocabulary,B2,6,Vocabulary,fill_blank,,,"Our hotel was in a great ___, right next to the market.",,,,,,,,location,1,,,,,,,,,travel and tourism,medium
+B2-U6-025,B2 Unit 6 Vocabulary,B2,6,Vocabulary,fill_blank,,,Could you help me work ___ this train timetable?,,,,,,,,out,1,,,,,,,,,wordpower out,medium
+B2-U6-026,B2 Unit 6 Vocabulary,B2,6,Vocabulary,multiple_choice,,,We ran ___ of petrol on the way to the beach.,out,off,away,down,,,A,,1,,,,,,,,,wordpower out,medium
+B2-U6-027,B2 Unit 6 Vocabulary,B2,6,Vocabulary,fill_blank,,,The museum's opening hours have been left ___ of the guidebook.,,,,,,,,out,1,,,,,,,,,wordpower out,medium
+B2-U6-028,B2 Unit 6 Vocabulary,B2,6,Vocabulary,multiple_choice,,,"The hotel is in a ___ location, close to everything.",convenient,remote,crowded,gradual,,,A,,1,,,,,,,,,travel and tourism,medium
+B2-U6-029,B2 Unit 6 Vocabulary,B2,6,Vocabulary,multiple_choice,,,Prices have ___ by 10% this year.,risen,raised,arisen,rose,,,A,,1,,,,,,,,,describing changes,medium
+B2-U6-030,B2 Unit 6 Vocabulary,B2,6,Vocabulary,fill_blank,,,There has been a ___ decline in tourist numbers. (slow and steady),,,,,,,,gradual|steady,1,,,,,,,,,describing changes,medium
+B2-U6-031,B2 Unit 6 Vocabulary,B2,6,Vocabulary,word_formation,,,The ___ of the bridge took three years. (CONSTRUCT),,,,,,,,construction,1,,,,,,,,,word formation,medium
+B2-U6-032,B2 Unit 6 Pronunciation,B2,6,Pronunciation,multiple_choice,,,Which word begins with a consonant cluster?,street,eat,ice,open,,,A,,1,,,,,,,,,consonant clusters,medium
+B2-U6-033,B2 Unit 6 Pronunciation,B2,6,Pronunciation,multiple_choice,,,"How many consonant sounds are at the start of ""splash""?",one,two,three,four,,,C,,1,,,,,,,,,consonant clusters,medium
+B2-U6-034,B2 Unit 6 Pronunciation,B2,6,Pronunciation,multiple_choice,,,Which word ends with a consonant cluster?,texts,tea,go,see,,,A,,1,,,,,,,,,consonant clusters,medium
+B2-U6-035,B2 Unit 6 Pronunciation,B2,6,Pronunciation,multiple_choice,,,"Which sound do ""kn"" in ""know"" and ""n"" in ""now"" share?",/n/,/k/,/kn/,no sound,,,A,,1,,,,,,,,,consonant sounds,medium
+B2-U6-036,B2 Unit 6 Communication,B2,6,Communication,multiple_choice,,,Which is the most polite way to introduce a request?,I wonder if you could do me a favour.,Do this for me.,Give me that.,You help me now.,,,A,,1,,,,,,,,,introducing requests,medium
+B2-U6-037,B2 Unit 6 Communication,B2,6,Communication,multiple_choice,,,Which phrase shows you are grateful?,I really appreciate your help.,Whatever.,That's your job.,Fine.,,,A,,1,,,,,,,,,showing you are grateful,medium
+B2-U6-038,B2 Unit 6 Communication,B2,6,Communication,multiple_choice,,,Which is the most polite request?,Would you mind helping me with my bags?,Help me.,Carry my bags.,You will help me.,,,A,,1,,,,,,,,,introducing requests,medium
+B2-U6-039,B2 Unit 6 Communication,B2,6,Communication,multiple_choice,,,Which phrase thanks someone strongly?,Thanks so much. I couldn't have done it without you.,OK.,"Fine, thanks I guess.",Bye.,,,A,,1,,,,,,,,,showing you are grateful,medium
+B2-U6-040,B2 Unit 6 Communication,B2,6,Communication,multiple_choice,,,Which phrase introduces a favour?,Could I ask you a big favour?,Do it.,Favour now.,You must.,,,A,,1,,,,,,,,,introducing requests,medium
+B2-U6-041,B2 Unit 6 Communication,B2,6,Communication,multiple_choice,,,Which reply agrees to a request?,"Sure, no problem.",Never.,Ask someone else.,Why me?,,,A,,1,,,,,,,,,responding to requests,medium
+B2-U6-042,B2 Unit 6 Communication,B2,6,Communication,multiple_choice,,,Which phrase shows thanks in an email?,I am very grateful for your help.,Thanks I guess.,Fine.,OK bye.,,,A,,1,,,,,,,,,showing you are grateful,medium
+B2-U6-043,B2 Unit 6 Reading,B2,6,Reading,reading_passage,U6READ,"A day off the beaten track
+
+1 Most visitors to Inle Lake spend their day on a boat tour, stopping at the same floating markets and workshops. Last month, I decided to try something different.
+
+2 I hired a bicycle and rode to a small village on the western side of the lake. The road was rough and there were no signs, but the views of the rice fields were worth every bump.
+
+3 In the village, an old woman invited me into her house and showed me how she weaves cloth from lotus stems. It is a slow process: one scarf can take more than a week to make.
+
+4 I didn't buy many souvenirs that day, but I came home with something better: a real conversation and a memory I will keep for years.",Read the text and answer the questions.,,,,,,,,,1,,900,,,,,,,reading,medium
+B2-U6-044,B2 Unit 6 Reading,B2,6,Reading,true_false_ng,U6READ,,The writer took the usual boat tour.,,,,,,,FALSE,,1,,,,,,,,,reading;TFNG,medium
+B2-U6-045,B2 Unit 6 Reading,B2,6,Reading,true_false_ng,U6READ,,The road to the village had clear signs.,,,,,,,FALSE,,1,,,,,,,,,reading;TFNG,medium
+B2-U6-046,B2 Unit 6 Reading,B2,6,Reading,multiple_choice,U6READ,,What did the old woman show the writer?,How to cook fish,How to weave cloth from lotus stems,How to ride a boat,How to grow rice,,,B,,1,,,,,,,,,reading;detail,medium
+B2-U6-047,B2 Unit 6 Reading,B2,6,Reading,true_false_ng,U6READ,,The writer bought a lotus scarf.,,,,,,,NOT GIVEN,,1,,,,,,,,,reading;TFNG,medium
+B2-U6-048,B2 Unit 6 Reading,B2,6,Reading,short_answer,U6READ,,How long can one scarf take to make?,,,,,,,,more than a week|over a week,1,,,,,,,No more than three words.,,reading;short answer,medium
+B2-U6-049,B2 Unit 6 Writing,B2,6,Writing,writing,,,"Write a travel blog post (180-220 words) about a place you have visited. Describe the place, what you did and why other people should (or should not) go there. Use descriptive language.",,,,,,,,,20,,2400,,180-220,"Writing B2 (Content 5, Organisation 5, Language 5, Accuracy 5)",,,,travel blog;descriptive language,medium
+B2-U6-050,B2 Unit 6 Speaking,B2,6,Speaking,speaking,,,Describe how your town or city has changed in the last ten years. What has been built? What has improved or got worse?,,,,,,,,,20,,120,,,"Speaking B2 (Fluency 5, Grammar 5, Vocabulary 5, Pronunciation 5)",,Preparation time: 60 seconds,,passive;describing changes,medium
+B2-U7-001,B2 Unit 7 Grammar,B2,7,Grammar,multiple_choice,,,The flat was ___ small for a family of five.,too,enough,so,such,,,A,,1,,,,,,,,,too/enough,easy
+B2-U7-002,B2 Unit 7 Grammar,B2,7,Grammar,multiple_choice,,,The room isn't big ___ for a double bed.,too,enough,so,such,,,B,,1,,,,,,,,adjective + enough,too/enough,medium
+B2-U7-003,B2 Unit 7 Grammar,B2,7,Grammar,multiple_choice,,,It was ___ a noisy street that we couldn't sleep.,so,such,too,very,,,B,,1,,,,,,,,such + (a) + adjective + noun,so/such,medium
+B2-U7-004,B2 Unit 7 Grammar,B2,7,Grammar,fill_blank,,,The traffic was ___ bad that we missed our flight.,,,,,,,,so,1,,,,,,,,,so/such,medium
+B2-U7-005,B2 Unit 7 Grammar,B2,7,Grammar,error_correction,,,Find and correct the mistake: There aren't parks enough in the city centre.,,,,,,,parks enough,enough parks,1,,,,,,,,,enough + noun,hard
+B2-U7-006,B2 Unit 7 Grammar,B2,7,Grammar,error_correction,,,Find and correct the mistake: It was so beautiful day that we went to the park.,,,,,,,so beautiful day,such a beautiful day,1,,,,,,,,,so/such,hard
+B2-U7-007,B2 Unit 7 Grammar,B2,7,Grammar,multiple_choice,,,We ___ our kitchen painted last week.,had,made,did,got to,,,A,,1,,,,,,,,,causative have,medium
+B2-U7-008,B2 Unit 7 Grammar,B2,7,Grammar,fill_blank,,,I need to ___ my phone repaired. The screen is broken.,,,,,,,,have|get,1,,,,,,,,,causative have/get,medium
+B2-U7-009,B2 Unit 7 Grammar,B2,7,Grammar,fill_blank,,,She's having her hair ___ (cut) tomorrow.,,,,,,,,cut,1,,,,,,,,,causative have,medium
+B2-U7-010,B2 Unit 7 Grammar,B2,7,Grammar,error_correction,,,Find and correct the mistake: I had repaired my car at the garage yesterday.,,,,,,,had repaired my car,had my car repaired|got my car repaired,1,,,,,,,,,causative have,hard
+B2-U7-011,B2 Unit 7 Grammar,B2,7,Grammar,multiple_choice,,,Where do you usually ___ your clothes cleaned?,get,make,do,take,,,A,,1,,,,,,,,,causative get,medium
+B2-U7-012,B2 Unit 7 Grammar,B2,7,Grammar,ordering,,,Put the words in order.,We,are,getting,a,new,air,,,1,,,,,,,,We are getting a new air conditioner installed.,causative get,medium
+B2-U7-013,B2 Unit 7 Grammar,B2,7,Grammar,multiple_choice,,,We didn't have ___ money for a taxi.,enough,too,so,such,,,A,,1,,,,,,,,,too/enough,medium
+B2-U7-014,B2 Unit 7 Grammar,B2,7,Grammar,multiple_choice,,,The film was ___ boring that I fell asleep.,so,such,too,enough,,,A,,1,,,,,,,,,so/such,medium
+B2-U7-015,B2 Unit 7 Grammar,B2,7,Grammar,fill_blank,,,It's ___ (too / cold) to swim today.,,,,,,,,too cold,1,,,,,,,,,too/enough,medium
+B2-U7-016,B2 Unit 7 Vocabulary,B2,7,Vocabulary,categorise,,,Is it a good or a bad thing about a city?,vibrant nightlife => Good,overcrowded => Bad,green spaces => Good,traffic congestion => Bad,cosmopolitan => Good,polluted => Bad,,,6,yes,,,,,,,,describing life in cities,medium
+B2-U7-017,B2 Unit 7 Vocabulary,B2,7,Vocabulary,multiple_choice,,,The city centre is ___ with people at the weekend.,packed,empty,spacious,quiet,,,A,,1,,,,,,,,,describing life in cities,medium
+B2-U7-018,B2 Unit 7 Vocabulary,B2,7,Vocabulary,fill_blank,,,Many people move to the suburbs because the city centre is so ___ (too many people).,,,,,,,,overcrowded|crowded,1,,,,,,,,,describing life in cities,medium
+B2-U7-019,B2 Unit 7 Vocabulary,B2,7,Vocabulary,matching,,,Match the film and TV words with their meanings.,episode => one part of a series,series => set of programmes with the same characters,reality show => programme about real people,presenter => person who introduces a programme,documentary => programme about real facts,,,,5,yes,,,,,,,,film and TV,medium
+B2-U7-020,B2 Unit 7 Vocabulary,B2,7,Vocabulary,multiple_choice,,,We want to ___ the kitchen to make it bigger.,extend,decorate,paint,clean,,,A,,1,,,,,,,,,houses,medium
+B2-U7-021,B2 Unit 7 Vocabulary,B2,7,Vocabulary,fill_blank,,,We're going to knock ___ the wall between the kitchen and the living room.,,,,,,,,down,1,,,,,,,,,houses;renovation,medium
+B2-U7-022,B2 Unit 7 Vocabulary,B2,7,Vocabulary,word_formation,,,The city has excellent public ___. (TRANSPORTATION),,,,,,,,transport,1,,,,,,,,,word formation,easy
+B2-U7-023,B2 Unit 7 Vocabulary,B2,7,Vocabulary,word_formation,,,Living in the city centre is very ___ for work. (CONVENIENCE),,,,,,,,convenient,1,,,,,,,,,word formation,medium
+B2-U7-024,B2 Unit 7 Vocabulary,B2,7,Vocabulary,fill_blank,,,Can you turn the music ___? It's too loud.,,,,,,,,down,1,,,,,,,,,wordpower down,medium
+B2-U7-025,B2 Unit 7 Vocabulary,B2,7,Vocabulary,multiple_choice,,,Don't let me ___ down. I'm counting on you.,let,put,turn,take,,,A,,1,,,,,,,,,wordpower down,medium
+B2-U7-026,B2 Unit 7 Vocabulary,B2,7,Vocabulary,fill_blank,,,Please write ___ your phone number so I don't forget.,,,,,,,,down,1,,,,,,,,,wordpower down,medium
+B2-U7-027,B2 Unit 7 Vocabulary,B2,7,Vocabulary,fill_blank,,,I'm going to ___ my eyes tested next week.,,,,,,,,have|get,1,,,,,,,,,causative have/get,medium
+B2-U7-028,B2 Unit 7 Vocabulary,B2,7,Vocabulary,multiple_choice,,,The new shopping centre has made the area very ___.,lively,gradual,deserted,silent,,,A,,1,,,,,,,,,describing life in cities,medium
+B2-U7-029,B2 Unit 7 Vocabulary,B2,7,Vocabulary,multiple_choice,,,The ___ of the TV series was filmed in Mandalay.,episode,presenter,audience,channel,,,A,,1,,,,,,,,,film and TV,medium
+B2-U7-030,B2 Unit 7 Vocabulary,B2,7,Vocabulary,fill_blank,,,We are going to ___ the old house and paint all the rooms.,,,,,,,,renovate|redecorate|decorate,1,,,,,,,,,houses,medium
+B2-U7-031,B2 Unit 7 Vocabulary,B2,7,Vocabulary,word_formation,,,Rents in the city centre are very ___. (AFFORD — negative),,,,,,,,unaffordable,1,,,,,,,,,word formation,medium
+B2-U7-032,B2 Unit 7 Pronunciation,B2,7,Pronunciation,multiple_choice,,,"Where is the stress in the compound noun ""bus stop""?",BUS stop,bus STOP,,,,,A,,1,,,,,,,,,stress in compound nouns,medium
+B2-U7-033,B2 Unit 7 Pronunciation,B2,7,Pronunciation,multiple_choice,,,"Which word has the same ""o"" sound as ""home""?",phone,come,lot,women,,,A,,1,,,,,,,,,sound and spelling o,medium
+B2-U7-034,B2 Unit 7 Pronunciation,B2,7,Pronunciation,multiple_choice,,,"Where is the stress in ""traffic jam""?",TRAF-fic jam,traf-fic JAM,,,,,A,,1,,,,,,,,,stress in compound nouns,medium
+B2-U7-035,B2 Unit 7 Pronunciation,B2,7,Pronunciation,multiple_choice,,,"Which word has the same ""o"" sound as ""lot""?",shop,road,go,come,,,A,,1,,,,,,,,,sound and spelling o,medium
+B2-U7-036,B2 Unit 7 Communication,B2,7,Communication,multiple_choice,,,Which phrase imagines how things could be?,It would be great if there was a park here.,There is a park here.,Parks are green.,I went to the park.,,,A,,1,,,,,,,,,imagining how things could be,medium
+B2-U7-037,B2 Unit 7 Communication,B2,7,Communication,multiple_choice,,,Which phrase uses vague language?,There were about twenty people or so.,There were 23 people.,Nobody came.,Exactly at 6:03.,,,A,,1,,,,,,,,,vague language,medium
+B2-U7-038,B2 Unit 7 Communication,B2,7,Communication,multiple_choice,,,Which phrase imagines a better future?,Imagine if we had a bigger kitchen!,We have a kitchen.,The kitchen is small.,I cooked yesterday.,,,A,,1,,,,,,,,,imagining how things could be,medium
+B2-U7-039,B2 Unit 7 Communication,B2,7,Communication,multiple_choice,,,Which is vague language?,"It costs something like 50,000 kyats.","It costs exactly 49,500 kyats.",It is free.,No idea at all.,,,A,,1,,,,,,,,,vague language,medium
+B2-U7-040,B2 Unit 7 Communication,B2,7,Communication,multiple_choice,,,Which phrase imagines a change?,Wouldn't it be nice if the buses were free?,The buses cost money.,I took a bus.,Buses are big.,,,A,,1,,,,,,,,,imagining how things could be,medium
+B2-U7-041,B2 Unit 7 Communication,B2,7,Communication,multiple_choice,,,Which phrase uses vague language?,"They sell shoes, bags and that kind of thing.",They sell 14 types of shoes.,They sell nothing.,Exactly two bags.,,,A,,1,,,,,,,,,vague language,medium
+B2-U7-042,B2 Unit 7 Communication,B2,7,Communication,multiple_choice,,,Which phrase is suitable in a formal complaint email?,I am writing to complain about…,"Hey, this is bad!",You guys are terrible.,Fix it now!,,,A,,1,,,,,,,,,formal language,medium
+B2-U7-043,B2 Unit 7 Reading,B2,7,Reading,reading_passage,U7READ,"Slowing down in a fast city
+
+1 Yangon is a city that rarely stops. Traffic jams start early, and many people spend more than two hours a day travelling to work.
+
+2 But a small group of residents is trying to change the pace. Every Sunday morning, they close one street to cars and turn it into a space for walking, cycling and street games.
+
+3 ""At first, shop owners were worried they would lose customers,"" says organiser Ko Thura. ""In fact, they sell more, because people walk slowly and stop to look.""
+
+4 The group hopes the city will create more permanent car-free areas. Not everyone agrees: some drivers say the closures just move the traffic to other streets.",Read the text and answer the questions.,,,,,,,,,1,,900,,,,,,,reading,medium
+B2-U7-044,B2 Unit 7 Reading,B2,7,Reading,true_false_ng,U7READ,,Many people in Yangon travel more than two hours a day.,,,,,,,TRUE,,1,,,,,,,,,reading;TFNG,medium
+B2-U7-045,B2 Unit 7 Reading,B2,7,Reading,true_false_ng,U7READ,,The street is closed to cars every day.,,,,,,,FALSE,,1,,,,,,,,,reading;TFNG,medium
+B2-U7-046,B2 Unit 7 Reading,B2,7,Reading,multiple_choice,U7READ,,What happened to the shops?,They lost customers.,They sold more.,They closed.,They moved.,,,B,,1,,,,,,,,,reading;detail,medium
+B2-U7-047,B2 Unit 7 Reading,B2,7,Reading,true_false_ng,U7READ,,The city government organises the car-free Sundays.,,,,,,,NOT GIVEN,,1,,,,,,,,,reading;TFNG,medium
+B2-U7-048,B2 Unit 7 Reading,B2,7,Reading,short_answer,U7READ,,Who complains about the closures?,,,,,,,,some drivers|drivers,1,,,,,,,No more than three words.,,reading;short answer,medium
+B2-U7-049,B2 Unit 7 Writing,B2,7,Writing,writing,,,"Write a formal email of complaint (180-220 words) to your city council about a problem in your area (for example, rubbish, noise or broken street lights). Explain the problem and suggest what should be done.",,,,,,,,,20,,2400,,180-220,"Writing B2 (Content 5, Organisation 5, Language 5, Accuracy 5)",,,,formal email;complaint,medium
+B2-U7-050,B2 Unit 7 Speaking,B2,7,Speaking,speaking,,,Talk about the good and bad points of living in a big city. Would you prefer to live in the city or the countryside? Why?,,,,,,,,,20,,120,,,"Speaking B2 (Fluency 5, Grammar 5, Vocabulary 5, Pronunciation 5)",,Preparation time: 60 seconds,,too/enough;so/such;city life,medium
+B2-U8-001,B2 Unit 8 Grammar,B2,8,Grammar,multiple_choice,,,"If I ___ more money, I would buy a new laptop.",have,had,will have,would have,,,B,,1,,,,,,,,,second conditional,medium
+B2-U8-002,B2 Unit 8 Grammar,B2,8,Grammar,multiple_choice,,,"If you save a little every month, you ___ enough for the trip.",will have,would have,had,have had,,,A,,1,,,,,,,,,first conditional,medium
+B2-U8-003,B2 Unit 8 Grammar,B2,8,Grammar,fill_blank,,,"If I ___ (be) you, I would talk to the manager.",,,,,,,,were|was,1,,,,,,,,If I were you = advice.,second conditional,medium
+B2-U8-004,B2 Unit 8 Grammar,B2,8,Grammar,fill_blank,,,What would you do if you ___ (find) a wallet in the street?,,,,,,,,found,1,,,,,,,,,second conditional,medium
+B2-U8-005,B2 Unit 8 Grammar,B2,8,Grammar,multiple_choice,,,"If he had studied harder, he ___ the exam.",would pass,will pass,would have passed,had passed,,,C,,1,,,,,,,,,third conditional,medium
+B2-U8-006,B2 Unit 8 Grammar,B2,8,Grammar,fill_blank,,,"If we ___ (leave) earlier, we wouldn't have missed the bus.",,,,,,,,had left|'d left,1,,,,,,,,,third conditional,medium
+B2-U8-007,B2 Unit 8 Grammar,B2,8,Grammar,error_correction,,,"Find and correct the mistake: If I would have known, I would have helped you.",,,,,,,would have known,had known,1,,,,,,,,,third conditional,hard
+B2-U8-008,B2 Unit 8 Grammar,B2,8,Grammar,multiple_choice,,,You ___ told me you were sick. I would have helped.,should,should have,must,would,,,B,,1,,,,,,,,Criticism / regret about the past.,should have + past participle,medium
+B2-U8-009,B2 Unit 8 Grammar,B2,8,Grammar,fill_blank,,,I ___ (not / should) have spent all my money on clothes.,,,,,,,,shouldn't|should not,1,,,,,,,,,should have,medium
+B2-U8-010,B2 Unit 8 Grammar,B2,8,Grammar,error_correction,,,Find and correct the mistake: You should have went to the doctor earlier.,,,,,,,went,gone,1,,,,,,,,,should have + past participle,hard
+B2-U8-011,B2 Unit 8 Grammar,B2,8,Grammar,ordering,,,Put the words in order.,If,I,had,"known,",I,would,,,1,,,,,,,,"If I had known, I would have called you.",third conditional,medium
+B2-U8-012,B2 Unit 8 Grammar,B2,8,Grammar,multiple_choice,,,"If it doesn't rain, we ___ have the party in the garden.",will,would,had,would have,,,A,,1,,,,,,,,,first conditional,medium
+B2-U8-013,B2 Unit 8 Grammar,B2,8,Grammar,multiple_choice,,,"If I won the lottery, I ___ travel the world.",will,would,had,would have,,,B,,1,,,,,,,,,second conditional,medium
+B2-U8-014,B2 Unit 8 Grammar,B2,8,Grammar,multiple_choice,,,I ___ have eaten so much. Now I feel sick.,shouldn't,should,mustn't,wouldn't,,,A,,1,,,,,,,,,should have,medium
+B2-U8-015,B2 Unit 8 Grammar,B2,8,Grammar,fill_blank,,,"If she ___ (ask) me, I would have helped her.",,,,,,,,had asked|'d asked,1,,,,,,,,,third conditional,medium
+B2-U8-016,B2 Unit 8 Grammar,B2,8,Grammar,fill_blank,,,"If you heat ice, it ___ (melt).",,,,,,,,melts,1,,,,,,,,,zero conditional,medium
+B2-U8-017,B2 Unit 8 Vocabulary,B2,8,Vocabulary,matching,,,Match the money words with their meanings.,loan => money you borrow from a bank,debt => money you owe,budget => plan for spending money,savings => money you keep for the future,interest => extra money paid on a loan,,,,5,yes,,,,,,,,money and finance,medium
+B2-U8-018,B2 Unit 8 Vocabulary,B2,8,Vocabulary,multiple_choice,,,I can't ___ a new car. It's too expensive.,afford,owe,lend,earn,,,A,,1,,,,,,,,,money and finance,easy
+B2-U8-019,B2 Unit 8 Vocabulary,B2,8,Vocabulary,fill_blank,,,"Could you ___ me 10,000 kyats until Friday?",,,,,,,,lend,1,,,,,,,,lend = give; borrow = take,money and finance,medium
+B2-U8-020,B2 Unit 8 Vocabulary,B2,8,Vocabulary,multiple_choice,,,"He was ___ of stealing the money, but there was no evidence.",accused,arrested,charged,fined,,,A,,1,,,,,,,,,crime,medium
+B2-U8-021,B2 Unit 8 Vocabulary,B2,8,Vocabulary,categorise,,,Is it a crime or a punishment?,burglary => Crime,fine => Punishment,fraud => Crime,prison sentence => Punishment,shoplifting => Crime,community service => Punishment,,,6,yes,,,,,,,,crime,medium
+B2-U8-022,B2 Unit 8 Vocabulary,B2,8,Vocabulary,fill_blank,,,The police ___ the man outside the bank.,,,,,,,,arrested|caught,1,,,,,,,,,crime,medium
+B2-U8-023,B2 Unit 8 Vocabulary,B2,8,Vocabulary,word_formation,,,She was found ___ and was free to go home. (INNOCENCE),,,,,,,,innocent,1,,,,,,,,,word formation,medium
+B2-U8-024,B2 Unit 8 Vocabulary,B2,8,Vocabulary,word_formation,,,He gave the money back because of his ___. (HONEST),,,,,,,,honesty,1,,,,,,,,,word formation,easy
+B2-U8-025,B2 Unit 8 Vocabulary,B2,8,Vocabulary,fill_blank,,,It'll ___ at least an hour to get there.,,,,,,,,take,1,,,,,,,,,wordpower take,medium
+B2-U8-026,B2 Unit 8 Vocabulary,B2,8,Vocabulary,multiple_choice,,,She takes ___ her mother. They both love music.,after,over,up,off,,,A,,1,,,,,,,,,wordpower take,medium
+B2-U8-027,B2 Unit 8 Vocabulary,B2,8,Vocabulary,fill_blank,,,Don't take it ___ — he didn't mean to upset you.,,,,,,,,personally,1,,,,,,,,,wordpower take,medium
+B2-U8-028,B2 Unit 8 Vocabulary,B2,8,Vocabulary,multiple_choice,,,He ___ a lot of money from his brother to buy a car.,borrowed,lent,owed,paid,,,A,,1,,,,,,,,,money and finance,medium
+B2-U8-029,B2 Unit 8 Vocabulary,B2,8,Vocabulary,multiple_choice,,,The ___ was sent to prison for five years.,criminal,victim,witness,judge,,,A,,1,,,,,,,,,crime,medium
+B2-U8-030,B2 Unit 8 Vocabulary,B2,8,Vocabulary,fill_blank,,,A ___ saw the accident and told the police what happened.,,,,,,,,witness,1,,,,,,,,,crime,medium
+B2-U8-031,B2 Unit 8 Vocabulary,B2,8,Vocabulary,word_formation,,,The bank charges high ___ on loans. (INTERESTING),,,,,,,,interest,1,,,,,,,,,word formation,medium
+B2-U8-032,B2 Unit 8 Pronunciation,B2,8,Pronunciation,multiple_choice,,,"In ""I would have HELPED you"", which word is usually unstressed?",have,helped,you (in this sentence),I,,,A,,1,,,,,,,,,stressed and unstressed words,medium
+B2-U8-033,B2 Unit 8 Pronunciation,B2,8,Pronunciation,multiple_choice,,,"In which word is the ""l"" silent?",walk,lake,help,hello,,,A,,1,,,,,,,,,sound and spelling l,medium
+B2-U8-034,B2 Unit 8 Pronunciation,B2,8,Pronunciation,multiple_choice,,,"In ""I'd have helped"", how is ""have"" usually said?",/əv/,/hæv/,/hav/,,,,A,,1,,,,,,,,,unstressed words,medium
+B2-U8-035,B2 Unit 8 Pronunciation,B2,8,Pronunciation,multiple_choice,,,"In which word is the ""l"" pronounced?",film,could,half,calm,,,A,,1,,,,,,,,,sound and spelling l,medium
+B2-U8-036,B2 Unit 8 Communication,B2,8,Communication,multiple_choice,,,Which phrase is encouraging?,"Don't worry, I'm sure you'll do well.",You'll fail.,That's your problem.,I don't care.,,,A,,1,,,,,,,,,being encouraging,medium
+B2-U8-037,B2 Unit 8 Communication,B2,8,Communication,multiple_choice,,,Which reply shows you have something in common?,So am I!,I'm not.,Really?,Why?,,,A,,1,,,,,,,,,showing things in common,medium
+B2-U8-038,B2 Unit 8 Communication,B2,8,Communication,multiple_choice,,,Which phrase encourages a nervous friend?,You'll be fine. Just be yourself.,You'll fail.,"Good luck, you'll need it.","Whatever happens, happens.",,,A,,1,,,,,,,,,being encouraging,medium
+B2-U8-039,B2 Unit 8 Communication,B2,8,Communication,multiple_choice,,,A: 'I'm really worried about the exam.' B: '___',Me too. Let's study together.,So what?,I'm not.,That's your problem.,,,A,,1,,,,,,,,,showing things in common,medium
+B2-U8-040,B2 Unit 8 Communication,B2,8,Communication,multiple_choice,,,Which phrase encourages someone to keep trying?,Keep going. You're nearly there!,Give up.,It's too hard.,Forget it.,,,A,,1,,,,,,,,,being encouraging,medium
+B2-U8-041,B2 Unit 8 Communication,B2,8,Communication,multiple_choice,,,A: 'I don't like spicy food.' B: '___',Neither do I.,So do I.,Me too do.,I don't neither.,,,A,,1,,,,,,,,,showing things in common,medium
+B2-U8-042,B2 Unit 8 Communication,B2,8,Communication,multiple_choice,,,Which phrase talks about a worry?,I'm a bit worried that I won't get the loan.,Loans are money.,I got a loan.,The bank is big.,,,A,,1,,,,,,,,,talking about hopes and worries,medium
+B2-U8-043,B2 Unit 8 Reading,B2,8,Reading,reading_passage,U8READ,"The honest taxi driver
+
+1 Last year, a taxi driver in Mandalay found a bag on the back seat of his car. Inside was a laptop, a passport and more than two million kyats in cash.
+
+2 He could have kept the money. His car needed repairs and his daughter's school fees were due. Instead, he drove to the hotel where he had dropped the passenger and waited for three hours until the owner came back.
+
+3 The passenger, a businesswoman from Singapore, offered him a reward. He refused at first, but finally accepted a small amount to fix his car.
+
+4 ""If I had kept the money, I would never have felt good about it,"" he said. His story spread online and many people booked his taxi just to meet him.",Read the text and answer the questions.,,,,,,,,,1,,900,,,,,,,reading,medium
+B2-U8-044,B2 Unit 8 Reading,B2,8,Reading,true_false_ng,U8READ,,The bag contained a passport.,,,,,,,TRUE,,1,,,,,,,,,reading;TFNG,medium
+B2-U8-045,B2 Unit 8 Reading,B2,8,Reading,true_false_ng,U8READ,,The driver kept the money for a week.,,,,,,,FALSE,,1,,,,,,,,,reading;TFNG,medium
+B2-U8-046,B2 Unit 8 Reading,B2,8,Reading,multiple_choice,U8READ,,How long did he wait at the hotel?,One hour,Two hours,Three hours,All day,,,C,,1,,,,,,,,,reading;detail,medium
+B2-U8-047,B2 Unit 8 Reading,B2,8,Reading,true_false_ng,U8READ,,The businesswoman also gave money to his daughter's school.,,,,,,,NOT GIVEN,,1,,,,,,,,,reading;TFNG,medium
+B2-U8-048,B2 Unit 8 Reading,B2,8,Reading,short_answer,U8READ,,What did he use the reward for?,,,,,,,,to fix his car|fixing his car|car repairs|his car,1,,,,,,,No more than three words.,,reading;short answer,medium
+B2-U8-049,B2 Unit 8 Writing,B2,8,Writing,writing,,,"Write a review (180-220 words) of a TV series or film about crime or a moral dilemma. Describe it briefly, say what you liked and didn't like, and say who you would recommend it to.",,,,,,,,,20,,2400,,180-220,"Writing B2 (Content 5, Organisation 5, Language 5, Accuracy 5)",,,,review,medium
+B2-U8-050,B2 Unit 8 Speaking,B2,8,Speaking,speaking,,,Talk about a difficult decision you once made. What did you decide? What would have happened if you had decided differently? Is there anything you should have done differently?,,,,,,,,,20,,120,,,"Speaking B2 (Fluency 5, Grammar 5, Vocabulary 5, Pronunciation 5)",,Preparation time: 60 seconds,,third conditional;should have;dilemmas,medium
+B2-U9-001,B2 Unit 9 Grammar,B2,9,Grammar,multiple_choice,,,The woman ___ invented this app is only 22.,which,who,whose,where,,,B,,1,,,,,,,,,relative clauses,medium
+B2-U9-002,B2 Unit 9 Grammar,B2,9,Grammar,multiple_choice,,,That's the hospital ___ I was born.,which,that,where,who,,,C,,1,,,,,,,,,relative clauses,medium
+B2-U9-003,B2 Unit 9 Grammar,B2,9,Grammar,multiple_choice,,,"The scientist, ___ research changed medicine, won a Nobel Prize.",who,whose,which,that,,,B,,1,,,,,,,,,relative clauses,medium
+B2-U9-004,B2 Unit 9 Grammar,B2,9,Grammar,fill_blank,,,The phone ___ I bought last week has already stopped working.,,,,,,,,which|that,1,,,,,,,,Can also be left out (object pronoun).,defining relative clauses,medium
+B2-U9-005,B2 Unit 9 Grammar,B2,9,Grammar,error_correction,,,"Find and correct the mistake: My brother, that lives in Bangkok, is a doctor.",,,,,,,that,who,1,,,,,,,,That cannot be used in non-defining clauses.,non-defining relative clauses,hard
+B2-U9-006,B2 Unit 9 Grammar,B2,9,Grammar,error_correction,,,Find and correct the mistake: This is the book which I told you about it.,,,,,,,about it,about,1,,,,,,,,No extra pronoun.,relative clauses,hard
+B2-U9-007,B2 Unit 9 Grammar,B2,9,Grammar,multiple_choice,,,She said that she ___ tired.,is,was,has been,will be,,,B,,1,,,,,,,,Backshift: am → was.,reported speech,medium
+B2-U9-008,B2 Unit 9 Grammar,B2,9,Grammar,fill_blank,,,"""I will call you tomorrow."" He said he ___ call me the next day.",,,,,,,,would,1,,,,,,,,,reported speech,medium
+B2-U9-009,B2 Unit 9 Grammar,B2,9,Grammar,fill_blank,,,"""Where do you live?"" She asked me where I ___.",,,,,,,,lived,1,,,,,,,,,reported questions,medium
+B2-U9-010,B2 Unit 9 Grammar,B2,9,Grammar,error_correction,,,Find and correct the mistake: He told that he was busy.,,,,,,,told,said|told me,1,,,,,,,,Tell needs an object: told me.,reported speech,hard
+B2-U9-011,B2 Unit 9 Grammar,B2,9,Grammar,multiple_choice,,,"She ___ stealing the money, but nobody believed her.",denied,refused,promised,agreed,,,A,,1,,,,,,,,deny + -ing,reporting verbs,medium
+B2-U9-012,B2 Unit 9 Grammar,B2,9,Grammar,multiple_choice,,,He ___ to help me with my homework.,offered,suggested,denied,admitted,,,A,,1,,,,,,,,offer + to-infinitive,reporting verbs,medium
+B2-U9-013,B2 Unit 9 Grammar,B2,9,Grammar,multiple_choice,,,The town ___ I grew up has changed a lot.,which,where,who,whose,,,B,,1,,,,,,,,,relative clauses,medium
+B2-U9-014,B2 Unit 9 Grammar,B2,9,Grammar,multiple_choice,,,He admitted ___ the window.,breaking,to break,break,broke,,,A,,1,,,,,,,,admit + -ing,reporting verbs,medium
+B2-U9-015,B2 Unit 9 Grammar,B2,9,Grammar,fill_blank,,,"""I'm working today,"" she said. She said she ___ working that day.",,,,,,,,was,1,,,,,,,,,reported speech,medium
+B2-U9-016,B2 Unit 9 Grammar,B2,9,Grammar,fill_blank,,,He asked me ___ I liked my new job.,,,,,,,,if|whether,1,,,,,,,,,reported questions,medium
+B2-U9-017,B2 Unit 9 Vocabulary,B2,9,Vocabulary,matching,,,Match the health words with their meanings.,symptom => sign of an illness,cure => treatment that makes you well,side effect => unwanted result of a medicine,prescription => doctor's note for medicine,recover => get better after illness,,,,5,yes,,,,,,,,health,medium
+B2-U9-018,B2 Unit 9 Vocabulary,B2,9,Vocabulary,multiple_choice,,,This medicine can ___ headaches quickly.,relieve,recover,prescribe,infect,,,A,,1,,,,,,,,,health,medium
+B2-U9-019,B2 Unit 9 Vocabulary,B2,9,Vocabulary,fill_blank,,,It took him two weeks to ___ from the flu.,,,,,,,,recover,1,,,,,,,,,health,medium
+B2-U9-020,B2 Unit 9 Vocabulary,B2,9,Vocabulary,multiple_choice,,,"I ___ that he was lying, but I had no proof.",suspected,realised,doubted,recognised,,,A,,1,,,,,,,,,verbs describing thought and knowledge,medium
+B2-U9-021,B2 Unit 9 Vocabulary,B2,9,Vocabulary,categorise,,,Does the verb show you are sure or not sure?,realise => Sure,suspect => Not sure,be aware => Sure,doubt => Not sure,recognise => Sure,wonder => Not sure,,,6,yes,,,,,,,,verbs describing thought and knowledge,medium
+B2-U9-022,B2 Unit 9 Vocabulary,B2,9,Vocabulary,word_formation,,,The ___ of penicillin saved millions of lives. (DISCOVER),,,,,,,,discovery,1,,,,,,,,,word formation,easy
+B2-U9-023,B2 Unit 9 Vocabulary,B2,9,Vocabulary,word_formation,,,Is this new treatment ___? (EFFECT),,,,,,,,effective,1,,,,,,,,,word formation,medium
+B2-U9-024,B2 Unit 9 Vocabulary,B2,9,Vocabulary,fill_blank,,,Wash your hands often to avoid ___ (getting a disease from germs).,,,,,,,,infection,1,,,,,,,,,health,medium
+B2-U9-025,B2 Unit 9 Vocabulary,B2,9,Vocabulary,fill_blank,,,Where did you come ___ this idea? It's brilliant.,,,,,,,,up with,1,,,,,,,,,wordpower come,medium
+B2-U9-026,B2 Unit 9 Vocabulary,B2,9,Vocabulary,multiple_choice,,,I came ___ an old photo of my grandmother in a box.,across,over,out,in,,,A,,1,,,,,,,,,wordpower come,medium
+B2-U9-027,B2 Unit 9 Vocabulary,B2,9,Vocabulary,fill_blank,,,Her dream of becoming a doctor finally came ___.,,,,,,,,true,1,,,,,,,,,wordpower come,medium
+B2-U9-028,B2 Unit 9 Vocabulary,B2,9,Vocabulary,multiple_choice,,,She ___ that her bag had gone. She looked everywhere.,realised,doubted,wondered,suspected,,,A,,1,,,,,,,,,verbs of thought and knowledge,medium
+B2-U9-029,B2 Unit 9 Vocabulary,B2,9,Vocabulary,multiple_choice,,,Smoking is bad for your ___.,health,healthy,heal,healthily,,,A,,1,,,,,,,,,health,medium
+B2-U9-030,B2 Unit 9 Vocabulary,B2,9,Vocabulary,fill_blank,,,The doctor gave me a ___ for some antibiotics.,,,,,,,,prescription,1,,,,,,,,,health,medium
+B2-U9-031,B2 Unit 9 Vocabulary,B2,9,Vocabulary,word_formation,,,This app is a great ___. Everyone uses it. (INVENT),,,,,,,,invention,1,,,,,,,,,word formation,medium
+B2-U9-032,B2 Unit 9 Pronunciation,B2,9,Pronunciation,multiple_choice,,,"Which word has the same ""ui"" sound as ""fruit""?",juice,build,guitar,quite,,,A,,1,,,,,,,,,sound and spelling ui,medium
+B2-U9-033,B2 Unit 9 Pronunciation,B2,9,Pronunciation,multiple_choice,,,"In ""go out"", which sound links the two words?",/w/,/j/,/r/,no sound,,,A,,1,,,,,,,,,linking and intrusion,medium
+B2-U9-034,B2 Unit 9 Pronunciation,B2,9,Pronunciation,multiple_choice,,,"Which word has the same ""ui"" sound as ""build""?",guilty,juice,suit,cruise,,,A,,1,,,,,,,,,sound and spelling ui,medium
+B2-U9-035,B2 Unit 9 Pronunciation,B2,9,Pronunciation,multiple_choice,,,"In ""I agree"", which sound links the words?",/j/,/w/,/r/,no sound,,,A,,1,,,,,,,,,linking and intrusion,medium
+B2-U9-036,B2 Unit 9 Communication,B2,9,Communication,multiple_choice,,,Which phrase expresses uncertainty?,"I'm not entirely sure, but I think it's on Tuesday.",It's on Tuesday.,Definitely Tuesday.,"Tuesday, of course.",,,A,,1,,,,,,,,,expressing uncertainty,medium
+B2-U9-037,B2 Unit 9 Communication,B2,9,Communication,multiple_choice,,,Which phrase clarifies a misunderstanding?,"Sorry, that's not what I meant. What I meant was…",You're wrong.,Never mind.,OK.,,,A,,1,,,,,,,,,clarifying a misunderstanding,medium
+B2-U9-038,B2 Unit 9 Communication,B2,9,Communication,multiple_choice,,,Which phrase shows you are not sure?,"I might be wrong, but I think it's this one.",It's this one.,Definitely this one.,Obviously this one.,,,A,,1,,,,,,,,,expressing uncertainty,medium
+B2-U9-039,B2 Unit 9 Communication,B2,9,Communication,multiple_choice,,,Which phrase checks a misunderstanding?,"Sorry, do you mean the first flat or the second one?",What?,Stop.,No.,,,A,,1,,,,,,,,,clarifying a misunderstanding,medium
+B2-U9-040,B2 Unit 9 Communication,B2,9,Communication,multiple_choice,,,Which phrase shows you are not sure?,"I'm not 100% sure, but…",I know exactly.,Definitely.,Of course.,,,A,,1,,,,,,,,,expressing uncertainty,medium
+B2-U9-041,B2 Unit 9 Communication,B2,9,Communication,multiple_choice,,,Which phrase checks the meaning?,So what you mean is…?,Stop.,I know.,Whatever.,,,A,,1,,,,,,,,,clarifying a misunderstanding,medium
+B2-U9-042,B2 Unit 9 Communication,B2,9,Communication,multiple_choice,,,Which reply to a surprise gift is best?,"Oh, you shouldn't have! It's lovely.",I don't want it.,Why?,OK.,,,A,,1,,,,,,,,,giving and receiving surprises,medium
+B2-U9-043,B2 Unit 9 Reading,B2,9,Reading,reading_passage,U9READ,"The app that sounded too good to be true
+
+1 Last year, a new app promised to tell users if they had any of fifty different illnesses just by listening to them cough. Within a month, it had been downloaded half a million times.
+
+2 Doctors were suspicious from the start. One professor said that the company had never published any research to show the app worked.
+
+3 Journalists later discovered that the app gave the same results to almost everyone. When a reporter recorded a dog barking, the app said the dog had a ""serious lung problem"".
+
+4 The company denied that it had misled customers, but it removed the app from online stores. Experts now advise people to check whether a health app has been tested by independent scientists.",Read the text and answer the questions.,,,,,,,,,1,,900,,,,,,,reading,medium
+B2-U9-044,B2 Unit 9 Reading,B2,9,Reading,true_false_ng,U9READ,,The app was downloaded half a million times in a month.,,,,,,,TRUE,,1,,,,,,,,,reading;TFNG,medium
+B2-U9-045,B2 Unit 9 Reading,B2,9,Reading,true_false_ng,U9READ,,Doctors trusted the app at first.,,,,,,,FALSE,,1,,,,,,,,,reading;TFNG,medium
+B2-U9-046,B2 Unit 9 Reading,B2,9,Reading,multiple_choice,U9READ,,What did the reporter record?,A cough,A dog barking,A song,A doctor,,,B,,1,,,,,,,,,reading;detail,medium
+B2-U9-047,B2 Unit 9 Reading,B2,9,Reading,true_false_ng,U9READ,,The company paid money back to customers.,,,,,,,NOT GIVEN,,1,,,,,,,,,reading;TFNG,medium
+B2-U9-048,B2 Unit 9 Reading,B2,9,Reading,short_answer,U9READ,,"Who should test a health app, according to experts?",,,,,,,,independent scientists|scientists,1,,,,,,,No more than three words.,,reading;short answer,medium
+B2-U9-049,B2 Unit 9 Writing,B2,9,Writing,writing,,,"Write an opinion essay (200-250 words): ""New technology always makes our lives healthier."" Present a series of arguments and give your opinion.",,,,,,,,,20,,2400,,200-250,"Writing B2 (Content 5, Organisation 5, Language 5, Accuracy 5)",,,,opinion essay;presenting arguments,medium
+B2-U9-050,B2 Unit 9 Speaking,B2,9,Speaking,speaking,,,"Tell your partner about a story you heard recently (news, a friend's experience or a hoax). Report what people said using reported speech and reporting verbs.",,,,,,,,,20,,120,,,"Speaking B2 (Fluency 5, Grammar 5, Vocabulary 5, Pronunciation 5)",,Preparation time: 60 seconds,,reported speech;reporting verbs,medium
+B2-U10-001,B2 Unit 10 Grammar,B2,10,Grammar,multiple_choice,,,The streets are wet. It ___ rained last night.,must have,can't have,should have,would have,,,A,,1,,,,,,,,Strong logical conclusion.,past modals of deduction,medium
+B2-U10-002,B2 Unit 10 Grammar,B2,10,Grammar,multiple_choice,,,She ___ seen us. She didn't say hello.,must have,can't have,should have,would,,,B,,1,,,,,,,,,past modals of deduction,medium
+B2-U10-003,B2 Unit 10 Grammar,B2,10,Grammar,fill_blank,,,I'm not sure where my keys are. I ___ left them at work.,,,,,,,,might have|may have|could have,1,,,,,,,,,past modals of deduction,medium
+B2-U10-004,B2 Unit 10 Grammar,B2,10,Grammar,error_correction,,,Find and correct the mistake: He mustn't have heard the phone. He didn't answer.,,,,,,,mustn't have,can't have|couldn't have,1,,,,,,,,The negative of must have (deduction) is can't have.,past modals of deduction,hard
+B2-U10-005,B2 Unit 10 Grammar,B2,10,Grammar,fill_blank,,,They ___ (must / be) very tired after such a long journey.,,,,,,,,must have been,1,,,,,,,,,past modals of deduction,medium
+B2-U10-006,B2 Unit 10 Grammar,B2,10,Grammar,multiple_choice,,,I wish I ___ more time to study.,have,had,will have,would have,,,B,,1,,,,,,,,wish + past simple for present situations,wishes,medium
+B2-U10-007,B2 Unit 10 Grammar,B2,10,Grammar,multiple_choice,,,I wish I ___ to the concert. Everyone said it was amazing.,went,had gone,would go,go,,,B,,1,,,,,,,,wish + past perfect for past regrets,regrets,medium
+B2-U10-008,B2 Unit 10 Grammar,B2,10,Grammar,fill_blank,,,If only I ___ (not / say) that to her!,,,,,,,,hadn't said|had not said,1,,,,,,,,,if only,medium
+B2-U10-009,B2 Unit 10 Grammar,B2,10,Grammar,error_correction,,,Find and correct the mistake: I wish I would speak French.,,,,,,,would speak,could speak|spoke,1,,,,,,,,,wishes,hard
+B2-U10-010,B2 Unit 10 Grammar,B2,10,Grammar,fill_blank,,,I wish you ___ (stop) talking during the film. It's annoying!,,,,,,,,would stop,1,,,,,,,,,wish + would,medium
+B2-U10-011,B2 Unit 10 Grammar,B2,10,Grammar,multiple_choice,,,She ___ been at home. Her car was outside.,must have,can't have,might not have,wish,,,A,,1,,,,,,,,,past modals of deduction,medium
+B2-U10-012,B2 Unit 10 Grammar,B2,10,Grammar,ordering,,,Put the words in order.,I,wish,I,had,studied,harder,,,1,,,,,,,,I wish I had studied harder at school.,regrets,medium
+B2-U10-013,B2 Unit 10 Grammar,B2,10,Grammar,multiple_choice,,,He ___ have forgotten. I reminded him twice.,can't,must,should,would,,,A,,1,,,,,,,,,past modals of deduction,medium
+B2-U10-014,B2 Unit 10 Grammar,B2,10,Grammar,multiple_choice,,,I wish I ___ taller.,am,were,will be,would,,,B,,1,,,,,,,,,wishes,medium
+B2-U10-015,B2 Unit 10 Grammar,B2,10,Grammar,fill_blank,,,She ___ (might / miss) the bus. She's usually here by now.,,,,,,,,might have missed|may have missed|could have missed,1,,,,,,,,,past modals of deduction,medium
+B2-U10-016,B2 Unit 10 Grammar,B2,10,Grammar,fill_blank,,,If only I ___ (know) about the party earlier!,,,,,,,,had known|'d known,1,,,,,,,,,if only,medium
+B2-U10-017,B2 Unit 10 Vocabulary,B2,10,Vocabulary,word_formation,,,It is ___ to finish this in one day. (POSSIBLE),,,,,,,,impossible,1,,,,,,,,,adjectives with prefixes,easy
+B2-U10-018,B2 Unit 10 Vocabulary,B2,10,Vocabulary,word_formation,,,The story was completely ___. Nobody believed it. (BELIEVABLE),,,,,,,,unbelievable,1,,,,,,,,,adjectives with prefixes,medium
+B2-U10-019,B2 Unit 10 Vocabulary,B2,10,Vocabulary,word_formation,,,Don't be so ___. Wait your turn! (PATIENT),,,,,,,,impatient,1,,,,,,,,,adjectives with prefixes,medium
+B2-U10-020,B2 Unit 10 Vocabulary,B2,10,Vocabulary,categorise,,,Which prefix makes the opposite?,legal => il-,responsible => ir-,mature => im-,honest => dis-,likely => un-,logical => il-,,,6,yes,,,,,,,,adjectives with prefixes,medium
+B2-U10-021,B2 Unit 10 Vocabulary,B2,10,Vocabulary,matching,,,Match the verbs of effort with their meanings.,struggle => try hard with difficulty,persevere => continue despite problems,strive => try very hard to achieve,make an attempt => try to do something,,,,,4,yes,,,,,,,,verbs of effort,medium
+B2-U10-022,B2 Unit 10 Vocabulary,B2,10,Vocabulary,multiple_choice,,,She ___ to achieve her dream of becoming a pilot.,strove,gave,lost,failed,,,A,,1,,,,,,,,,verbs of effort,medium
+B2-U10-023,B2 Unit 10 Vocabulary,B2,10,Vocabulary,fill_blank,,,"It was difficult, but he ___ and finally passed the exam.",,,,,,,,persevered|kept going|kept trying,1,,,,,,,,,verbs of effort,medium
+B2-U10-024,B2 Unit 10 Vocabulary,B2,10,Vocabulary,multiple_choice,,,Which adjective describes how you felt when you heard great news?,delighted,furious,terrified,exhausted,,,A,,1,,,,,,,,,describing how you felt,easy
+B2-U10-025,B2 Unit 10 Vocabulary,B2,10,Vocabulary,fill_blank,,,"By the ___, did you remember to call your mother?",,,,,,,,way,1,,,,,,,,,wordpower way,medium
+B2-U10-026,B2 Unit 10 Vocabulary,B2,10,Vocabulary,multiple_choice,,,There's no ___ I'm walking all the way home in this rain!,way,how,chance,mean,,,A,,1,,,,,,,,,wordpower way,medium
+B2-U10-027,B2 Unit 10 Vocabulary,B2,10,Vocabulary,fill_blank,,,I'll buy some bread on the ___ home.,,,,,,,,way,1,,,,,,,,,wordpower way,medium
+B2-U10-028,B2 Unit 10 Vocabulary,B2,10,Vocabulary,multiple_choice,,,He ___ hard to finish the project on time.,struggled,relaxed,rested,gave up,,,A,,1,,,,,,,,,verbs of effort,medium
+B2-U10-029,B2 Unit 10 Vocabulary,B2,10,Vocabulary,multiple_choice,,,It is ___ to drive without a licence.,illegal,unlegal,dislegal,inlegal,,,A,,1,,,,,,,,,adjectives with prefixes,medium
+B2-U10-030,B2 Unit 10 Vocabulary,B2,10,Vocabulary,fill_blank,,,She is very ___. She always does what she promised. (opposite of irresponsible),,,,,,,,responsible,1,,,,,,,,,adjectives with prefixes,medium
+B2-U10-031,B2 Unit 10 Vocabulary,B2,10,Vocabulary,word_formation,,,I was ___ when I heard I had failed. (APPOINT),,,,,,,,disappointed,1,,,,,,,,,word formation,medium
+B2-U10-032,B2 Unit 10 Pronunciation,B2,10,Pronunciation,multiple_choice,,,"Where is the stress in ""unbelievable""?",UN-be-liev-a-ble,un-be-LIEV-a-ble,un-be-liev-A-ble,,,,B,,1,,,,,,,,,word stress,medium
+B2-U10-033,B2 Unit 10 Pronunciation,B2,10,Pronunciation,multiple_choice,,,"How do we usually say ""must have"" in fast speech?",/mʌstəv/,/mʌst hæv/,/mʌs hæf/,,,,A,,1,,,,,,,,,weak forms;linking,medium
+B2-U10-034,B2 Unit 10 Pronunciation,B2,10,Pronunciation,multiple_choice,,,"Where is the stress in ""impossible""?",IM-pos-si-ble,im-POS-si-ble,im-pos-SI-ble,,,,B,,1,,,,,,,,,word stress,medium
+B2-U10-035,B2 Unit 10 Pronunciation,B2,10,Pronunciation,multiple_choice,,,Which word has a consonant cluster at the end?,months,me,tea,go,,,A,,1,,,,,,,,,consonant clusters,medium
+B2-U10-036,B2 Unit 10 Communication,B2,10,Communication,multiple_choice,,,Which phrase announces good news?,Guess what? I got the job!,I have a job.,Jobs are hard.,What is a job?,,,A,,1,,,,,,,,,announcing news,medium
+B2-U10-037,B2 Unit 10 Communication,B2,10,Communication,multiple_choice,,,Which phrase politely interrupts someone?,"Sorry to interrupt, but…",Stop talking.,Be quiet.,Listen to me!,,,A,,1,,,,,,,,,interrupting,medium
+B2-U10-038,B2 Unit 10 Communication,B2,10,Communication,multiple_choice,,,Which phrase reacts to great news?,That's fantastic! Congratulations!,OK.,Why?,Who cares?,,,A,,1,,,,,,,,,celebrating good news,medium
+B2-U10-039,B2 Unit 10 Communication,B2,10,Communication,multiple_choice,,,Which phrase describes how you felt?,I was absolutely thrilled when I heard.,I heard.,It was news.,Somebody told me.,,,A,,1,,,,,,,,,describing how you felt,medium
+B2-U10-040,B2 Unit 10 Communication,B2,10,Communication,multiple_choice,,,Which phrase describes nervous feelings?,I had butterflies in my stomach.,I was a butterfly.,Stomachs are big.,I ate butterflies.,,,A,,1,,,,,,,,,describing how you felt,medium
+B2-U10-041,B2 Unit 10 Communication,B2,10,Communication,multiple_choice,,,Which phrase announces important news?,I have something to tell you…,News is news.,Nothing new.,Tell me.,,,A,,1,,,,,,,,,announcing news,medium
+B2-U10-042,B2 Unit 10 Communication,B2,10,Communication,multiple_choice,,,Which phrase congratulates someone?,Well done! You deserve it.,So what?,"Lucky you, I guess.",Hmm.,,,A,,1,,,,,,,,,celebrating good news,medium
+B2-U10-043,B2 Unit 10 Reading,B2,10,Reading,reading_passage,U10READ,"The village that disappeared
+
+1 In 1985, the people of a small fishing village on the coast suddenly left their homes. When officials visited a few weeks later, they found plates still on the tables and clothes still hanging outside.
+
+2 For years, people told strange stories. Some said the villagers must have been frightened by something in the sea. Others believed they might have moved because of a curse.
+
+3 Recently, a historian found old weather records. They show that a powerful storm was forecast for the area that week. The villagers must have heard the warning on the radio and left in a hurry.
+
+4 ""They can't have planned to stay away forever,"" the historian says. ""But after the storm destroyed the harbour, there was no reason to come back.""",Read the text and answer the questions.,,,,,,,,,1,,900,,,,,,,reading,medium
+B2-U10-044,B2 Unit 10 Reading,B2,10,Reading,true_false_ng,U10READ,,The villagers took all their things with them.,,,,,,,FALSE,,1,,,,,,,,,reading;TFNG,medium
+B2-U10-045,B2 Unit 10 Reading,B2,10,Reading,true_false_ng,U10READ,,Some people believed in a curse.,,,,,,,TRUE,,1,,,,,,,,,reading;TFNG,medium
+B2-U10-046,B2 Unit 10 Reading,B2,10,Reading,multiple_choice,U10READ,,What did the historian find?,Old weather records,A diary,A boat,A map,,,A,,1,,,,,,,,,reading;detail,medium
+B2-U10-047,B2 Unit 10 Reading,B2,10,Reading,true_false_ng,U10READ,,The villagers moved to the city.,,,,,,,NOT GIVEN,,1,,,,,,,,,reading;TFNG,medium
+B2-U10-048,B2 Unit 10 Reading,B2,10,Reading,short_answer,U10READ,,What did the storm destroy?,,,,,,,,the harbour|harbour|the harbor|harbor,1,,,,,,,No more than three words.,,reading;short answer,medium
+B2-U10-049,B2 Unit 10 Writing,B2,10,Writing,writing,,,"Write a story (200-250 words) that begins: ""I opened the letter and couldn't believe my eyes."" Make your story interesting with narrative tenses, feelings and a clear ending.",,,,,,,,,20,,2400,,200-250,"Writing B2 (Content 5, Organisation 5, Language 5, Accuracy 5)",,,,narrative;story,medium
+B2-U10-050,B2 Unit 10 Speaking,B2,10,Speaking,speaking,,,"Talk about something you wish you had done differently in the past, and something you are proud of. How do you feel about them now?",,,,,,,,,20,,120,,,"Speaking B2 (Fluency 5, Grammar 5, Vocabulary 5, Pronunciation 5)",,Preparation time: 60 seconds,,wishes and regrets;describing feelings,medium

@@ -1,0 +1,1464 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user profile and server-enforced RBAC role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nickname": { "type": "string", "maxLength": 32 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["owner", "admin", "teacher", "student", "guardian", "pending"] },
+        "phoneTelegram": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "ageGroup": { "type": "string", "maxLength": 40 },
+        "isVolunteer": { "type": "boolean" },
+        "trustedTeacher": { "type": "boolean" },
+        "hourlyRateMmk": { "type": "number" },
+        "linkedStudentId": { "type": "string", "maxLength": 128 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "referralCode": { "type": "string", "maxLength": 32 },
+        "joinedWithCode": { "type": "string", "maxLength": 32 },
+        "levelHistory": { "type": "array", "description": "Bounded list of up to 12 level codes" },
+        "privateNotes": { "type": "string", "maxLength": 2000 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["Active", "Pending", "Inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "RoleInvite": {
+      "title": "RoleInvite",
+      "description": "Owner-issued email invite that assigns staff, teacher, or guardian role on verified Google sign-in.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin", "teacher", "guardian", "student"] },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "isVolunteer": { "type": "boolean" },
+        "hourlyRateMmk": { "type": "number" },
+        "linkedStudentId": { "type": "string", "maxLength": 128 },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "invitedBy", "active", "createdAt"]
+    },
+    "Level": {
+      "title": "Level",
+      "description": "CEFR English level (A1, A2, B1, B1+, B2, C1).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 600 },
+        "order": { "type": "number" },
+        "unitCount": { "type": "number" },
+        "published": { "type": "boolean" }
+      },
+      "required": ["id", "code", "name", "order", "unitCount", "published"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Course template under a level (e.g. Empower B2 General English, 12 weeks).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "courseType": { "type": "string", "enum": ["Group", "1-on-1", "IELTS / Exam Prep", "Free Charity Program"] },
+        "durationWeeks": { "type": "number" },
+        "priceMmk": { "type": "number" },
+        "pricePlanType": { "type": "string", "enum": ["Per Course", "Monthly", "Hour Package", "1-on-1 Hourly", "Installments", "Free / Scholarship"] },
+        "scheduleSummary": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 800 },
+        "published": { "type": "boolean" }
+      },
+      "required": ["id", "levelId", "title", "courseType", "durationWeeks", "priceMmk", "published"]
+    },
+    "ClassCohort": {
+      "title": "ClassCohort",
+      "description": "Active teaching cohort with schedule in Myanmar Time (Asia/Yangon), join code, capacity, and teacher assignments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "teacherNames": { "type": "array", "description": "Up to 5 teacher display names" },
+        "studentIds": { "type": "array", "description": "Up to 50 enrolled student UIDs" },
+        "guardianIds": { "type": "array", "description": "Up to 50 guardian UIDs" },
+        "type": { "type": "string", "enum": ["group", "1-on-1"] },
+        "capacity": { "type": "number" },
+        "enrolledCount": { "type": "number" },
+        "waitlistEnabled": { "type": "boolean" },
+        "scheduleDays": { "type": "array", "description": "Up to 7 weekday labels" },
+        "scheduleTimeMmt": { "type": "string", "maxLength": 20 },
+        "durationMinutes": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "meetingUrl": { "type": "string", "maxLength": 500 },
+        "joinCode": { "type": "string", "maxLength": 32 },
+        "joinCodeActive": { "type": "boolean" },
+        "joinCodeExpiresAt": { "type": "string", "maxLength": 40 },
+        "lessonNotes": { "type": "string", "maxLength": 3000 },
+        "leaderboardEnabled": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["Active", "Upcoming", "Completed", "Archived"] },
+        "published": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "levelId", "courseId", "teacherIds", "studentIds", "type", "capacity", "enrolledCount", "waitlistEnabled", "scheduleDays", "scheduleTimeMmt", "durationMinutes", "startDate", "endDate", "joinCode", "joinCodeActive", "status", "published"]
+    },
+    "JoinCode": {
+      "title": "JoinCode",
+      "description": "Lookup index for class self-enrollment codes (e.g. B2-EVE-4M9P).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^[A-Z0-9\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 140 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "active": { "type": "boolean" },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "usedCount": { "type": "number" },
+        "maxUses": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "classId", "className", "levelId", "courseId", "teacherIds", "active", "usedCount", "maxUses"]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Student enrollment in a class cohort with status lifecycle and optional hour package balance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "studentEmail": { "type": "string", "maxLength": 200 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 140 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "pricePlan": { "type": "string", "maxLength": 80 },
+        "priceMmk": { "type": "number" },
+        "discountMmk": { "type": "number" },
+        "hoursTotal": { "type": "number" },
+        "hoursRemaining": { "type": "number" },
+        "status": { "type": "string", "enum": ["Pending payment", "Active", "Paused", "Completed", "Dropped", "Waitlisted"] },
+        "joinCodeUsed": { "type": "string", "maxLength": 32 },
+        "sourceLeadId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "classId", "className", "levelId", "teacherIds", "startDate", "pricePlan", "status", "createdAt", "updatedAt"]
+    },
+    "WaitlistEntry": {
+      "title": "WaitlistEntry",
+      "description": "FIFO waitlist queue entry when a class reaches capacity.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 140 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "studentEmail": { "type": "string", "maxLength": 200 },
+        "position": { "type": "number" },
+        "status": { "type": "string", "enum": ["Waiting", "Offered", "Accepted", "Expired"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "classId", "className", "studentId", "studentName", "position", "status", "createdAt"]
+    },
+    "Unit": {
+      "title": "Unit",
+      "description": "Curriculum unit belonging to a CEFR level (e.g. B2 Unit 1–10).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "unitNumber": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "published": { "type": "boolean" }
+      },
+      "required": ["id", "levelId", "unitNumber", "title", "published"]
+    },
+    "LessonItem": {
+      "title": "LessonItem",
+      "description": "Curriculum resource (Slides, Video, PDF, Practice Website, Quiz, Homework, Progress Test).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "unitNumber": { "type": "number" },
+        "classId": { "type": "string", "maxLength": 64 },
+        "scope": { "type": "string", "enum": ["level", "class"] },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs for class-scoped items" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "type": { "type": "string", "enum": ["Slides", "Video", "PDF-worksheet", "Practice website", "Quiz", "Homework", "Progress test"] },
+        "url": { "type": "string", "maxLength": 1000 },
+        "instructions": { "type": "string", "maxLength": 2000 },
+        "releaseDate": { "type": "string", "maxLength": 30 },
+        "dueDate": { "type": "string", "maxLength": 30 },
+        "order": { "type": "number" },
+        "published": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "levelId", "unitNumber", "scope", "title", "type", "url", "order", "published"]
+    },
+    "UnitProgress": {
+      "title": "UnitProgress",
+      "description": "Automatic practice-website progress recorded via postMessage handshake.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "unit": { "type": "number" },
+        "unitTitle": { "type": "string", "maxLength": 180 },
+        "done": { "type": "number" },
+        "correct": { "type": "number" },
+        "total": { "type": "number" },
+        "completionPct": { "type": "number" },
+        "scorePct": { "type": "number" },
+        "bestScorePct": { "type": "number" },
+        "lessons": { "type": "array", "description": "Up to 40 sub-lesson items" },
+        "code": { "type": "string", "maxLength": 64 },
+        "firstCompletedAt": { "type": "string", "maxLength": 40 },
+        "sentAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "levelId", "unit", "unitTitle", "done", "correct", "total", "completionPct", "scorePct", "bestScorePct", "updatedAt"]
+    },
+    "Session": {
+      "title": "Session",
+      "description": "Scheduled class session in Myanmar Time (Asia/Yangon).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 140 },
+        "levelId": { "type": "string", "maxLength": 32 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "studentIds": { "type": "array", "description": "Up to 50 student UIDs" },
+        "guardianIds": { "type": "array", "description": "Up to 50 guardian UIDs" },
+        "date": { "type": "string", "maxLength": 20 },
+        "startTimeMmt": { "type": "string", "maxLength": 20 },
+        "endTimeMmt": { "type": "string", "maxLength": 20 },
+        "durationHours": { "type": "number" },
+        "topic": { "type": "string", "maxLength": 200 },
+        "meetingUrl": { "type": "string", "maxLength": 500 },
+        "lessonNotes": { "type": "string", "maxLength": 2000 },
+        "attendanceConfirmed": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["Scheduled", "Live", "Completed", "Cancelled"] }
+      },
+      "required": ["id", "classId", "className", "levelId", "teacherIds", "studentIds", "date", "startTimeMmt", "endTimeMmt", "durationHours", "topic", "status"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Automatic Join-class check-in or teacher-confirmed attendance status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 140 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "sessionDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Present", "Late", "Absent", "Excused"] },
+        "source": { "type": "string", "enum": ["auto-join", "teacher-manual"] },
+        "joinedAt": { "type": "string", "maxLength": 40 },
+        "confirmedByTeacher": { "type": "boolean" },
+        "hoursDeducted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sessionId", "classId", "studentId", "studentName", "teacherIds", "sessionDate", "status", "source", "confirmedByTeacher", "updatedAt"]
+    },
+    "SettingsDoc": {
+      "title": "SettingsDoc",
+      "description": "School settings (general configuration vs owner-only security configuration).",
+      "type": "object",
+      "properties": {
+        "schoolName": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 120 },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "currency": { "type": "string", "maxLength": 16 },
+        "allowedPracticeDomains": { "type": "array", "description": "Up to 30 allowed practice-website origins" },
+        "adminPinEnabled": { "type": "boolean" },
+        "adminPinHash": { "type": "string", "maxLength": 128 },
+        "adminTimeoutMinutes": { "type": "number" },
+        "paymentMethods": { "type": "array", "description": "Up to 15 Myanmar payment method instruction configs (no secrets)" },
+        "softLockEnabled": { "type": "boolean" },
+        "softLockGraceDays": { "type": "number" },
+        "invoicePrefix": { "type": "string", "maxLength": 20 },
+        "receiptPrefix": { "type": "string", "maxLength": 20 },
+        "telegramAdminHandle": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only audit trail for enrollments, roles, grades, and payments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "actorRole": { "type": "string", "maxLength": 32 },
+        "action": { "type": "string", "maxLength": 80 },
+        "entityType": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "oldValue": { "type": "string", "maxLength": 2000 },
+        "newValue": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "action", "entityType", "entityId", "createdAt"]
+    },
+    "DeletionRequest": {
+      "title": "DeletionRequest",
+      "description": "Student self-service 'Delete my data' request.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentEmail": { "type": "string", "maxLength": 200 },
+        "reason": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["Pending", "Processed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentId", "studentEmail", "status", "createdAt"]
+    },
+    "Quiz": {
+      "title": "Quiz",
+      "description": "Practice quiz or timed test supporting 16 question types, display modes, timers, scheduling, and version copies.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "unitNumber": { "type": "number" },
+        "skill": { "type": "string", "enum": ["Grammar", "Vocabulary", "Reading", "Listening", "Writing", "Speaking", "Pronunciation", "Communication", "Mixed"] },
+        "mode": { "type": "string", "enum": ["practice", "test"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "instructions": { "type": "string", "maxLength": 1000 },
+        "questions": { "type": "array", "description": "Up to 80 quiz questions across 16 question types" },
+        "maxScore": { "type": "number" },
+        "timeLimitMode": { "type": "string", "enum": ["none", "quiz", "per_quiz", "per_question"] },
+        "timeLimitMinutes": { "type": "number" },
+        "perQuestionSeconds": { "type": "number" },
+        "shuffleQuestions": { "type": "boolean" },
+        "shuffleOptions": { "type": "boolean" },
+        "displayMode": { "type": "string", "enum": ["one_per_page", "all_on_one"] },
+        "attemptsAllowed": { "type": "number" },
+        "openAt": { "type": "string", "maxLength": 40 },
+        "closeAt": { "type": "string", "maxLength": 40 },
+        "assignedTarget": { "type": "string", "enum": ["all_level", "level", "class", "group", "students"] },
+        "assignedGroupLabel": { "type": "string", "maxLength": 100 },
+        "assignedStudentIds": { "type": "array", "description": "Up to 50 student UIDs" },
+        "passingScorePct": { "type": "number" },
+        "showAnswersMode": { "type": "string", "enum": ["after_submit", "after_close", "never"] },
+        "autoReleaseAiScores": { "type": "boolean" },
+        "countsTowardGrade": { "type": "boolean" },
+        "resultsReleased": { "type": "boolean" },
+        "versionLabel": { "type": "string", "maxLength": 40 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Draft", "Approved", "Published", "Archived"] },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "published": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "levelId", "unitNumber", "title", "questions", "maxScore", "published", "createdAt"]
+    },
+    "QuizAttempt": {
+      "title": "QuizAttempt",
+      "description": "Student attempt for a practice quiz or timed test with stars/XP, review flags, and teacher score override history.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "quizTitle": { "type": "string", "maxLength": 180 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "unitNumber": { "type": "number" },
+        "skill": { "type": "string", "maxLength": 40 },
+        "mode": { "type": "string", "enum": ["practice", "test"] },
+        "attemptNo": { "type": "number" },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "answers": { "type": "array", "description": "Up to 100 graded responses" },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "scorePct": { "type": "number" },
+        "timeTakenSeconds": { "type": "number" },
+        "stars": { "type": "number" },
+        "starsEarned": { "type": "number" },
+        "xpEarned": { "type": "number" },
+        "status": { "type": "string", "enum": ["Graded", "Waiting for teacher", "Released"] },
+        "teacherReviewNeeded": { "type": "boolean" },
+        "manualOverrideReason": { "type": "string", "maxLength": 600 },
+        "overriddenBy": { "type": "string", "maxLength": 200 },
+        "overriddenAt": { "type": "string", "maxLength": 40 },
+        "overrideHistory": { "type": "array", "description": "Up to 30 manual teacher score override audit entries" },
+        "isDemoPart7": { "type": "boolean" },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "quizId", "quizTitle", "studentId", "studentName", "levelId", "answers", "score", "maxScore", "scorePct", "timeTakenSeconds", "submittedAt"]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Homework, writing, speaking, or short-answer submission entering teacher marking queue with optional private AI draft suggestions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 140 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "assessmentType": { "type": "string", "enum": ["Weekly Reflection", "Weekly Assignment", "Writing", "Speaking", "Homework", "Short Answer"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "quizId": { "type": "string", "maxLength": 128 },
+        "questionId": { "type": "string", "maxLength": 128 },
+        "contentText": { "type": "string", "maxLength": 10000 },
+        "wordCount": { "type": "number" },
+        "linkUrl": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["Submitted", "Graded"] },
+        "rubricType": { "type": "string", "enum": ["writing", "speaking", "none"] },
+        "rubricScores": { "type": "object" },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "approvedFeedback": { "type": "string", "maxLength": 4000 },
+        "aiDraftScore": { "type": "number" },
+        "aiDraftRubricScores": { "type": "object" },
+        "aiDraftFeedback": { "type": "string", "maxLength": 4000 },
+        "aiDraftHighlights": { "type": "object" },
+        "markedBy": { "type": "string", "maxLength": 128 },
+        "gradedBy": { "type": "string", "maxLength": 128 },
+        "scorePct": { "type": "number" },
+        "teacherFeedback": { "type": "string", "maxLength": 4000 },
+        "isDemoPart7": { "type": "boolean" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "gradedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "classId", "className", "levelId", "teacherIds", "assessmentType", "title", "status", "maxScore", "submittedAt"]
+    },
+    "StudentMastery": {
+      "title": "StudentMastery",
+      "description": "Pre-aggregated student practice hub mastery, streak, XP, badges, unit/skill/tag accuracy updated automatically on quizAttempts and unitProgress.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nickname": { "type": "string", "maxLength": 32 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "teacherIds": { "type": "array", "description": "Up to 5 assigned teacher UIDs" },
+        "streakDays": { "type": "number" },
+        "longestStreakDays": { "type": "number" },
+        "lastPracticeDate": { "type": "string", "maxLength": 30 },
+        "totalXp": { "type": "number" },
+        "weeklyPracticeMinutes": { "type": "number" },
+        "totalPracticeMinutes": { "type": "number" },
+        "totalAttempts": { "type": "number" },
+        "averageScorePct": { "type": "number" },
+        "badges": { "type": "array", "description": "Up to 30 earned badge strings" },
+        "byUnit": { "type": "object" },
+        "bySkill": { "type": "object" },
+        "byTag": { "type": "object" },
+        "isDemoPart7": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentId", "studentName", "levelId", "teacherIds", "streakDays", "totalXp", "totalAttempts", "averageScorePct", "updatedAt"]
+    },
+    "Grade": {
+      "title": "Grade",
+      "description": "Gradebook score record covering continuous work, progress tests, midterm, and final exams.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 140 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "category": { "type": "string", "enum": ["continuous", "progress_test", "midterm", "final"] },
+        "assessmentType": { "type": "string", "enum": ["Auto Quiz", "Practice Website", "Weekly Reflection", "Weekly Assignment", "In-Class Quiz", "Progress Test", "Midterm", "Final", "Writing", "Speaking"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "scorePct": { "type": "number" },
+        "skillBreakdown": { "type": "object" },
+        "rubricScores": { "type": "object" },
+        "feedback": { "type": "string", "maxLength": 4000 },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "recordedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "classId", "levelId", "teacherIds", "category", "assessmentType", "title", "score", "maxScore", "scorePct", "recordedAt", "updatedAt"]
+    },
+    "RubricConfig": {
+      "title": "RubricConfig",
+      "description": "Per-level editable speaking & writing rubrics, course weighting, pass thresholds, and CEFR can-do checklist.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "speakingCriteria": { "type": "array", "description": "Up to 10 rubric criteria" },
+        "writingCriteria": { "type": "array", "description": "Up to 10 rubric criteria" },
+        "weights": { "type": "object" },
+        "passMarkPct": { "type": "number" },
+        "minAttendancePct": { "type": "number" },
+        "canDoStatements": { "type": "array", "description": "Up to 20 CEFR can-do statements" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "levelId", "speakingCriteria", "writingCriteria", "weights", "passMarkPct", "minAttendancePct", "canDoStatements"]
+    },
+    "ReportCard": {
+      "title": "ReportCard",
+      "description": "Term report card for a student with attendance, weighted grades, rubric results, CEFR can-do, teacher comment, and recommendation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 140 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "termLabel": { "type": "string", "maxLength": 80 },
+        "attendancePct": { "type": "number" },
+        "continuousPct": { "type": "number" },
+        "progressTestsPct": { "type": "number" },
+        "midtermPct": { "type": "number" },
+        "finalPct": { "type": "number" },
+        "weightedTotalPct": { "type": "number" },
+        "passed": { "type": "boolean" },
+        "speakingRubricAvg": { "type": "object" },
+        "writingRubricAvg": { "type": "object" },
+        "achievedCanDos": { "type": "array", "description": "Up to 20 achieved CEFR can-do strings" },
+        "teacherComment": { "type": "string", "maxLength": 2000 },
+        "nextLevelRecommendation": { "type": "string", "maxLength": 160 },
+        "issuedBy": { "type": "string", "maxLength": 120 },
+        "issuedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "classId", "className", "levelId", "teacherIds", "termLabel", "attendancePct", "weightedTotalPct", "passed", "issuedAt"]
+    },
+    "Certificate": {
+      "title": "Certificate",
+      "description": "Completion certificate with unique ID and public verification support at /verify/{certId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[A-Z0-9\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 140 },
+        "courseTitle": { "type": "string", "maxLength": 180 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "weightedTotalPct": { "type": "number" },
+        "attendancePct": { "type": "number" },
+        "gradeLabel": { "type": "string", "maxLength": 40 },
+        "issuedBy": { "type": "string", "maxLength": 120 },
+        "issuedAt": { "type": "string", "format": "date-time" },
+        "revoked": { "type": "boolean" }
+      },
+      "required": ["id", "studentId", "studentName", "classId", "className", "levelId", "teacherIds", "weightedTotalPct", "attendancePct", "gradeLabel", "issuedBy", "issuedAt", "revoked"]
+    },
+    "PricePlan": {
+      "title": "PricePlan",
+      "description": "Owner-editable MMK pricing plans (per course, monthly, hour packages, 1-on-1 hourly, installments, free charity).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "planType": { "type": "string", "enum": ["Per Course", "Monthly", "Hour Package", "1-on-1 Hourly", "Installments", "Free / Scholarship"] },
+        "amountMmk": { "type": "number" },
+        "hoursIncluded": { "type": "number" },
+        "installmentParts": { "type": "number" },
+        "levelId": { "type": "string", "maxLength": 32 },
+        "description": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "planType", "amountMmk", "active", "updatedAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Discount rules and coupon codes (early-bird, referral, sibling, scholarship %, fixed MMK) with expiry and usage limit.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Early-bird", "Referral", "Sibling", "Scholarship", "Promo"] },
+        "discountType": { "type": "string", "enum": ["percent", "fixed_mmk"] },
+        "value": { "type": "number" },
+        "expiresAt": { "type": "string", "maxLength": 30 },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "label", "category", "discountType", "value", "maxUses", "usedCount", "active", "createdAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Student invoice in MMK with auto-numbering (HE-2026-0001), discounts, store credits, overdue tracking, and receipt ID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "studentEmail": { "type": "string", "maxLength": 200 },
+        "studentPhoneTelegram": { "type": "string", "maxLength": 80 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "enrollmentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 140 },
+        "courseTitle": { "type": "string", "maxLength": 180 },
+        "levelId": { "type": "string", "maxLength": 32 },
+        "billingMonth": { "type": "string", "maxLength": 20 },
+        "pricePlan": { "type": "string", "maxLength": 100 },
+        "items": { "type": "array", "description": "Up to 20 invoice line items" },
+        "subtotalMmk": { "type": "number" },
+        "discountMmk": { "type": "number" },
+        "discountLabel": { "type": "string", "maxLength": 120 },
+        "couponCode": { "type": "string", "maxLength": 32 },
+        "creditAppliedMmk": { "type": "number" },
+        "totalMmk": { "type": "number" },
+        "paidAmountMmk": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Unpaid", "Proof submitted", "Paid", "Partially paid", "Overdue", "Refunded", "Cancelled"] },
+        "latestPaymentId": { "type": "string", "maxLength": 128 },
+        "receiptNumber": { "type": "string", "maxLength": 40 },
+        "paidAt": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "invoiceNumber", "studentId", "studentName", "items", "subtotalMmk", "discountMmk", "totalMmk", "paidAmountMmk", "dueDate", "status", "createdAt", "updatedAt"]
+    },
+    "PaymentProof": {
+      "title": "PaymentProof",
+      "description": "Manual Myanmar payment proof uploaded by student and verified/rejected by Owner/Admin. Extensible for future server-side merchant gateways.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "enrollmentId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 140 },
+        "levelId": { "type": "string", "maxLength": 32 },
+        "method": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "amountMmk": { "type": "number" },
+        "transactionId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "paymentDate": { "type": "string", "maxLength": 20 },
+        "proofUrl": { "type": "string", "maxLength": 200000 },
+        "note": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["Pending", "Verified", "Rejected"] },
+        "rejectionReason": { "type": "string", "maxLength": 600 },
+        "receiptNumber": { "type": "string", "maxLength": 40 },
+        "verifiedBy": { "type": "string", "maxLength": 128 },
+        "verifiedAt": { "type": "string", "maxLength": 40 },
+        "gatewayProvider": { "type": "string", "maxLength": 40 },
+        "gatewayRef": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "invoiceId", "invoiceNumber", "studentId", "studentName", "method", "amountMmk", "transactionId", "paymentDate", "status", "createdAt"]
+    },
+    "Refund": {
+      "title": "Refund",
+      "description": "Recorded refund against a paid invoice (cash/mobile wallet return or converted to store credit).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "amountMmk": { "type": "number" },
+        "method": { "type": "string", "maxLength": 60 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "issuedAsCredit": { "type": "boolean" },
+        "refundDate": { "type": "string", "maxLength": 20 },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "invoiceId", "invoiceNumber", "studentId", "studentName", "amountMmk", "method", "reason", "issuedAsCredit", "refundDate", "createdAt"]
+    },
+    "StoreCredit": {
+      "title": "StoreCredit",
+      "description": "Reusable student MMK credit balance applicable to future invoices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "amountMmk": { "type": "number" },
+        "remainingMmk": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 400 },
+        "sourceRefundId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Active", "Used"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "studentName", "amountMmk", "remainingMmk", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "School operating expense in MMK (software, ads, equipment, teacher pay, other).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 20 },
+        "category": { "type": "string", "enum": ["Software", "Ads", "Equipment", "Teacher pay", "Other"] },
+        "amountMmk": { "type": "number" },
+        "note": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "receiptUrl": { "type": "string", "maxLength": 1000 },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "date", "category", "amountMmk", "note", "createdAt"]
+    },
+    "PayrollRecord": {
+      "title": "PayrollRecord",
+      "description": "Monthly teacher payroll and printable payslip (hourly rate x sessions taught + bonuses - deductions; volunteer = 0 Ks/hr with hours counted).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "teacherName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teacherEmail": { "type": "string", "maxLength": 200 },
+        "isVolunteer": { "type": "boolean" },
+        "month": { "type": "string", "minLength": 7, "maxLength": 10 },
+        "sessionsCount": { "type": "number" },
+        "totalHours": { "type": "number" },
+        "hourlyRateMmk": { "type": "number" },
+        "basePayMmk": { "type": "number" },
+        "bonusMmk": { "type": "number" },
+        "deductionMmk": { "type": "number" },
+        "netPayMmk": { "type": "number" },
+        "status": { "type": "string", "enum": ["Unpaid", "Paid"] },
+        "paymentMethod": { "type": "string", "maxLength": 60 },
+        "paidAt": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "teacherId", "teacherName", "isVolunteer", "month", "sessionsCount", "totalHours", "hourlyRateMmk", "basePayMmk", "bonusMmk", "deductionMmk", "netPayMmk", "status", "createdAt", "updatedAt"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Public inquiry, placement test result, free trial booking, or enrollment lead managed by Owner/Admin CRM.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phoneTelegram": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "ageGroup": { "type": "string", "maxLength": 40 },
+        "goals": { "type": "string", "maxLength": 600 },
+        "preferredSchedule": { "type": "string", "maxLength": 160 },
+        "source": { "type": "string", "enum": ["Facebook", "TikTok", "YouTube", "Telegram", "Friend referral", "Website", "Other"] },
+        "referredByCode": { "type": "string", "maxLength": 32 },
+        "referredByStudentId": { "type": "string", "maxLength": 128 },
+        "chosenCourseId": { "type": "string", "maxLength": 64 },
+        "chosenCourseTitle": { "type": "string", "maxLength": 180 },
+        "placementScore": { "type": "number" },
+        "placementTotal": { "type": "number" },
+        "placementPct": { "type": "number" },
+        "recommendedLevel": { "type": "string", "maxLength": 32 },
+        "speakingSampleUrl": { "type": "string", "maxLength": 1000 },
+        "trialSlotId": { "type": "string", "maxLength": 128 },
+        "trialDate": { "type": "string", "maxLength": 20 },
+        "trialTimeMmt": { "type": "string", "maxLength": 20 },
+        "trialTeacherId": { "type": "string", "maxLength": 128 },
+        "trialTeacherName": { "type": "string", "maxLength": 120 },
+        "stage": { "type": "string", "enum": ["New inquiry", "Placement test done", "Trial booked", "Trial attended", "Offer sent", "Enrolled", "Lost", "Waitlist"] },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "nextFollowUpDate": { "type": "string", "maxLength": 20 },
+        "assignedStaffUid": { "type": "string", "maxLength": 128 },
+        "convertedStudentId": { "type": "string", "maxLength": 128 },
+        "convertedEnrollmentId": { "type": "string", "maxLength": 128 },
+        "agreedToTerms": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fullName", "phoneTelegram", "source", "stage", "createdAt", "updatedAt"]
+    },
+    "TrialSlot": {
+      "title": "TrialSlot",
+      "description": "Teacher availability slot for free trial classes; prevents double-booking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "teacherName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 20 },
+        "startTimeMmt": { "type": "string", "maxLength": 20 },
+        "endTimeMmt": { "type": "string", "maxLength": 20 },
+        "meetingUrl": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Available", "Booked", "Completed", "Cancelled"] },
+        "bookedLeadId": { "type": "string", "maxLength": 128 },
+        "bookedStudentName": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "teacherId", "teacherName", "date", "startTimeMmt", "endTimeMmt", "status", "updatedAt"]
+    },
+    "RescheduleRequest": {
+      "title": "RescheduleRequest",
+      "description": "Student reschedule or make-up class request requiring teacher or owner/admin approval.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "maxLength": 140 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "originalDate": { "type": "string", "maxLength": 20 },
+        "originalTimeMmt": { "type": "string", "maxLength": 20 },
+        "proposedDate": { "type": "string", "maxLength": 20 },
+        "proposedTimeMmt": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Declined"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewNote": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "sessionId", "classId", "className", "studentId", "studentName", "teacherIds", "originalDate", "originalTimeMmt", "proposedDate", "proposedTimeMmt", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "School, level, class, or individual announcement with pin support and read receipts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "targetScope": { "type": "string", "enum": ["all", "level", "class", "individual"] },
+        "targetLevelId": { "type": "string", "maxLength": 32 },
+        "targetClassId": { "type": "string", "maxLength": 64 },
+        "targetStudentId": { "type": "string", "maxLength": 128 },
+        "pinned": { "type": "boolean" },
+        "readBy": { "type": "array", "description": "Up to 200 reader UIDs" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "body", "targetScope", "pinned", "readBy", "authorUid", "authorName", "createdAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Private 1-on-1 message between student and teacher/admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "guardianUid": { "type": "string", "maxLength": 128 },
+        "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "senderRole": { "type": "string", "enum": ["owner", "admin", "teacher", "student", "guardian", "pending"] },
+        "body": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "readBy": { "type": "array", "description": "Up to 10 reader UIDs" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "threadId", "studentId", "studentName", "teacherIds", "senderUid", "senderName", "senderRole", "body", "readBy", "createdAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "In-app notification bell alert scoped strictly to recipientUid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["class_reminder", "grade_posted", "invoice_due", "payment_verified", "announcement", "reschedule", "message"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "linkPath": { "type": "string", "maxLength": 200 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "recipientUid", "type", "title", "body", "read", "createdAt"]
+    },
+    "MessageTemplate": {
+      "title": "MessageTemplate",
+      "description": "Reusable Telegram/message template with {name}, {class}, {amount}, {dueDate} placeholders.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Welcome", "Payment reminder", "Missed class", "Congratulations", "Renewal", "Custom"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "category", "title", "body", "updatedAt"]
+    },
+    "TrashItem": {
+      "title": "TrashItem",
+      "description": "Soft-deleted document kept for 30 days with one-click restore; only owner can permanently empty Trash.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "collectionName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "originalId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "payloadJson": { "type": "string", "minLength": 2, "maxLength": 80000 },
+        "deletedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deletedByEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "reason": { "type": "string", "maxLength": 600 },
+        "deletedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "collectionName", "originalId", "label", "payloadJson", "deletedBy", "deletedByEmail", "deletedAt", "expiresAt"]
+    },
+    "VersionSnapshot": {
+      "title": "VersionSnapshot",
+      "description": "Immutable version history snapshot for quizzes, lessons, grades, invoices, classes, and settings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entityType": { "type": "string", "enum": ["quiz", "lesson", "grade", "invoice", "settings", "class", "course", "student"] },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entityLabel": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "snapshotJson": { "type": "string", "minLength": 2, "maxLength": 80000 },
+        "changedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "changedByEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "reason": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "entityType", "entityId", "entityLabel", "snapshotJson", "changedBy", "changedByEmail", "createdAt"]
+    },
+    "CommentBankItem": {
+      "title": "CommentBankItem",
+      "description": "Reusable staff marking feedback comment organized by skill and CEFR level with #shortcut.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "skill": { "type": "string", "enum": ["Grammar", "Vocabulary", "Reading", "Listening", "Writing", "Speaking", "Pronunciation", "General"] },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "shortcut": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "skill", "levelId", "shortcut", "text", "authorUid", "updatedAt"]
+    },
+    "ReusableRubric": {
+      "title": "ReusableRubric",
+      "description": "Reusable named rubric template in the Rubric Library attachable to assignments or quiz questions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "skill": { "type": "string", "enum": ["Writing", "Speaking", "General"] },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "description": { "type": "string", "maxLength": 600 },
+        "criteria": { "type": "array", "description": "Up to 12 rubric criteria" },
+        "maxScore": { "type": "number" },
+        "published": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "skill", "levelId", "criteria", "maxScore", "published", "createdBy", "updatedAt"]
+    },
+    "QuestionBankItem": {
+      "title": "QuestionBankItem",
+      "description": "Reusable Teacher Hein question bank item or private AI draft supporting all 16 question types. Strictly staff-only.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bankQuestionId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 40 },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "options": { "type": "array" },
+        "correctLetter": { "type": "string", "maxLength": 4 },
+        "correctLetters": { "type": "array" },
+        "correctBoolean": { "type": "string", "maxLength": 20 },
+        "acceptedAnswers": { "type": "array" },
+        "dropdownGaps": { "type": "array" },
+        "pairs": { "type": "array" },
+        "orderItems": { "type": "array" },
+        "categories": { "type": "array" },
+        "categoriseItems": { "type": "array" },
+        "baseWord": { "type": "string", "maxLength": 80 },
+        "wrongSegment": { "type": "string", "maxLength": 200 },
+        "points": { "type": "number" },
+        "partialCredit": { "type": "boolean" },
+        "typoTolerance": { "type": "boolean" },
+        "timeLimitSec": { "type": "number" },
+        "maxPlays": { "type": "number" },
+        "wordLimit": { "type": "string", "maxLength": 40 },
+        "prepSeconds": { "type": "number" },
+        "speakSeconds": { "type": "number" },
+        "rubricId": { "type": "string", "maxLength": 128 },
+        "rubricName": { "type": "string", "maxLength": 140 },
+        "mediaUrl": { "type": "string", "maxLength": 1000 },
+        "mediaType": { "type": "string", "enum": ["image", "audio", "video"] },
+        "passageText": { "type": "string", "maxLength": 12000 },
+        "transcript": { "type": "string", "maxLength": 12000 },
+        "groupId": { "type": "string", "maxLength": 128 },
+        "subQuestions": { "type": "array" },
+        "hint": { "type": "string", "maxLength": 600 },
+        "explanation": { "type": "string", "maxLength": 2000 },
+        "tags": { "type": "array" },
+        "difficulty": { "type": "string", "maxLength": 20 },
+        "skill": { "type": "string", "maxLength": 40 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "unitNumber": { "type": "number" },
+        "setTitle": { "type": "string", "maxLength": 180 },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Draft", "Approved"] },
+        "aiAssisted": { "type": "boolean" },
+        "aiNote": { "type": "string", "maxLength": 400 },
+        "aiDraftNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "prompt", "points", "levelId", "unitNumber", "skill", "status", "authorName", "createdAt", "updatedAt"]
+    },
+    "QuizKey": {
+      "title": "QuizKey",
+      "description": "Private server/staff-only answer key and transcript document paired with a quiz. Students are strictly denied.",
+      "type": "object",
+      "properties": {
+        "quizId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "teacherIds": { "type": "array", "description": "Up to 10 teacher UIDs" },
+        "keysByQuestionId": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["quizId", "levelId", "teacherIds", "keysByQuestionId", "updatedAt"]
+    },
+    "ContentLesson": {
+      "title": "ContentLesson",
+      "description": "Block-based Content Studio lesson (18 block types, CELTA templates, visibility, Myanmar schedule, lock & approval workflow).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nodeType": { "type": "string", "enum": ["lesson"] },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "unitNumber": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "summary": { "type": "string", "maxLength": 600 },
+        "skill": { "type": "string", "enum": ["Grammar", "Vocabulary", "Reading", "Listening", "Writing", "Speaking", "Pronunciation", "Communication", "Mixed"] },
+        "order": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "waiting_approval", "published", "scheduled", "archived"] },
+        "templateName": { "type": "string", "maxLength": 120 },
+        "blocks": { "type": "array", "description": "Up to 60 lesson blocks" },
+        "visibilityScope": { "type": "string", "enum": ["all_level", "chosen_classes", "chosen_students"] },
+        "assignedClassIds": { "type": "array", "description": "Up to 30 class IDs" },
+        "assignedStudentIds": { "type": "array", "description": "Up to 80 student UIDs" },
+        "releaseAt": { "type": "string", "maxLength": 40 },
+        "dueAt": { "type": "string", "maxLength": 40 },
+        "closeAt": { "type": "string", "maxLength": 40 },
+        "points": { "type": "number" },
+        "attemptsAllowed": { "type": "number" },
+        "prerequisiteItemId": { "type": "string", "maxLength": 128 },
+        "prerequisiteLabel": { "type": "string", "maxLength": 200 },
+        "prerequisiteMinPct": { "type": "number" },
+        "prerequisiteOverrides": { "type": "object", "description": "Owner-only map of studentUid -> true bypassing prerequisite" },
+        "differentiationGroup": { "type": "string", "maxLength": 80 },
+        "completionRequirement": { "type": "string", "enum": ["view", "submit", "min_score"] },
+        "completionMinPct": { "type": "number" },
+        "tags": { "type": "array", "description": "Up to 20 tags" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teacherIds": { "type": "array", "description": "Up to 10 teacher UIDs" },
+        "locked": { "type": "boolean" },
+        "approvalComment": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "nodeType", "levelId", "courseId", "unitNumber", "title", "skill", "order", "status", "blocks", "visibilityScope", "assignedClassIds", "assignedStudentIds", "points", "attemptsAllowed", "completionRequirement", "tags", "authorUid", "authorName", "teacherIds", "createdAt", "updatedAt"]
+    },
+    "LessonTemplate": {
+      "title": "LessonTemplate",
+      "description": "Built-in CELTA/TESOL or teacher-saved reusable lesson template. Strictly staff-only.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 400 },
+        "category": { "type": "string", "enum": ["CELTA", "Skills", "Language", "Custom"] },
+        "skill": { "type": "string", "enum": ["Grammar", "Vocabulary", "Reading", "Listening", "Writing", "Speaking", "Pronunciation", "Communication", "Mixed"] },
+        "isBuiltIn": { "type": "boolean" },
+        "blocks": { "type": "array", "description": "Up to 60 lesson blocks" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "category", "skill", "blocks", "authorUid", "authorName", "createdAt", "updatedAt"]
+    },
+    "StudioAssessment": {
+      "title": "StudioAssessment",
+      "description": "4-skill or multi-section assessment with Exam Mode, Reading/Listening/Writing/Speaking tools, visibility, and lock controls.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "unitNumber": { "type": "number" },
+        "skill": { "type": "string", "enum": ["Grammar", "Vocabulary", "Reading", "Listening", "Writing", "Speaking", "Pronunciation", "Communication", "Mixed"] },
+        "kind": { "type": "string", "enum": ["skill_assessment", "sectioned_test"] },
+        "mode": { "type": "string", "enum": ["practice", "test"] },
+        "examMode": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["draft", "waiting_approval", "published", "scheduled", "archived"] },
+        "instructions": { "type": "string", "maxLength": 1500 },
+        "sections": { "type": "array", "description": "Up to 12 assessment sections" },
+        "totalPoints": { "type": "number" },
+        "totalTimerMinutes": { "type": "number" },
+        "blueprintId": { "type": "string", "maxLength": 128 },
+        "blueprintName": { "type": "string", "maxLength": 140 },
+        "visibilityScope": { "type": "string", "enum": ["all_level", "chosen_classes", "chosen_students"] },
+        "assignedClassIds": { "type": "array", "description": "Up to 30 class IDs" },
+        "assignedStudentIds": { "type": "array", "description": "Up to 80 student UIDs" },
+        "releaseAt": { "type": "string", "maxLength": 40 },
+        "dueAt": { "type": "string", "maxLength": 40 },
+        "closeAt": { "type": "string", "maxLength": 40 },
+        "attemptsAllowed": { "type": "number" },
+        "passingScorePct": { "type": "number" },
+        "showAnswersMode": { "type": "string", "enum": ["after_submit", "after_close", "never"] },
+        "resultsReleased": { "type": "boolean" },
+        "countsTowardGrade": { "type": "boolean" },
+        "prerequisiteItemId": { "type": "string", "maxLength": 128 },
+        "prerequisiteLabel": { "type": "string", "maxLength": 200 },
+        "prerequisiteMinPct": { "type": "number" },
+        "prerequisiteOverrides": { "type": "object", "description": "Owner-only map of studentUid -> true bypassing prerequisite" },
+        "differentiationGroup": { "type": "string", "maxLength": 80 },
+        "completionRequirement": { "type": "string", "enum": ["view", "submit", "min_score"] },
+        "completionMinPct": { "type": "number" },
+        "tags": { "type": "array", "description": "Up to 20 tags" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "teacherIds": { "type": "array", "description": "Up to 10 teacher UIDs" },
+        "locked": { "type": "boolean" },
+        "approvalComment": { "type": "string", "maxLength": 600 },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "levelId", "courseId", "unitNumber", "skill", "kind", "mode", "examMode", "status", "sections", "totalPoints", "totalTimerMinutes", "visibilityScope", "assignedClassIds", "assignedStudentIds", "attemptsAllowed", "passingScorePct", "showAnswersMode", "resultsReleased", "countsTowardGrade", "completionRequirement", "tags", "authorUid", "authorName", "teacherIds", "order", "createdAt", "updatedAt"]
+    },
+    "TestBlueprint": {
+      "title": "TestBlueprint",
+      "description": "Editable ready-made multi-section test blueprint (Unit Progress Test, Midterm, Final, Placement, Quick Check). Strictly staff-only.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 500 },
+        "isBuiltIn": { "type": "boolean" },
+        "examModeDefault": { "type": "boolean" },
+        "sections": { "type": "array", "description": "Up to 12 section specifications" },
+        "totalPoints": { "type": "number" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "examModeDefault", "sections", "totalPoints", "authorUid", "updatedAt"]
+    },
+    "ImportJob": {
+      "title": "ImportJob",
+      "description": "Immutable Content Studio CSV/Excel/Sheets import history record. Strictly staff-only.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "importType": { "type": "string", "enum": ["questions", "lessons"] },
+        "rowsTotal": { "type": "number" },
+        "rowsOk": { "type": "number" },
+        "rowsFailed": { "type": "number" },
+        "rowsSkipped": { "type": "number" },
+        "quizzesCreated": { "type": "number" },
+        "lessonsCreated": { "type": "number" },
+        "targetLevelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "importedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "importedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fileName", "importType", "rowsTotal", "rowsOk", "rowsFailed", "rowsSkipped", "quizzesCreated", "lessonsCreated", "targetLevelId", "importedByUid", "importedByName", "createdAt"]
+    },
+    "ContentApproval": {
+      "title": "ContentApproval",
+      "description": "Content Studio teacher approval request reviewed by Owner/Admin. Strictly staff-only.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemKind": { "type": "string", "enum": ["lesson", "assessment"] },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "itemTitle": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "unitNumber": { "type": "number" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewerUid": { "type": "string", "maxLength": 128 },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "comment": { "type": "string", "maxLength": 600 },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "itemKind", "itemId", "itemTitle", "levelId", "unitNumber", "authorUid", "authorName", "status", "submittedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles and RBAC roles. PII isolated to self, linked guardian, or owner/admin."
+    },
+    "/roles/{inviteEmail}": {
+      "schema": { "$ref": "#/entities/RoleInvite" },
+      "description": "Owner-issued email invites for admin, teacher, or guardian accounts."
+    },
+    "/levels/{levelId}": {
+      "schema": { "$ref": "#/entities/Level" },
+      "description": "Published CEFR levels (A1 through C1)."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/Course" },
+      "description": "Published course catalogue with MMK pricing and duration."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/ClassCohort" },
+      "description": "Class cohorts with schedules (Asia/Yangon), join codes, and roster UIDs."
+    },
+    "/joinCodes/{code}": {
+      "schema": { "$ref": "#/entities/JoinCode" },
+      "description": "Active join codes for self-enrollment. Single-doc get allowed for verified users; list restricted to staff."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/Enrollment" },
+      "description": "Student enrollments scoped to student, assigned teachers, linked guardian, and owner/admin."
+    },
+    "/waitlist/{waitlistId}": {
+      "schema": { "$ref": "#/entities/WaitlistEntry" },
+      "description": "Waitlist queue for full classes."
+    },
+    "/units/{unitId}": {
+      "schema": { "$ref": "#/entities/Unit" },
+      "description": "Curriculum units per level."
+    },
+    "/lessonItems/{itemId}": {
+      "schema": { "$ref": "#/entities/LessonItem" },
+      "description": "Lesson resources (Slides, Video, Practice Website, etc.) scoped to level or class."
+    },
+    "/unitProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/UnitProgress" },
+      "description": "Automatic practice-website progress keyed by {studentId}_{levelId}_{unit}."
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/Session" },
+      "description": "Scheduled class sessions in Asia/Yangon time."
+    },
+    "/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Automatic Join-class check-ins and teacher-confirmed attendance records."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SettingsDoc" },
+      "description": "School settings; 'public' readable publicly (zero PII), 'general'/'finance' for verified users, 'security' strictly owner/admin."
+    },
+    "/auditLog/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only audit trail visible only to owner/admin."
+    },
+    "/deletionRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/DeletionRequest" },
+      "description": "Student personal data deletion requests."
+    },
+    "/quizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/Quiz" },
+      "description": "Auto-graded MCQ and gap-fill quizzes."
+    },
+    "/quizAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/QuizAttempt" },
+      "description": "Student auto-marked quiz attempts."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Student homework, writing, and speaking submissions for teacher marking."
+    },
+    "/grades/{gradeId}": {
+      "schema": { "$ref": "#/entities/Grade" },
+      "description": "Unified gradebook records across continuous, progress tests, midterm, and final."
+    },
+    "/rubrics/{rubricId}": {
+      "schema": { "$ref": "#/entities/RubricConfig" },
+      "description": "Per-level editable speaking/writing rubrics, weighting, and CEFR can-do statements."
+    },
+    "/reportCards/{reportCardId}": {
+      "schema": { "$ref": "#/entities/ReportCard" },
+      "description": "Printable A4 Heinfinity term report cards."
+    },
+    "/certificates/{certId}": {
+      "schema": { "$ref": "#/entities/Certificate" },
+      "description": "Completion certificates verifiable publicly by exact ID at /verify/{certId}."
+    },
+    "/pricePlans/{planId}": {
+      "schema": { "$ref": "#/entities/PricePlan" },
+      "description": "Owner-managed MMK price plans."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Discount rules and coupon codes with expiry and usage limits."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "MMK student invoices scoped to student, linked guardian, and owner/admin."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentProof" },
+      "description": "Myanmar payment proofs uploaded by students and verified by owner/admin."
+    },
+    "/refunds/{refundId}": {
+      "schema": { "$ref": "#/entities/Refund" },
+      "description": "Recorded refunds scoped to student, guardian, and owner/admin."
+    },
+    "/credits/{creditId}": {
+      "schema": { "$ref": "#/entities/StoreCredit" },
+      "description": "Student store credit balances scoped to student, guardian, and owner/admin."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "School operating expenses strictly visible to owner/admin."
+    },
+    "/payroll/{payrollId}": {
+      "schema": { "$ref": "#/entities/PayrollRecord" },
+      "description": "Monthly teacher payroll strictly scoped to owner (all) and individual teacher (own records only)."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "CRM leads (public write-only on submission; strictly owner/admin read & manage)."
+    },
+    "/trialSlots/{slotId}": {
+      "schema": { "$ref": "#/entities/TrialSlot" },
+      "description": "Teacher trial slots (public sees Available slots only and can atomically book an Available slot; staff manages)."
+    },
+    "/rescheduleRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/RescheduleRequest" },
+      "description": "Student reschedule/make-up requests scoped to student, linked guardian, assigned teachers, and owner/admin."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Targeted school/level/class/individual announcements with read receipts."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Private 1-on-1 direct messages scoped strictly to student, linked guardian, assigned teachers, and owner/admin."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "In-app notification bell alerts strictly isolated to recipientUid and owner/admin."
+    },
+    "/templates/{templateId}": {
+      "schema": { "$ref": "#/entities/MessageTemplate" },
+      "description": "Reusable Telegram/message templates readable by staff and writable by owner."
+    },
+    "/trash/{trashId}": {
+      "schema": { "$ref": "#/entities/TrashItem" },
+      "description": "30-day soft-delete Trash bin. Owner/Admin can move to trash and restore; only Owner can permanently delete or empty Trash."
+    },
+    "/versionHistory/{versionId}": {
+      "schema": { "$ref": "#/entities/VersionSnapshot" },
+      "description": "Immutable version history snapshots for quizzes, lessons, grades, invoices, classes, and settings. Staff only."
+    },
+    "/commentBank/{commentId}": {
+      "schema": { "$ref": "#/entities/CommentBankItem" },
+      "description": "Reusable marking feedback comments triggered by #shortcut in the Marking Queue. Staff only."
+    },
+    "/rubricLibrary/{rubricId}": {
+      "schema": { "$ref": "#/entities/ReusableRubric" },
+      "description": "Reusable named rubrics attachable to assignments and quiz questions."
+    },
+    "/questionBank/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionBankItem" },
+      "description": "Approved Teacher Hein question bank items. Strictly Owner/Admin/Teacher only; students DENIED."
+    },
+    "/questionDrafts/{draftId}": {
+      "schema": { "$ref": "#/entities/QuestionBankItem" },
+      "description": "Private AI Drafts tray waiting for teacher review and approval. Strictly Owner/Admin/Teacher only; students DENIED."
+    },
+    "/quizKeys/{quizId}": {
+      "schema": { "$ref": "#/entities/QuizKey" },
+      "description": "Private quiz answer keys & listening transcripts. Strictly Owner/Admin/Teacher only; students DENIED."
+    },
+    "/contentTree/{lessonId}": {
+      "schema": { "$ref": "#/entities/ContentLesson" },
+      "description": "Content Studio block-based lessons. Students only read published items; teachers draft/submit own; Owner/Admin publish and lock."
+    },
+    "/lessonTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/LessonTemplate" },
+      "description": "Built-in CELTA/TESOL and custom teacher lesson templates. Strictly staff-only; students DENIED."
+    },
+    "/assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/StudioAssessment" },
+      "description": "Content Studio 4-skill & multi-section assessments. Students only read published items; teachers draft/submit own; Owner/Admin publish and lock."
+    },
+    "/testBlueprints/{blueprintId}": {
+      "schema": { "$ref": "#/entities/TestBlueprint" },
+      "description": "Editable ready-made test blueprints. Strictly staff-only; students DENIED."
+    },
+    "/importJobs/{jobId}": {
+      "schema": { "$ref": "#/entities/ImportJob" },
+      "description": "Immutable CSV/Excel/Sheets import history log. Owner/Admin read all; Teachers read/create own; students DENIED."
+    },
+    "/approvals/{approvalId}": {
+      "schema": { "$ref": "#/entities/ContentApproval" },
+      "description": "Content Studio teacher approval workflow. Owner/Admin review all; Teachers create/read own pending requests; students DENIED."
+    },
+    "/studentMastery/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentMastery" },
+      "description": "Auto-updated student practice mastery, streak, XP, badges, and Unit/Skill/Tag accuracy. Strictly scoped to own student, linked guardian, assigned teachers, and Owner/Admin."
+    }
+  }
+}
