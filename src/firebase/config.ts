@@ -8,26 +8,10 @@ import {
 import { doc, getDocFromServer, getFirestore, initializeFirestore } from 'firebase/firestore';
 import rawFirebaseConfig from '../../firebase-applet-config.json';
 
-// In AI Studio preview (*.run.app) or localhost, keep the Firebase project authDomain
-// because server.ts does not proxy /__/auth/*. On Vercel / custom production domains
-// (where vercel.json proxies /__/auth/(.*) to rich-ego-vlcf1.firebaseapp.com/__/auth/$1),
-// use window.location.hostname so the auth hand-over stays first-party on the app's own domain.
-const isLocalOrAiStudioPreview =
-  typeof window === 'undefined' ||
-  window.location.hostname === 'localhost' ||
-  window.location.hostname === '127.0.0.1' ||
-  window.location.hostname.endsWith('.run.app');
-
-const resolvedAuthDomain =
-  import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ||
-  (import.meta.env.PROD && !isLocalOrAiStudioPreview && typeof window !== 'undefined'
-    ? window.location.hostname
-    : rawFirebaseConfig.authDomain);
-
 export const firebaseConfig = {
   ...rawFirebaseConfig,
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || rawFirebaseConfig.apiKey,
-  authDomain: resolvedAuthDomain,
+  authDomain: 'rich-ego-vlcf1.firebaseapp.com',
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || rawFirebaseConfig.projectId,
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || rawFirebaseConfig.storageBucket,
   messagingSenderId:

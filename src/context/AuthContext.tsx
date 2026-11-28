@@ -1,11 +1,9 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import {
   browserLocalPersistence,
-  getRedirectResult,
   onAuthStateChanged,
   setPersistence,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   User as FirebaseUser,
 } from 'firebase/auth';
@@ -425,30 +423,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let unsubProfile: (() => void) | null = null;
     let unsubSec: (() => void) | null = null;
     let currentAuthUid: string | null = null;
-    let redirectCheckComplete = false;
+    let persistenceReadyComplete = false;
 
-    authPersistenceReady
-      .then(() => getRedirectResult(auth))
-      .then((result) => {
-        if (result?.user) {
-          try {
-            sessionStorage.setItem(POST_LOGIN_REDIRECT_KEY, '1');
-          } catch {
-            // Ignore storage error
-          }
-        }
-      })
-      .catch((err) => {
-        console.error('[Heinfinity Auth] getRedirectResult error:', err);
-        const msg = err instanceof Error ? err.message : 'Google redirect sign-in failed.';
-        setAuthError(msg);
-      })
-      .finally(() => {
-        redirectCheckComplete = true;
-        if (!auth.currentUser) {
-          setLoading(false);
-        }
-      });
+    authPersistenceReady.finally(() => {
+      persistenceReadyComplete = true;
+      if (!auth.currentUser) {
+        setLoading(false);
+      }
+    });
 
     const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
       if (unsubProfile) {
@@ -466,7 +448,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (!fbUser) {
         setProfile(null);
-        if (redirectCheckComplete) {
+        if (persistenceReadyComplete) {
           setLoading(false);
         }
         return;
@@ -723,30 +705,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
 
-      // Mobile / strict popup-blocker fallback: use signInWithRedirect via first-party /__/auth/* proxy
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
-      ) {
-        try {
-          console.info('[Heinfinity Auth] Popup blocked or unsupported; falling back to signInWithRedirect…');
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          console.error('[Heinfinity Auth] signInWithRedirect fallback error:', redirectErr);
-          try {
-            sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
-          } catch {
-            // Ignore
-          }
-          setLoading(false);
-          setAuthError(
-            redirectErr instanceof Error ? redirectErr.message : 'Google redirect sign-in failed.'
-          );
-          return;
-        }
-      }
-
       try {
         sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
       } catch {
@@ -755,11 +713,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!auth.currentUser) {
         setLoading(false);
       }
-      if (
-        !msg.includes('popup-closed-by-user') &&
-        code !== 'auth/popup-closed-by-user' &&
-        code !== 'auth/cancelled-popup-request'
-      ) {
+
+      const isPopupBlockedOrClosed =
+        code === 'auth/popup-blocked' ||
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        msg.includes('popup-blocked') ||
+        msg.includes('popup-closed-by-user');
+
+      if (isPopupBlockedOrClosed) {
+        const isMyanmar = (i18n.resolvedLanguage || i18n.language || 'en') === 'my';
+        setAuthError(
+          isMyanmar
+            ? 'ဤဆိုက်အတွက် pop-up ကို ခွင့်ပြုပြီး ထပ်မံကြိုးစားပါ။'
+            : 'Please allow pop-ups for this site and try again.'
+        );
+      } else {
         setAuthError(msg);
       }
     }
