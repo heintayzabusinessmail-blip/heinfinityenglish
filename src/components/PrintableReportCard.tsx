@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Printer, X } from 'lucide-react';
 import { ReportCard, RubricConfig } from '../types/hq';
 import { getDefaultRubricForLevel } from '../utils/assessment';
@@ -15,6 +16,7 @@ export const PrintableReportCard: React.FC<PrintableReportCardProps> = ({
   rubricConfig,
   onClose,
 }) => {
+  const { t } = useTranslation();
   const rubric = rubricConfig || getDefaultRubricForLevel(report.levelId);
   const weights = rubric.weights;
 
@@ -24,7 +26,7 @@ export const PrintableReportCard: React.FC<PrintableReportCardProps> = ({
         {/* Action bar (hidden on print) */}
         <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-white text-[#1F1A1C] px-5 py-3.5 rounded-2xl border border-[#EFE5E3] shadow-lg">
           <div>
-            <p className="text-xs font-medium text-[#8A1F31]">A4 Printable Report Card</p>
+            <p className="text-xs font-medium text-[#8A1F31]">{t('documents.reportCardTitle')}</p>
             <p className="text-sm font-semibold">{report.studentName} · {report.className}</p>
           </div>
           <div className="flex items-center gap-2">
@@ -34,13 +36,13 @@ export const PrintableReportCard: React.FC<PrintableReportCardProps> = ({
               className="hq-btn-primary text-xs min-h-[40px]"
             >
               <Printer className="w-4 h-4" />
-              Print / save PDF
+              {t('common.print')}
             </button>
             <button
               type="button"
               onClick={onClose}
               className="w-9 h-9 rounded-xl border border-[#EFE5E3] hover:bg-[#FAF5F4] flex items-center justify-center text-[#6E6468]"
-              aria-label="Close report card"
+              aria-label={t('common.close')}
             >
               <X className="w-4 h-4" />
             </button>
@@ -62,10 +64,10 @@ export const PrintableReportCard: React.FC<PrintableReportCardProps> = ({
                   Heinfinity English · Myanmar
                 </p>
                 <h2 className="font-heading text-2xl font-bold tracking-tight text-[#8A1F31]">
-                  Student Report Card
+                  {t('documents.reportCardTitle')}
                 </h2>
                 <p className="text-xs text-[#6E6468]">
-                  “Say it out loud.” · Led by Teacher Hein (CELTA &amp; TESOL Certified)
+                  “Say it out loud.” · Teacher Hein (CELTA &amp; TESOL)
                 </p>
               </div>
             </div>
@@ -75,7 +77,7 @@ export const PrintableReportCard: React.FC<PrintableReportCardProps> = ({
               </span>
               <p className="text-xs font-medium text-[#6E6468] mt-1">{report.termLabel}</p>
               <p className="text-[11px] text-[#9A8F93]">
-                Issued {formatMyanmarDate(report.issuedAt)}
+                {formatMyanmarDate(report.issuedAt)}
               </p>
             </div>
           </div>
@@ -83,19 +85,19 @@ export const PrintableReportCard: React.FC<PrintableReportCardProps> = ({
           {/* Student Overview Banner */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#FCF8F7] border border-[#EFE5E3] rounded-xl p-4">
             <div>
-              <p className="text-xs text-[#6E6468]">Student name</p>
+              <p className="text-xs text-[#6E6468]">{t('roles.student')}</p>
               <p className="font-semibold text-sm mt-0.5 text-[#1F1A1C]">{report.studentName}</p>
             </div>
             <div>
-              <p className="text-xs text-[#6E6468]">Class cohort</p>
+              <p className="text-xs text-[#6E6468]">{t('nav.classes')}</p>
               <p className="font-medium text-sm mt-0.5 text-[#1F1A1C]">{report.className}</p>
             </div>
             <div>
-              <p className="text-xs text-[#6E6468]">Attendance rate</p>
+              <p className="text-xs text-[#6E6468]">{t('documents.attendanceSummary')}</p>
               <p className="font-semibold text-lg text-[#1F1A1C] mt-0.5 tabular-nums">{report.attendancePct}%</p>
             </div>
             <div>
-              <p className="text-xs text-[#6E6468]">Weighted total</p>
+              <p className="text-xs text-[#6E6468]">{t('documents.overallGrade')}</p>
               <p
                 className={`font-semibold text-lg mt-0.5 tabular-nums ${
                   report.passed ? 'text-[#1F6A41]' : 'text-[#C4342D]'
@@ -109,7 +111,7 @@ export const PrintableReportCard: React.FC<PrintableReportCardProps> = ({
           {/* Weighted Assessment Breakdown Table */}
           <div className="space-y-2">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31]">
-              Course weighting &amp; performance
+              {t('documents.skillBreakdown')}
             </h3>
             <table className="w-full text-sm border-collapse border border-[#EFE5E3] rounded-xl overflow-hidden">
               <thead>
@@ -219,7 +221,7 @@ export const PrintableReportCard: React.FC<PrintableReportCardProps> = ({
           <div className="rounded-xl border border-[#EFE5E3] bg-[#FCF8F7] p-4 space-y-3">
             <div>
               <p className="text-xs font-semibold text-[#8A1F31]">
-                Teacher’s personal feedback
+                {t('documents.teacherComments')}
               </p>
               <p className="text-sm leading-relaxed mt-1 text-[#1F1A1C]">
                 {report.teacherComment ||

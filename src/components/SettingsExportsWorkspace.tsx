@@ -1,5 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import {
+  AlertTriangle,
+  Code2,
   Database,
   Download,
   ExternalLink,
@@ -7,11 +11,13 @@ import {
   Flag,
   Globe,
   HelpCircle,
+  Languages,
   LayoutTemplate,
   MessageSquare,
   Plus,
   RotateCcw,
   Save,
+  Search,
   Settings,
   Shield,
   Sparkles,
@@ -32,6 +38,7 @@ import {
   saveGeneralSettings,
   saveMessageTemplate,
   savePublicSiteConfig,
+  saveTranslationsSettings,
 } from '../services/firestoreService';
 import {
   DEFAULT_SCHOOL_TIMEZONE,
@@ -40,6 +47,13 @@ import {
   normalizeTimeZone,
   WORLD_COUNTRIES,
 } from '../utils/worldTime';
+import { useAuth } from '../context/AuthContext';
+import {
+  applyMyanmarOverrides,
+  BASE_EN_FLAT,
+  BASE_MY_FLAT,
+  setMyanmarDigitsEnabled,
+} from '../i18n';
 
 interface SettingsExportsWorkspaceProps {
   generalSettings: GeneralSettings;
@@ -94,7 +108,88 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
   onToast,
   auditLog = [],
 }) => {
-  const [section, setSection] = useState<'profile' | 'intl_payments' | 'holidays' | 'public' | 'templates' | 'legal' | 'ai_usage' | 'exports'>('profile');
+  const navigate = useNavigate();
+  const { t } = useTranslation();
+  const {
+    profile,
+    myanmarDigits,
+    translationOverrides,
+    developerDemoEnabled,
+    enterDemoSandbox,
+    exitDemoSandbox,
+  } = useAuth();
+  const isRealOwner = profile?.role === 'owner';
+
+  const [section, setSection] = useState<
+    | 'profile'
+    | 'languages'
+    | 'developer'
+    | 'intl_payments'
+    | 'holidays'
+    | 'public'
+    | 'templates'
+    | 'legal'
+    | 'ai_usage'
+    | 'exports'
+  >('profile');
+
+  // Languages & Translations editor drafts
+  const [myDigitsDraft, setMyDigitsDraft] = useState<boolean>(myanmarDigits);
+  const [overridesDraft, setOverridesDraft] = useState<Record<string, string>>(translationOverrides);
+  const [translationSearch, setTranslationSearch] = useState('');
+  const [translationFilter, setTranslationFilter] = useState<'all' | 'missing' | 'custom'>('all');
+
+  useEffect(() => {
+    setMyDigitsDraft(myanmarDigits);
+  }, [myanmarDigits]);
+
+  useEffect(() => {
+    setOverridesDraft(translationOverrides);
+  }, [translationOverrides]);
+
+  // Developer › Demo workspace switch (Owner only, default OFF)
+  const [devDemoDraft, setDevDemoDraft] = useState<boolean>(
+    Boolean(generalSettings.developerDemoEnabled ?? developerDemoEnabled)
+  );
+  useEffect(() => {
+    setDevDemoDraft(Boolean(generalSettings.developerDemoEnabled ?? developerDemoEnabled));
+  }, [generalSettings.developerDemoEnabled, developerDemoEnabled]);
+
+  const allTranslationKeys = useMemo(() => Object.keys(BASE_EN_FLAT).sort(), []);
+
+  const translationStats = useMemo(() => {
+    let missingCount = 0;
+    let customCount = 0;
+    for (const k of allTranslationKeys) {
+      const customVal = overridesDraft[k];
+      const effectiveMy = (customVal !== undefined ? customVal : BASE_MY_FLAT[k] || '').trim();
+      if (!effectiveMy) missingCount += 1;
+      if (customVal !== undefined && customVal.trim() !== (BASE_MY_FLAT[k] || '').trim()) {
+        customCount += 1;
+      }
+    }
+    return { total: allTranslationKeys.length, missingCount, customCount };
+  }, [allTranslationKeys, overridesDraft]);
+
+  const filteredTranslationKeys = useMemo(() => {
+    const q = translationSearch.trim().toLowerCase();
+    return allTranslationKeys.filter((k) => {
+      const enVal = BASE_EN_FLAT[k] || '';
+      const baseMy = BASE_MY_FLAT[k] || '';
+      const currentMy = overridesDraft[k] !== undefined ? overridesDraft[k] : baseMy;
+      const isMissing = !currentMy.trim();
+      const isCustom = overridesDraft[k] !== undefined && overridesDraft[k].trim() !== baseMy.trim();
+
+      if (translationFilter === 'missing' && !isMissing) return false;
+      if (translationFilter === 'custom' && !isCustom) return false;
+      if (!q) return true;
+      return (
+        k.toLowerCase().includes(q) ||
+        enVal.toLowerCase().includes(q) ||
+        currentMy.toLowerCase().includes(q)
+      );
+    });
+  }, [allTranslationKeys, overridesDraft, translationFilter, translationSearch]);
 
   const aiUsageEntries = auditLog.filter(
     (entry) =>
@@ -393,6 +488,55 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
     onToast(`Exported ${tableName} CSV (${rows.length} rows).`);
   };
 
+  const handleSaveTranslations = async () => {
+    setBusy(true);
+    try {
+      const cleanOverrides: Record<string, string> = {};
+      for (const [k, v] of Object.entries(overridesDraft)) {
+        const trimmed = (v || '').trim();
+        const baseVal = (BASE_MY_FLAT[k] || '').trim();
+        if (trimmed && trimmed !== baseVal) {
+          cleanOverrides[k] = trimmed;
+        }
+      }
+      if (isDemoSandbox) {
+        // Demo mode NEVER writes to Firestore
+        applyMyanmarOverrides(cleanOverrides);
+        setMyanmarDigitsEnabled(myDigitsDraft);
+        onToast('Translations updated locally in demo mode (not saved to Firestore).');
+      } else {
+        await saveTranslationsSettings(
+          { overrides: cleanOverrides, myanmarDigits: myDigitsDraft },
+          actor
+        );
+        applyMyanmarOverrides(cleanOverrides);
+        setMyanmarDigitsEnabled(myDigitsDraft);
+        onToast(t('admin.translationsSaved'));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleDeveloperDemo = async (nextEnabled: boolean) => {
+    setDevDemoDraft(nextEnabled);
+    if (isDemoSandbox) {
+      onToast('Exit demo mode first to change Developer settings.');
+      return;
+    }
+    const nextGeneral: GeneralSettings = {
+      ...generalSettings,
+      developerDemoEnabled: nextEnabled,
+      updatedAt: new Date().toISOString(),
+    };
+    await persistGeneralSettings(
+      nextGeneral,
+      nextEnabled
+        ? 'Developer Demo workspace turned ON (visible to Owner only).'
+        : 'Developer Demo workspace turned OFF.'
+    );
+  };
+
   return (
     <div className="space-y-5">
       {/* Sub-navigation */}
@@ -400,6 +544,10 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
         {(
           [
             { id: 'profile', label: 'School Profile', icon: Settings },
+            { id: 'languages', label: t('admin.languagesTitle'), icon: Languages },
+            ...(isRealOwner
+              ? [{ id: 'developer' as const, label: `${t('admin.developerTab')} (${devDemoDraft ? 'ON' : 'OFF'})`, icon: Code2 }]
+              : []),
             { id: 'intl_payments', label: `International Payments (${intlEnabled ? 'ON' : 'OFF'})`, icon: Globe },
             { id: 'holidays', label: 'Myanmar Holidays', icon: Flag },
             { id: 'public', label: 'Website & Landing Page', icon: LayoutTemplate },
@@ -420,7 +568,7 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
                 active ? 'bg-[#8A1F31] text-white border-[#1B1B1F]' : 'bg-white dark:bg-[#1F1A1D] border-[#1B1B1F]/25'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="w-3.5 h-3.5 shrink-0" />
               {tab.label}
             </button>
           );
@@ -476,6 +624,282 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
             Save School Settings
           </button>
         </form>
+      )}
+
+      {/* 1A. LANGUAGES & TRANSLATIONS (EN / မြန်မာ) */}
+      {section === 'languages' && (
+        <div className="hq-card p-6 space-y-5 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#EFE5E3] dark:border-[#2E272B]">
+            <div>
+              <h3 className="font-heading text-lg flex items-center gap-2">
+                <Languages className="w-5 h-5 text-[#8A1F31]" />
+                {t('admin.editTranslations')}
+              </h3>
+              <p className="text-xs text-[#6E6468] dark:text-[#A99EA2] mt-0.5">
+                {t('admin.editTranslationsDesc')}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleSaveTranslations}
+              className="hq-btn-primary text-xs shrink-0"
+            >
+              <Save className="w-4 h-4" />
+              {t('admin.saveTranslations')}
+            </button>
+          </div>
+
+          {/* Myanmar Digits Setting */}
+          <div className="p-4 rounded-2xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                {t('admin.myanmarDigitsLabel')}
+              </div>
+              <div className="text-xs text-[#6E6468] dark:text-[#A99EA2]">
+                {t('admin.myanmarDigitsDesc')} · Preview:{' '}
+                <span className="font-semibold text-[#8A1F31] dark:text-[#FF9EB0]">
+                  {myDigitsDraft ? '၁၅၀,၀၀၀ ကျပ်' : '150,000 ကျပ်'}
+                </span>
+              </div>
+            </div>
+            <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={myDigitsDraft}
+                onChange={(e) => setMyDigitsDraft(e.target.checked)}
+                className="w-4 h-4 accent-[#8A1F31]"
+              />
+              <span className="font-semibold">
+                {myDigitsDraft ? 'ON (၀–၉)' : 'OFF (0–9)'}
+              </span>
+            </label>
+          </div>
+
+          {/* Search, Filter & Summary Bar */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-[#9A8F93] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={translationSearch}
+                onChange={(e) => setTranslationSearch(e.target.value)}
+                placeholder={t('admin.searchTranslationsPlaceholder')}
+                className="hq-input pl-9 text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTranslationFilter('all')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                  translationFilter === 'all'
+                    ? 'bg-[#8A1F31] text-white border-[#8A1F31]'
+                    : 'bg-white dark:bg-[#1F1A1D] border-[#EFE5E3] dark:border-[#2E272B]'
+                }`}
+              >
+                {t('admin.allKeys')} ({translationStats.total})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTranslationFilter('missing')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                  translationFilter === 'missing'
+                    ? 'bg-[#B7791F] text-white border-[#B7791F]'
+                    : 'bg-white dark:bg-[#1F1A1D] border-[#EFE5E3] dark:border-[#2E272B]'
+                }`}
+              >
+                {t('admin.missingOnly')} ({translationStats.missingCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTranslationFilter('custom')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                  translationFilter === 'custom'
+                    ? 'bg-[#8A1F31] text-white border-[#8A1F31]'
+                    : 'bg-white dark:bg-[#1F1A1D] border-[#EFE5E3] dark:border-[#2E272B]'
+                }`}
+              >
+                {t('admin.customOverrides')} ({translationStats.customCount})
+              </button>
+            </div>
+          </div>
+
+          {/* Side-by-side Translation Table */}
+          <div className="overflow-x-auto rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] max-h-[560px] overflow-y-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 z-10 bg-[#FCF8F7] dark:bg-[#181417] border-b border-[#EFE5E3] dark:border-[#2E272B]">
+                <tr>
+                  <th className="p-3 font-semibold w-[22%]">{t('admin.translationKey')}</th>
+                  <th className="p-3 font-semibold w-[34%]">{t('admin.englishText')} (en.json)</th>
+                  <th className="p-3 font-semibold w-[44%]">{t('admin.myanmarText')} (my.json / override)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EFE5E3] dark:divide-[#2E272B]">
+                {filteredTranslationKeys.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className="p-6 text-center text-[#6E6468] dark:text-[#A99EA2]">
+                      {t('common.noData')}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredTranslationKeys.map((key) => {
+                    const enVal = BASE_EN_FLAT[key] || '';
+                    const baseMy = BASE_MY_FLAT[key] || '';
+                    const currentMy = overridesDraft[key] !== undefined ? overridesDraft[key] : baseMy;
+                    const isMissing = !currentMy.trim();
+                    const isCustom =
+                      overridesDraft[key] !== undefined &&
+                      overridesDraft[key].trim() !== baseMy.trim();
+
+                    return (
+                      <tr
+                        key={key}
+                        className={
+                          isMissing
+                            ? 'bg-[#FFF6E0]/75 dark:bg-[#B7791F]/15'
+                            : 'hover:bg-[#FAF5F4]/70 dark:hover:bg-white/5'
+                        }
+                      >
+                        <td className="p-3 align-top">
+                          <div className="font-mono text-[11px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] break-all">
+                            {key}
+                          </div>
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {isMissing && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#B7791F]/20 text-[#8F5B14] dark:text-[#FFD23F] text-[10px] font-semibold">
+                                <AlertTriangle className="w-3 h-3" />
+                                {t('admin.missingTranslation')}
+                              </span>
+                            )}
+                            {isCustom && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#8A1F31]/15 text-[#8A1F31] dark:text-[#FF9EB0] text-[10px] font-semibold">
+                                Custom
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-3 align-top text-[#4A4245] dark:text-[#D1C6CA] leading-relaxed">
+                          {enVal}
+                        </td>
+                        <td className="p-3 align-top">
+                          <div className="flex items-start gap-2">
+                            <textarea
+                              rows={currentMy.length > 70 ? 2 : 1}
+                              value={currentMy}
+                              onChange={(e) =>
+                                setOverridesDraft((prev) => ({
+                                  ...prev,
+                                  [key]: e.target.value,
+                                }))
+                              }
+                              className={`hq-input text-xs flex-1 ${
+                                isMissing ? 'border-[#B7791F]' : ''
+                              }`}
+                            />
+                            {isCustom && (
+                              <button
+                                type="button"
+                                title={t('admin.resetToDefault')}
+                                onClick={() =>
+                                  setOverridesDraft((prev) => {
+                                    const next = { ...prev };
+                                    delete next[key];
+                                    return next;
+                                  })
+                                }
+                                className="px-2 py-1.5 rounded-lg border border-[#EFE5E3] dark:border-[#2E272B] hover:bg-[#FAF5F4] dark:hover:bg-white/10 text-[11px] shrink-0 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* 1A2. DEVELOPER › DEMO WORKSPACE (OWNER ONLY, DEFAULT OFF) */}
+      {section === 'developer' && isRealOwner && (
+        <div className="hq-card p-6 space-y-5 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#EFE5E3] dark:border-[#2E272B]">
+            <div>
+              <h3 className="font-heading text-lg flex items-center gap-2">
+                <Code2 className="w-5 h-5 text-[#8A1F31]" />
+                {t('admin.demoWorkspaceTitle')}
+              </h3>
+              <p className="text-xs text-[#6E6468] dark:text-[#A99EA2] mt-0.5 max-w-2xl">
+                {t('admin.demoWorkspaceDesc')}
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={devDemoDraft}
+                disabled={busy}
+                onChange={(e) => void handleToggleDeveloperDemo(e.target.checked)}
+                className="w-4 h-4 accent-[#8A1F31]"
+              />
+              <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                {devDemoDraft ? 'ON (Owner only)' : 'OFF (Default)'}
+              </span>
+            </label>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-[#FFF6E0] dark:bg-[#B7791F]/15 border border-[#EFE5E3] dark:border-[#2E272B] text-xs text-[#5C5256] dark:text-[#E6D9DC]">
+            <strong>Safety guarantee:</strong> Public demo links are completely removed from the landing page and <code className="font-mono">/demo</code> URLs always redirect to <code className="font-mono">/</code>. Demo mode uses isolated in-memory sample data and <strong>never writes to Firestore</strong>.
+          </div>
+
+          {devDemoDraft ? (
+            <div className="space-y-3">
+              <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                {t('admin.launchDemoAs')}
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                {(
+                  [
+                    ['owner', '/admin', t('roles.owner')],
+                    ['teacher', '/teach', t('roles.teacher')],
+                    ['student', '/app', t('roles.student')],
+                    ['guardian', '/app', t('roles.guardian')],
+                  ] as const
+                ).map(([role, path, label]) => (
+                  <button
+                    key={role}
+                    type="button"
+                    onClick={() => {
+                      enterDemoSandbox(role);
+                      navigate(path);
+                    }}
+                    className="hq-btn-secondary text-xs"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    {label} demo
+                  </button>
+                ))}
+                {isDemoSandbox && (
+                  <button
+                    type="button"
+                    onClick={exitDemoSandbox}
+                    className="hq-btn-danger text-xs"
+                  >
+                    {t('common.exitDemo')}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="p-4 rounded-2xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] text-xs text-[#6E6468] dark:text-[#A99EA2]">
+              Demo workspace is currently <strong>OFF</strong>. Switch it ON above whenever you want to inspect the sample workspace as Owner.
+            </div>
+          )}
+        </div>
       )}
 
       {/* 1B. INTERNATIONAL PAYMENTS (OFF BY DEFAULT) */}

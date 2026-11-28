@@ -1,6 +1,23 @@
+import { getActiveLanguage, toMyanmarDigits } from '../i18n';
+
 export const OWNER_EMAIL = 'heintayzabusinessmail@gmail.com';
 export const TEACHER_HEIN_AVATAR = '/assets/aistudio/IMG_9076_e1f7626e.jpeg';
 export const MYANMAR_TIMEZONE = 'Asia/Yangon';
+
+const MY_MONTHS = [
+  'ဇန်နဝါရီ',
+  'ဖေဖော်ဝါရီ',
+  'မတ်',
+  'ဧပြီ',
+  'မေ',
+  'ဇွန်',
+  'ဇူလိုင်',
+  'ဩဂုတ်',
+  'စက်တင်ဘာ',
+  'အောက်တိုဘာ',
+  'နိုဝင်ဘာ',
+  'ဒီဇင်ဘာ',
+];
 
 export const MYANMAR_CITIES = [
   'Yangon',
@@ -20,8 +37,15 @@ export const MYANMAR_CITIES = [
 ];
 
 export function formatMmk(amount: number): string {
-  if (!Number.isFinite(amount) || amount <= 0) return 'Free (0 Ks)';
-  return `${Math.round(amount).toLocaleString('en-US')} Ks`;
+  const isMy = getActiveLanguage() === 'my';
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return isMy ? `အခမဲ့ (${toMyanmarDigits('0')} ကျပ်)` : 'Free (0 MMK)';
+  }
+  const formattedNum = Math.round(amount).toLocaleString('en-US');
+  if (isMy) {
+    return `${toMyanmarDigits(formattedNum)} ကျပ်`;
+  }
+  return `${formattedNum} MMK`;
 }
 
 export function getMyanmarTodayIso(): string {
@@ -34,7 +58,7 @@ export function getMyanmarTodayIso(): string {
   return formatter.format(new Date());
 }
 
-export function formatMyanmarDate(iso?: string | null): string {
+export function formatMyanmarDate(iso?: string | null, timeZone = MYANMAR_TIMEZONE): string {
   if (!iso) return '—';
   const trimmed = iso.trim();
   if (!trimmed) return '—';
@@ -43,22 +67,53 @@ export function formatMyanmarDate(iso?: string | null): string {
     : trimmed;
   const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return trimmed;
+  if (getActiveLanguage() === 'my') {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      day: 'numeric',
+      month: 'numeric',
+      year: 'numeric',
+    }).formatToParts(date);
+    const day = parts.find((p) => p.type === 'day')?.value || '';
+    const monthIdx = Math.max(0, Math.min(11, Number(parts.find((p) => p.type === 'month')?.value || '1') - 1));
+    const year = parts.find((p) => p.type === 'year')?.value || '';
+    return toMyanmarDigits(`${year} ခုနှစ် ${MY_MONTHS[monthIdx]} ${day} ရက်`);
+  }
   return new Intl.DateTimeFormat('en-GB', {
-    timeZone: MYANMAR_TIMEZONE,
+    timeZone,
     day: 'numeric',
     month: 'short',
     year: 'numeric',
   }).format(date);
 }
 
-export function formatMyanmarDateTime(iso?: string | null): string {
+export function formatMyanmarDateTime(iso?: string | null, timeZone = MYANMAR_TIMEZONE): string {
   if (!iso) return '—';
   const trimmed = iso.trim();
   if (!trimmed) return '—';
   const date = new Date(trimmed);
   if (Number.isNaN(date.getTime())) return trimmed;
+  if (getActiveLanguage() === 'my') {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      day: 'numeric',
+      month: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).formatToParts(date);
+    const day = parts.find((p) => p.type === 'day')?.value || '';
+    const monthIdx = Math.max(0, Math.min(11, Number(parts.find((p) => p.type === 'month')?.value || '1') - 1));
+    const year = parts.find((p) => p.type === 'year')?.value || '';
+    const hour = parts.find((p) => p.type === 'hour')?.value || '';
+    const minute = parts.find((p) => p.type === 'minute')?.value || '00';
+    const dayPeriod = (parts.find((p) => p.type === 'dayPeriod')?.value || '').toUpperCase();
+    const myPeriod = dayPeriod === 'PM' ? 'ညနေ' : 'နံနက်';
+    return toMyanmarDigits(`${year} ခုနှစ် ${MY_MONTHS[monthIdx]} ${day} ရက် · ${myPeriod} ${hour}:${minute}`);
+  }
   return new Intl.DateTimeFormat('en-GB', {
-    timeZone: MYANMAR_TIMEZONE,
+    timeZone,
     day: 'numeric',
     month: 'short',
     year: 'numeric',

@@ -1,6 +1,33 @@
 import { DateTime } from 'luxon';
+import { getActiveLanguage, toMyanmarDigits } from '../i18n';
 
 export const DEFAULT_SCHOOL_TIMEZONE = 'Asia/Yangon';
+
+const MY_WEEKDAYS = ['', 'တနင်္လာ', 'အင်္ဂါ', 'ဗုဒ္ဓဟူး', 'ကြာသပတေး', 'သောကြာ', 'စနေ', 'တနင်္ဂနွေ'];
+const MY_MONTHS_SHORT = [
+  '',
+  'ဇန်',
+  'ဖေ',
+  'မတ်',
+  'ဧပြီ',
+  'မေ',
+  'ဇွန်',
+  'ဇူ',
+  'ဩ',
+  'စက်',
+  'အောက်',
+  'နို',
+  'ဒီ',
+];
+
+function formatShortDate(dt: DateTime): string {
+  if (getActiveLanguage() === 'my') {
+    const wd = MY_WEEKDAYS[dt.weekday] || dt.toFormat('ccc');
+    const mo = MY_MONTHS_SHORT[dt.month] || dt.toFormat('LLL');
+    return toMyanmarDigits(`${wd} ${mo} ${dt.day}`);
+  }
+  return dt.toFormat('ccc d LLL');
+}
 
 export interface CountryTimeZoneOption {
   tz: string;
@@ -472,6 +499,10 @@ export function computeSessionUtcRange(
 function format12Hour(dt: DateTime): string {
   const mins = dt.minute;
   const hour12 = dt.hour % 12 === 0 ? 12 : dt.hour % 12;
+  if (getActiveLanguage() === 'my') {
+    const period = dt.hour >= 12 ? 'ညနေ' : 'နံနက်';
+    return toMyanmarDigits(`${period} ${hour12}:${String(mins).padStart(2, '0')}`);
+  }
   const ampm = dt.hour >= 12 ? 'pm' : 'am';
   return `${hour12}:${String(mins).padStart(2, '0')} ${ampm}`;
 }
@@ -543,23 +574,27 @@ export function formatSessionLocalTime(params: {
   const localEnd = endUtcDt.setZone(targetZone);
   const schoolStart = startUtcDt.setZone(schoolZone);
 
+  const isMy = getActiveLanguage() === 'my';
   const localDateYmd = localStart.toFormat('yyyy-MM-dd');
   const schoolDateYmd = schoolStart.toFormat('yyyy-MM-dd');
-  const localDateShort = localStart.toFormat('ccc d LLL'); // e.g. "Tue 2 Dec"
-  const schoolDateShort = schoolStart.toFormat('ccc d LLL');
+  const localDateShort = formatShortDate(localStart);
+  const schoolDateShort = formatShortDate(schoolStart);
   const localTimeShort = format12Hour(localStart);
   const localEndTimeShort = format12Hour(localEnd);
   const schoolTimeShort = format12Hour(schoolStart);
   const cityLabel = getCityLabelForTimeZone(targetZone);
-  const schoolZoneLabel = getSchoolTimeZoneLabel(schoolZone);
+  const schoolZoneLabel = isMy && schoolZone === 'Asia/Yangon' ? 'မြန်မာစံတော်ချိန်' : getSchoolTimeZoneLabel(schoolZone);
 
   const dateShifted = localDateYmd !== schoolDateYmd;
   const dateShiftLabel = dateShifted
-    ? `${localDateShort} in ${cityLabel} (${schoolDateShort} ${schoolTimeShort} ${schoolZoneLabel})`
+    ? isMy
+      ? `${cityLabel} တွင် ${localDateShort} (${schoolZoneLabel} ${schoolDateShort} ${schoolTimeShort})`
+      : `${localDateShort} in ${cityLabel} (${schoolDateShort} ${schoolTimeShort} ${schoolZoneLabel})`
     : '';
 
   const primaryCompact = `${localDateShort}, ${localTimeShort}`;
-  const qualifier = contextLabel ? `${contextLabel} · ${cityLabel}` : cityLabel;
+  const resolvedContextLabel = isMy && contextLabel === 'your time' ? 'သင့်အချိန်' : contextLabel;
+  const qualifier = resolvedContextLabel ? `${resolvedContextLabel} · ${cityLabel}` : cityLabel;
   const primary = `${primaryCompact} (${qualifier})`;
   const schoolSecondary = dateShifted
     ? `${schoolDateShort}, ${schoolTimeShort} ${schoolZoneLabel}`
@@ -656,16 +691,34 @@ export function formatRecurringScheduleInTimeZone(params: {
     sampleSchoolStart = fallbackSrc.setZone(schoolZone);
   }
 
+  const isMy = getActiveLanguage() === 'my';
+  const dayShortToMy: Record<string, string> = {
+    Mon: 'တနင်္လာ',
+    Tue: 'အင်္ဂါ',
+    Wed: 'ဗုဒ္ဓဟူး',
+    Thu: 'ကြာသပတေး',
+    Fri: 'သောကြာ',
+    Sat: 'စနေ',
+    Sun: 'တနင်္ဂနွေ',
+  };
   const localTimeShort = format12Hour(sampleLocalStart);
   const schoolTimeShort = format12Hour(sampleSchoolStart);
-  const daysText = mappedDays.length ? mappedDays.join(', ') : 'Schedule';
-  const schoolDaysText = (params.scheduleDays || []).join(', ');
+  const localizedDays = isMy ? mappedDays.map((d) => dayShortToMy[d] || d) : mappedDays;
+  const localizedSchoolDays = isMy
+    ? (params.scheduleDays || []).map((d) => dayShortToMy[d] || d)
+    : params.scheduleDays || [];
+  const daysText = localizedDays.length ? localizedDays.join('၊ ') : isMy ? 'အချိန်ဇယား' : 'Schedule';
+  const schoolDaysText = localizedSchoolDays.join(isMy ? '၊ ' : ', ');
+  const resolvedSchoolZoneLabel =
+    isMy && schoolZone === 'Asia/Yangon' ? 'မြန်မာစံတော်ချိန်' : schoolZoneLabel;
 
   return {
-    localDays: mappedDays,
+    localDays: localizedDays,
     localTimeShort,
-    localSummary: `${daysText} · ${localTimeShort} (your time · ${cityLabel})`,
-    schoolSummary: `${schoolDaysText ? `${schoolDaysText} · ` : ''}${schoolTimeShort} ${schoolZoneLabel}`,
+    localSummary: isMy
+      ? `${daysText} · ${localTimeShort} (သင့်အချိန် · ${cityLabel})`
+      : `${mappedDays.length ? mappedDays.join(', ') : 'Schedule'} · ${localTimeShort} (your time · ${cityLabel})`,
+    schoolSummary: `${schoolDaysText ? `${schoolDaysText} · ` : ''}${schoolTimeShort} ${resolvedSchoolZoneLabel}`,
     cityLabel,
     dayShifted,
   };
@@ -700,9 +753,13 @@ export function formatDeadlineInTimeZone(
   const cityLabel = getCityLabelForTimeZone(targetZone);
   const dateShifted = localDt.toFormat('yyyy-MM-dd') !== schoolDt.toFormat('yyyy-MM-dd');
 
+  const isMy = getActiveLanguage() === 'my';
+  const schoolZoneLabel =
+    isMy && schoolZone === 'Asia/Yangon' ? 'မြန်မာစံတော်ချိန်' : getSchoolTimeZoneLabel(schoolZone);
+
   return {
-    localLabel: `${localDt.toFormat('ccc d LLL')}, ${format12Hour(localDt)} (${cityLabel})`,
-    schoolLabel: `${schoolDt.toFormat('ccc d LLL')}, ${format12Hour(schoolDt)} ${getSchoolTimeZoneLabel(schoolZone)}`,
+    localLabel: `${formatShortDate(localDt)}, ${format12Hour(localDt)} (${cityLabel})`,
+    schoolLabel: `${formatShortDate(schoolDt)}, ${format12Hour(schoolDt)} ${schoolZoneLabel}`,
     dateShifted,
   };
 }

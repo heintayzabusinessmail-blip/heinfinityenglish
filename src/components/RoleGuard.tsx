@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { Lock, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { UserRole } from '../types/hq';
@@ -18,26 +19,61 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({
   requireAdminPin = false,
 }) => {
   const {
+    firebaseUser,
     effectiveProfile,
     effectiveRole,
     loading,
+    authError,
     isDemoSandbox,
     securitySettings,
     adminPinVerified,
     verifyAdminPin,
   } = useAuth();
+  const { t } = useTranslation();
   const location = useLocation();
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [checkingPin, setCheckingPin] = useState(false);
 
-  if (loading) {
+  // Wait for BOTH onAuthStateChanged AND the users/{uid} profile before redirecting
+  const isWaitingForAuthOrProfile =
+    loading || (Boolean(firebaseUser) && !isDemoSandbox && !effectiveProfile && !authError);
+
+  useEffect(() => {
+    if (isWaitingForAuthOrProfile) return;
+    if (!effectiveProfile || !effectiveRole) {
+      console.warn(
+        `[RoleGuard] Redirecting from "${location.pathname}" to "/" because no authenticated profile is active.`,
+        {
+          hasFirebaseUser: Boolean(firebaseUser),
+          uid: firebaseUser?.uid || null,
+          email: firebaseUser?.email || null,
+          authError: authError || null,
+        }
+      );
+    } else if (!allowedRoles.includes(effectiveRole)) {
+      console.warn(
+        `[RoleGuard] Access denied on "${location.pathname}" for role "${effectiveRole}". Allowed roles:`,
+        allowedRoles
+      );
+    }
+  }, [
+    isWaitingForAuthOrProfile,
+    effectiveProfile,
+    effectiveRole,
+    allowedRoles,
+    location.pathname,
+    firebaseUser,
+    authError,
+  ]);
+
+  if (isWaitingForAuthOrProfile) {
     return (
       <Layout>
         <div className="py-20 text-center space-y-3">
           <div className="w-10 h-10 border-4 border-[#8A1F31] border-t-transparent rounded-full animate-spin mx-auto" />
           <p className="text-sm font-semibold text-[#6E6468] dark:text-neutral-400">
-            Verifying Heinfinity English access…
+            {t('auth.verifyingAccess')}
           </p>
         </div>
       </Layout>
@@ -51,16 +87,16 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({
   // Strict Section B2 Role Locking
   if (!allowedRoles.includes(effectiveRole)) {
     let redirectTo = '/pending';
-    let redirectLabel = 'Back to Approval Screen';
+    let redirectLabel = t('auth.backToApproval');
     if (effectiveRole === 'student' || effectiveRole === 'guardian') {
       redirectTo = '/app';
-      redirectLabel = 'Return to Student Portal';
+      redirectLabel = t('auth.returnStudentPortal');
     } else if (effectiveRole === 'teacher') {
       redirectTo = '/teach';
-      redirectLabel = 'Return to Teacher Area';
+      redirectLabel = t('auth.returnTeacherArea');
     } else if (effectiveRole === 'owner' || effectiveRole === 'admin') {
       redirectTo = '/admin';
-      redirectLabel = 'Return to Admin Dashboard';
+      redirectLabel = t('auth.returnAdminDashboard');
     }
 
     return (
@@ -88,7 +124,7 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({
       const ok = await verifyAdminPin(pinInput);
       setCheckingPin(false);
       if (!ok) {
-        setPinError('Incorrect 6-digit Admin PIN. Please try again.');
+        setPinError(t('auth.incorrectPin'));
         setPinInput('');
       }
     };
@@ -101,9 +137,9 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({
               <Lock className="w-6 h-6" />
             </div>
             <div>
-              <h1 className="text-2xl font-semibold">Admin PIN Required</h1>
+              <h1 className="text-2xl font-semibold">{t('auth.adminPinTitle')}</h1>
               <p className="text-sm text-[#6E6468] dark:text-neutral-300 mt-1">
-                Enter your 6-digit Heinfinity English Admin PIN to unlock this session.
+                {t('auth.adminPinBody')}
               </p>
             </div>
             <form onSubmit={handlePinSubmit} className="space-y-3">
@@ -123,7 +159,7 @@ export const RoleGuard: React.FC<RoleGuardProps> = ({
               )}
               <button type="submit" disabled={checkingPin || pinInput.length < 6} className="hq-btn-primary w-full">
                 <ShieldCheck className="w-4 h-4" />
-                {checkingPin ? 'Verifying…' : 'Unlock Admin Dashboard'}
+                {checkingPin ? t('auth.verifying') : t('auth.unlockAdmin')}
               </button>
             </form>
           </div>

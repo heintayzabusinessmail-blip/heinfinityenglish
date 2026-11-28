@@ -207,7 +207,7 @@ export const SkillAssessmentEditor: React.FC<SkillAssessmentEditorProps> = ({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not draft questions.');
+      if (!res.ok) throw new Error(data.error || 'AI is not available right now — you can still create questions by hand.');
       const drafted: QuizQuestion[] = (data.drafts || []).map((d: QuizQuestion) => ({
         ...d,
         id: makeBlockId('q'),
@@ -223,10 +223,11 @@ export const SkillAssessmentEditor: React.FC<SkillAssessmentEditorProps> = ({
         questions: [...(activeSection.questions || []), ...drafted],
       });
       setAiMessage(
-        `Drafted ${drafted.length} questions for review. Edit and approve before publishing to students.`
+        data.aiUnavailableNotice ||
+          `Drafted ${drafted.length} questions for review. Edit and approve before publishing to students.`
       );
-    } catch (err) {
-      setAiMessage(err instanceof Error ? err.message : 'AI draft failed.');
+    } catch {
+      setAiMessage('AI is not available right now — you can still create questions by hand.');
     } finally {
       setAiBusy(false);
     }
@@ -255,10 +256,13 @@ export const SkillAssessmentEditor: React.FC<SkillAssessmentEditorProps> = ({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'AI check failed.');
+      if (!res.ok) throw new Error(data.error || 'AI is not available right now.');
       setAiOriginalityResult(data);
-    } catch (err) {
-      setAiMessage(err instanceof Error ? err.message : 'AI draft check failed.');
+      if (data.aiUnavailableNotice) {
+        setAiMessage(data.aiUnavailableNotice);
+      }
+    } catch {
+      setAiMessage('AI is not available right now — you can still mark and review by hand.');
     } finally {
       setAiBusy(false);
     }

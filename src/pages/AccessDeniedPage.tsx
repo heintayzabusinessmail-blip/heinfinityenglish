@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
 import { Layout } from '../components/Layout';
 
@@ -15,6 +16,7 @@ export const AccessDeniedPage: React.FC<AccessDeniedPageProps> = ({
   attemptedPath,
 }) => {
   const navigate = useNavigate();
+  const { t } = useTranslation();
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -31,12 +33,10 @@ export const AccessDeniedPage: React.FC<AccessDeniedPageProps> = ({
             <ShieldAlert className="w-7 h-7" />
           </div>
           <h1 className="text-2xl font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-            You don&apos;t have access to this page
+            {t('auth.accessDeniedTitle')}
           </h1>
           <p className="text-sm text-[#6E6468] dark:text-[#A89CA0]">
-            Your account does not have permission to view{' '}
-            <code className="font-mono font-medium text-[#1F1A1C] dark:text-[#F4EDEF]">{attemptedPath}</code>.
-            Redirecting you back to your portal automatically…
+            {t('auth.accessDeniedBody', { path: attemptedPath })}
           </p>
           <div className="pt-2">
             <button

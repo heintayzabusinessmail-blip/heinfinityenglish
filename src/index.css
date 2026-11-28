@@ -417,6 +417,62 @@
   }
 }
 
+/* Myanmar Unicode typography & comfortable line-height (active only when lang="my") */
+html.lang-my,
+html[lang="my"] {
+  font-family: "Noto Sans Myanmar", "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+html.lang-my body,
+html[lang="my"] body {
+  font-family: "Noto Sans Myanmar", "Inter", ui-sans-serif, system-ui, sans-serif;
+  line-height: 1.8;
+}
+
+html.lang-my h1,
+html.lang-my h2,
+html.lang-my h3,
+html.lang-my h4,
+html.lang-my .font-heading,
+html[lang="my"] h1,
+html[lang="my"] h2,
+html[lang="my"] h3,
+html[lang="my"] h4,
+html[lang="my"] .font-heading {
+  font-family: "Noto Sans Myanmar", "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
+  line-height: 1.5;
+  letter-spacing: 0;
+}
+
+html.lang-my h1 {
+  font-size: clamp(1.75rem, 3.2vw, 2.65rem);
+}
+
+html.lang-my h2 {
+  font-size: clamp(1.35rem, 2.4vw, 2rem);
+}
+
+html.lang-my button,
+html.lang-my .hq-btn-primary,
+html.lang-my .hq-btn-secondary,
+html.lang-my .hq-btn-ghost,
+html.lang-my .hq-btn-danger,
+html.lang-my .hq-segmented-tab {
+  height: auto;
+  min-height: 40px;
+  line-height: 1.65;
+  white-space: normal;
+  padding-top: 0.45rem;
+  padding-bottom: 0.45rem;
+}
+
+html.lang-my .hq-badge,
+html.lang-my .hq-chip {
+  line-height: 1.65;
+  padding-top: 0.18rem;
+  padding-bottom: 0.18rem;
+}
+
 /* Printable A4 Report Cards & Certificates */
 @media print {
   body {

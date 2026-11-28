@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { Clock, KeyRound, CheckCircle2, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { redeemJoinCode } from '../services/firestoreService';
@@ -8,6 +9,7 @@ import { StatusChip } from '../components/StatusChip';
 
 export const PendingApprovalPage: React.FC = () => {
   const { profile, effectiveRole } = useAuth();
+  const { t } = useTranslation();
   const navigate = useNavigate();
 
   const [code, setCode] = useState(() => sessionStorage.getItem('heinfinity_pending_join_code') || '');
@@ -33,12 +35,12 @@ export const PendingApprovalPage: React.FC = () => {
       sessionStorage.removeItem('heinfinity_pending_join_code');
       setSuccessMsg(
         result.status === 'Waitlisted'
-          ? `Added to waitlist for ${result.className}. Opening your Student Portal…`
-          : `Welcome to ${result.className}! Opening your Student Portal…`
+          ? t('auth.waitlistedSuccess', { className: result.className })
+          : t('auth.joinedSuccess', { className: result.className })
       );
       setTimeout(() => navigate('/app', { replace: true }), 1100);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to redeem join code.');
+      setError(err instanceof Error ? err.message : t('auth.redeemError'));
     } finally {
       setSubmitting(false);
     }
@@ -51,26 +53,26 @@ export const PendingApprovalPage: React.FC = () => {
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="inline-flex items-center gap-2 text-[#8A1F31] dark:text-[#E0596F] font-medium text-sm">
               <Clock className="w-5 h-5" />
-              Account verification
+              {t('auth.accountVerification')}
             </div>
-            <StatusChip label="Waiting for approval" tone="warning" />
+            <StatusChip label={t('auth.waitingApproval')} tone="warning" />
           </div>
 
           <div className="space-y-2">
             <h1 className="text-2xl sm:text-3xl font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-              Waiting for approval
+              {t('auth.waitingApproval')}
             </h1>
             <p className="text-sm text-[#6E6468] dark:text-[#A89CA0] leading-relaxed">
-              Hi <strong className="text-[#1F1A1C] dark:text-[#F4EDEF] font-medium">{profile?.displayName}</strong>{' '}
-              (<span className="font-mono text-xs">{profile?.email}</span>). Your Google account is
-              signed in! To protect student privacy, new accounts stay pending until Teacher Hein
-              approves your enrollment or you enter your class join code below.
+              {t('auth.pendingGreeting', {
+                name: profile?.displayName || '',
+                email: profile?.email || '',
+              })}
             </p>
           </div>
 
           <form onSubmit={handleRedeem} className="space-y-3 pt-4 border-t border-[#EFE5E3] dark:border-[#2E272B]">
             <label htmlFor="pending-join-code" className="block text-sm font-medium text-[#1F1A1C] dark:text-[#F4EDEF]">
-              Have a class join code? Unlock Student Portal now:
+              {t('auth.haveCodeUnlock')}
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
               <div className="relative flex-1">
@@ -80,13 +82,13 @@ export const PendingApprovalPage: React.FC = () => {
                   type="text"
                   value={code}
                   onChange={(e) => setCode(e.target.value.toUpperCase())}
-                  placeholder="e.g. B2-EVE-4M9P"
+                  placeholder={t('landing.joinCodePlaceholder')}
                   required
                   className="hq-input pl-10 font-mono uppercase tracking-wider"
                 />
               </div>
               <button type="submit" disabled={submitting} className="hq-btn-primary">
-                {submitting ? 'Checking…' : 'Join class'}
+                {submitting ? t('auth.checking') : t('landing.joinClassBtn')}
               </button>
             </div>
 
@@ -106,7 +108,7 @@ export const PendingApprovalPage: React.FC = () => {
           </form>
 
           <div className="text-xs text-[#6E6468] dark:text-[#A89CA0] pt-1">
-            Need help? Message Teacher Hein on Telegram at{' '}
+            {t('auth.needHelpTelegram')}{' '}
             <a
               href="https://t.me/+959988265078"
               target="_blank"

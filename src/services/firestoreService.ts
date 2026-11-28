@@ -63,6 +63,7 @@ import {
   StoreCredit,
   StudentMasteryDoc,
   Submission,
+  TranslationsSettings,
   TrashItem,
   TrialSlot,
   Unit,
@@ -1107,6 +1108,55 @@ export async function updateUserLocationTimeZone(
     await updateDoc(doc(db, 'users', uid), updateBody);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function updateUserLanguage(uid: string, language: 'en' | 'my'): Promise<void> {
+  const cleanLang: 'en' | 'my' = language === 'my' ? 'my' : 'en';
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      language: cleanLang,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function saveTranslationsSettings(
+  settings: TranslationsSettings,
+  actor?: { uid: string; email: string; role: string }
+): Promise<TranslationsSettings> {
+  const cleanOverrides: Record<string, string> = {};
+  if (settings.overrides && typeof settings.overrides === 'object') {
+    for (const [k, v] of Object.entries(settings.overrides)) {
+      const cleanKey = k.trim().slice(0, 140);
+      const cleanVal = typeof v === 'string' ? v.trim().slice(0, 2000) : '';
+      if (cleanKey && cleanVal) {
+        cleanOverrides[cleanKey] = cleanVal;
+      }
+    }
+  }
+  const payload: TranslationsSettings = {
+    overrides: cleanOverrides,
+    myanmarDigits: Boolean(settings.myanmarDigits),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    await setDoc(doc(db, 'settings', 'translations'), payload);
+    if (actor) {
+      await writeAuditLog(
+        actor,
+        'TRANSLATIONS_UPDATED',
+        'settings',
+        'translations',
+        '',
+        `Updated ${Object.keys(cleanOverrides).length} Myanmar override(s), Myanmar digits: ${payload.myanmarDigits ? 'ON' : 'OFF'}`
+      );
+    }
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/translations');
   }
 }
 
@@ -3411,8 +3461,8 @@ export async function saveClassFromWizard(
           email: cleanEmail,
           role: 'student',
           displayName: stuName.slice(0, 120),
-          status: 'Active',
-          invitedBy: actor.email,
+          active: true,
+          invitedBy: actor.uid || actor.email,
           createdAt: now,
         },
       });

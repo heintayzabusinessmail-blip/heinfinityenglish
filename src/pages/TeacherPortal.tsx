@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Video,
@@ -176,6 +177,7 @@ export const TeacherPortal: React.FC = () => {
   const teacherUid = effectiveProfile?.uid || '';
   const location = useLocation();
   const navigate = useNavigate();
+  const { t } = useTranslation();
 
   const [activeTab, setActiveTab] = useState<TeacherTab>(() => {
     if (location.pathname.startsWith('/teach/content')) return 'content';
@@ -1383,18 +1385,18 @@ export const TeacherPortal: React.FC = () => {
 
   const teacherSidebarGroups: SidebarNavGroup[] = [
     {
-      title: 'Start here',
+      title: t('nav.today'),
       items: [
         {
           id: 'attendance',
-          label: 'Today & attendance',
+          label: t('nav.attendance'),
           icon: <ClipboardCheck className="w-[18px] h-[18px]" />,
           active: activeTab === 'attendance',
           onClick: () => setActiveTab('attendance'),
         },
         {
           id: 'schedule',
-          label: 'Schedule & trials',
+          label: t('nav.schedule'),
           icon: <CalendarDays className="w-[18px] h-[18px]" />,
           active: activeTab === 'schedule',
           badge: pendingReschedulesCount,
@@ -1402,46 +1404,46 @@ export const TeacherPortal: React.FC = () => {
         },
         {
           id: 'guide',
-          label: 'How to use',
+          label: t('nav.howToUse'),
           icon: <HelpCircle className="w-[18px] h-[18px]" />,
           to: '/guide',
         },
       ],
     },
     {
-      title: 'Teaching',
+      title: t('teacher.myClasses'),
       items: [
         {
           id: 'content',
-          label: 'Content Studio',
+          label: t('nav.contentStudio'),
           icon: <Layers className="w-[18px] h-[18px]" />,
           active: activeTab === 'content',
           onClick: () => selectTeacherTab('content'),
         },
         {
           id: 'classes',
-          label: 'My classes',
+          label: t('nav.myClasses'),
           icon: <Users className="w-[18px] h-[18px]" />,
           active: activeTab === 'classes',
           onClick: () => selectTeacherTab('classes'),
         },
         {
           id: 'lessons',
-          label: 'Lessons & units',
+          label: t('nav.lessons'),
           icon: <BookOpen className="w-[18px] h-[18px]" />,
           active: activeTab === 'lessons',
           onClick: () => selectTeacherTab('lessons'),
         },
         {
           id: 'quizzes',
-          label: 'Quizzes',
+          label: t('nav.quizzes'),
           icon: <FileCheck2 className="w-[18px] h-[18px]" />,
           active: activeTab === 'quizzes',
           onClick: () => selectTeacherTab('quizzes'),
         },
         {
           id: 'marking',
-          label: 'Marking queue',
+          label: t('nav.marking'),
           icon: <Inbox className="w-[18px] h-[18px]" />,
           active: activeTab === 'marking',
           badge: pendingMarkingCount,
@@ -1449,7 +1451,7 @@ export const TeacherPortal: React.FC = () => {
         },
         {
           id: 'gradebook',
-          label: 'Gradebook & reports',
+          label: t('nav.reports'),
           icon: <Award className="w-[18px] h-[18px]" />,
           active: activeTab === 'gradebook',
           onClick: () => setActiveTab('gradebook'),
@@ -1457,32 +1459,32 @@ export const TeacherPortal: React.FC = () => {
       ],
     },
     {
-      title: 'Students & pay',
+      title: t('nav.students'),
       items: [
         {
           id: 'results',
-          label: 'Results & mastery',
+          label: t('nav.results'),
           icon: <BarChart3 className="w-[18px] h-[18px]" />,
           active: activeTab === 'results',
           onClick: () => selectTeacherTab('results'),
         },
         {
           id: 'progress',
-          label: 'Student progress',
+          label: t('nav.myProgress'),
           icon: <CheckCircle2 className="w-[18px] h-[18px]" />,
           active: activeTab === 'progress',
           onClick: () => selectTeacherTab('progress'),
         },
         {
           id: 'comms',
-          label: 'Messages & alerts',
+          label: t('nav.messages'),
           icon: <Megaphone className="w-[18px] h-[18px]" />,
           active: activeTab === 'comms',
           onClick: () => setActiveTab('comms'),
         },
         {
           id: 'payroll',
-          label: 'My hours & payroll',
+          label: t('teacher.myHoursPayroll'),
           icon: <Wallet className="w-[18px] h-[18px]" />,
           active: activeTab === 'payroll',
           onClick: () => setActiveTab('payroll'),
@@ -1529,9 +1531,8 @@ export const TeacherPortal: React.FC = () => {
     switch (activeTab) {
       case 'attendance':
         return {
-          title: `Hello, ${effectiveProfile?.displayName || 'Teacher'}`,
-          summary:
-            'In short: Confirm live attendance, add session notes, and check today’s Myanmar class schedule.',
+          title: t('student.welcomeBack', { name: effectiveProfile?.displayName || t('roles.teacher') }),
+          summary: t('teacher.todaySchedule'),
           primaryAction:
             pendingMarkingCount > 0 ? (
               <button
@@ -1540,77 +1541,64 @@ export const TeacherPortal: React.FC = () => {
                 className="hq-btn-primary"
               >
                 <Inbox className="w-4 h-4" />
-                Mark submissions ({pendingMarkingCount})
+                {t('nav.marking')} ({pendingMarkingCount})
               </button>
             ) : undefined,
         };
       case 'schedule':
         return {
-          title: 'Schedule & trials',
-          summary:
-            'In short: View your assigned class calendar, trial lessons, and student reschedule requests.',
+          title: t('nav.schedule'),
+          summary: t('teacher.todaySchedule'),
         };
       case 'classes':
         return {
-          title: 'My classes',
-          summary:
-            'In short: Open your class roster, live meeting links, and shareable student join codes.',
+          title: t('teacher.myClasses'),
+          summary: t('teacher.todaySchedule'),
         };
       case 'lessons':
         return {
-          title: 'Lessons & units',
-          summary:
-            'In short: Add videos, slides, notes, and safe interactive exercises, or drag to reorder them.',
+          title: t('nav.lessons'),
+          summary: t('teacher.lessonNotes'),
         };
       case 'quizzes':
         return {
-          title: 'Quizzes',
-          summary:
-            'In short: Build auto-graded quizzes for your classes and preview how they look to students.',
+          title: t('nav.quizzes'),
+          summary: t('teacher.previewAsStudent'),
         };
       case 'marking':
         return {
-          title: 'Marking queue',
-          summary:
-            'In short: Review speaking audio and writing work with your rubric and one-click comment bank.',
+          title: t('teacher.markingQueue'),
+          summary: t('teacher.teacherFeedback'),
         };
       case 'gradebook':
         return {
-          title: 'Gradebook & reports',
-          summary:
-            'In short: Track student scores across skills, publish report cards, and issue certificates.',
+          title: t('nav.reports'),
+          summary: t('teacher.teacherFeedback'),
         };
       case 'progress':
         return {
-          title: 'Student progress',
-          summary:
-            'In short: See attendance rates, completed units, and learners who may need an encouraging check-in.',
+          title: t('nav.myProgress'),
+          summary: t('teacher.myClasses'),
         };
       case 'comms':
         return {
-          title: 'Messages & alerts',
-          summary:
-            'In short: Post class announcements, send direct notes, and use bilingual templates.',
+          title: t('nav.messages'),
+          summary: t('teacher.myClasses'),
         };
       case 'content':
         return {
-          title: 'Content Studio',
-          summary:
-            'In short: Draft block-based lessons and 4-skill assessments for your classes, then submit for Teacher Hein to publish.',
+          title: t('nav.contentStudio'),
+          summary: t('teacher.lessonNotes'),
         };
       case 'results':
         return {
-          title: 'Results & mastery',
-          summary:
-            'In short: Check class Unit × Skill heat-maps, per-quiz attempts, question flags, and assign weak-tag practice in 1 click.',
+          title: t('nav.results'),
+          summary: t('teacher.myClasses'),
         };
       case 'payroll':
         return {
-          title: 'My hours & payroll',
-          summary:
-            effectiveProfile?.isVolunteer
-              ? 'In short: Track your volunteer teaching hours and printable contribution records.'
-              : 'In short: Review your taught hours, MMK earnings, and printable monthly payslips.',
+          title: t('teacher.myHoursPayroll'),
+          summary: t('teacher.myHoursPayroll'),
         };
     }
   })();
@@ -1618,21 +1606,21 @@ export const TeacherPortal: React.FC = () => {
   const teacherMobileBottomTabs: MobileBottomTab[] = [
     {
       id: 'attendance',
-      label: 'Today',
+      label: t('nav.today'),
       icon: <ClipboardCheck className="w-5 h-5" />,
       active: activeTab === 'attendance',
       onClick: () => selectTeacherTab('attendance'),
     },
     {
       id: 'content',
-      label: 'Studio',
+      label: t('nav.contentStudio'),
       icon: <Layers className="w-5 h-5" />,
       active: activeTab === 'content',
       onClick: () => selectTeacherTab('content'),
     },
     {
       id: 'marking',
-      label: 'Marking',
+      label: t('nav.marking'),
       icon: <Inbox className="w-5 h-5" />,
       active: activeTab === 'marking',
       onClick: () => selectTeacherTab('marking'),
@@ -1640,14 +1628,14 @@ export const TeacherPortal: React.FC = () => {
     },
     {
       id: 'quizzes',
-      label: 'Quizzes',
+      label: t('nav.quizzes'),
       icon: <FileCheck2 className="w-5 h-5" />,
       active: activeTab === 'quizzes',
       onClick: () => selectTeacherTab('quizzes'),
     },
     {
       id: 'more',
-      label: 'More',
+      label: t('common.menu'),
       icon: <Menu className="w-5 h-5" />,
       active: false,
       onClick: () => openMobileDrawerRef.current?.(),
@@ -1657,7 +1645,7 @@ export const TeacherPortal: React.FC = () => {
   return (
     <Layout
       sidebarGroups={teacherSidebarGroups}
-      portalSubtitle={effectiveProfile?.isVolunteer ? 'Volunteer Teacher' : 'Teacher Area'}
+      portalSubtitle={t('roles.teacherWorkspace')}
       pageHeader={teacherPageHeader}
       notificationBanner={teacherNotificationBanner}
       searchItems={teacherSearchItems}

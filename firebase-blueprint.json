@@ -13,6 +13,11 @@
         "role": { "type": "string", "enum": ["owner", "admin", "teacher", "student", "guardian", "pending"] },
         "phoneTelegram": { "type": "string", "maxLength": 80 },
         "city": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "maxLength": 12 },
+        "countryName": { "type": "string", "maxLength": 80 },
+        "timeZone": { "type": "string", "maxLength": 64 },
+        "timeZoneConfirmed": { "type": "boolean" },
+        "language": { "type": "string", "enum": ["en", "my"] },
         "ageGroup": { "type": "string", "maxLength": 40 },
         "isVolunteer": { "type": "boolean" },
         "trustedTeacher": { "type": "boolean" },
@@ -324,6 +329,9 @@
         "receiptPrefix": { "type": "string", "maxLength": 20 },
         "telegramAdminHandle": { "type": "string", "maxLength": 80 },
         "includeOwnerInPayroll": { "type": "boolean" },
+        "developerDemoEnabled": { "type": "boolean" },
+        "overrides": { "type": "object", "description": "Owner-editable Myanmar translation overrides keyed by i18n key" },
+        "myanmarDigits": { "type": "boolean", "description": "Toggle Myanmar digits (၀–၉) in Myanmar language mode" },
         "updatedAt": { "type": "string", "format": "date-time" }
       }
     },
@@ -1319,7 +1327,7 @@
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/SettingsDoc" },
-      "description": "School settings; 'public' readable publicly (zero PII), 'general'/'finance' for verified users, 'security' strictly owner/admin."
+      "description": "School settings; 'public' & 'translations' readable publicly (zero PII), 'general'/'finance' for verified users, 'security' strictly owner/admin; writes strictly owner only."
     },
     "/auditLog/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

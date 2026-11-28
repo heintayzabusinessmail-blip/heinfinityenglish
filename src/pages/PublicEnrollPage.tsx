@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
 import { ArrowLeft, CheckCircle2, FileText, GraduationCap, X } from 'lucide-react';
 import { db } from '../firebase/config';
@@ -21,6 +22,7 @@ import {
 } from '../components/WorldTimeComponents';
 
 export const PublicEnrollPage: React.FC = () => {
+  const { t } = useTranslation();
   const { isDemoSandbox, setDemoData } = useAuth();
   const [searchParams] = useSearchParams();
   const presetLevel = searchParams.get('level') || '';
@@ -142,13 +144,14 @@ export const PublicEnrollPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#E0596F]">
-              Heinfinity English · Enrollment Application
+              Heinfinity English · {t('nav.enroll')}
             </div>
-            <h1 className="text-3xl sm:text-4xl font-bold mt-1">Enroll in a Course</h1>
+            <h1 className="text-3xl sm:text-4xl font-bold mt-1">{t('public.enrollTitle')}</h1>
+            <p className="text-sm text-[#6E6468] dark:text-neutral-300 mt-1">{t('public.enrollSubtitle')}</p>
           </div>
           <Link to="/" className="hq-btn-ghost text-xs">
             <ArrowLeft className="w-4 h-4" />
-            Back to Courses
+            {t('common.back')}
           </Link>
         </div>
 

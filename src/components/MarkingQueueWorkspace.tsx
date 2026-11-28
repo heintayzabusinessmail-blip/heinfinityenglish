@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   CheckCheck,
@@ -34,6 +35,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
   commentBank = [],
   onApproveGrade,
 }) => {
+  const { t } = useTranslation();
   const [filterMode, setFilterMode] = useState<'pending' | 'graded'>('pending');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Track which pending submissions the teacher has explicitly opened & reviewed
@@ -335,10 +337,10 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F]">
-            Teacher Marking Queue · Oldest First
+            {t('teacher.markingQueue')}
           </p>
           <h3 className="font-heading text-lg sm:text-xl font-bold">
-            Writing, Speaking &amp; Open-Answer Marking
+            {t('teacher.markingQueue')}
           </h3>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -352,7 +354,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
             >
               <CheckCheck className="w-4 h-4" />
               {bulkApproving
-                ? 'Approving…'
+                ? t('common.saving')
                 : `Approve all opened (${openedPendingItems.length}/${pendingCount})`}
             </button>
           )}
@@ -368,7 +370,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                 : 'bg-white dark:bg-[#1F1A1D] border-[#EFE5E3] dark:border-[#2E272B]'
             }`}
           >
-            Waiting for teacher ({pendingCount})
+            {t('quiz.waitingForTeacher')} ({pendingCount})
           </button>
           <button
             type="button"
@@ -382,7 +384,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                 : 'bg-white dark:bg-[#1F1A1D] border-[#EFE5E3] dark:border-[#2E272B]'
             }`}
           >
-            Released ({gradedCount})
+            {t('common.published')} ({gradedCount})
           </button>
         </div>
       </div>
@@ -399,11 +401,8 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
           <CheckCircle2 className="w-10 h-10 text-[#2E8B57] mx-auto" />
           <p className="font-semibold text-base">
             {filterMode === 'pending'
-              ? 'Marking queue is completely clear!'
-              : 'No released submissions yet.'}
-          </p>
-          <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
-            New student writing, speaking, and short-answer submissions appear here sorted oldest-first.
+              ? t('teacher.markingQueueEmpty')
+              : t('common.noDataYet')}
           </p>
         </div>
       ) : (
@@ -573,11 +572,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F]">
-                    {activeSubmission.assessmentType === 'Speaking' ||
-                    activeSubmission.rubricType === 'speaking'
-                      ? 'Speaking Rubric'
-                      : 'Writing Rubric'}{' '}
-                    ({maxRubricPoints} pts)
+                    {t('teacher.rubricScores')} ({maxRubricPoints} pts)
                   </p>
                   {aiDraftMeta.suggestedScores && (
                     <button
@@ -638,7 +633,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-semibold">
-                    Teacher Feedback (Shown to student only after approval)
+                    {t('teacher.teacherFeedback')}
                   </label>
                   <button
                     type="button"
@@ -647,7 +642,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-[#8A1F31] text-white hover:bg-[#701827] disabled:opacity-50 cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    {draftingAi ? 'Drafting feedback…' : 'Draft score & feedback (AI)'}
+                    {draftingAi ? t('common.loading') : t('teacher.draftWithAi')}
                   </button>
                 </div>
 
@@ -655,14 +650,14 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                   <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF6E0] dark:bg-[#B7791F]/15 px-3.5 py-2.5 text-xs text-[#8A5A12] dark:text-[#F6D58E] flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>
-                      <strong>Draft — teacher review required:</strong> Accept, edit, or replace this feedback before clicking Approve &amp; Release. Students never see unapproved AI drafts.
+                      <strong>Draft — teacher review required:</strong> Accept, edit, or replace this feedback before clicking {t('teacher.approveAndPublish')}.
                     </span>
                   </div>
                 )}
 
                 {aiDraftMeta.error && (
                   <div className="rounded-xl border border-[#C4342D]/40 bg-[#FCEBEA] px-3.5 py-2.5 text-xs font-medium text-[#9E1F19]">
-                    AI Draft unavailable: {aiDraftMeta.error}
+                    {aiDraftMeta.error}
                   </div>
                 )}
 
@@ -670,7 +665,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                   <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-white/5 p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-[#8A1F31] dark:text-[#E0596F]">
-                        Comment Bank (click to insert, or type <code>#</code> below)
+                        {t('teacher.commentBank')} (<code>#</code>)
                       </span>
                       <span className="text-[10px] text-[#6E6468]">
                         {activeSubmission.levelId} · {activeSubmission.assessmentType}
@@ -766,7 +761,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                   className="hq-btn-primary text-xs disabled:opacity-50"
                 >
                   <Send className="w-4 h-4" />
-                  {saving ? 'Releasing…' : 'Approve & Release Grade'}
+                  {saving ? t('common.saving') : t('teacher.approveAndPublish')}
                 </button>
               </div>
             </div>

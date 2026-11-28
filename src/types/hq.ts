@@ -13,6 +13,7 @@ export interface UserProfile {
   countryName?: string;
   timeZone?: string; // IANA timezone e.g. Asia/Yangon, Asia/Tokyo
   timeZoneConfirmed?: boolean;
+  language?: 'en' | 'my';
   ageGroup?: string;
   isVolunteer?: boolean;
   trustedTeacher?: boolean;
@@ -334,6 +335,13 @@ export interface GeneralSettings {
   internationalPaymentsEnabled?: boolean; // OFF by default
   internationalCurrencies?: InternationalCurrencyOption[];
   internationalPaymentMethods?: InternationalPaymentMethod[];
+  developerDemoEnabled?: boolean; // Owner-only developer demo workspace switch (default OFF)
+  updatedAt?: string;
+}
+
+export interface TranslationsSettings {
+  overrides?: Record<string, string>;
+  myanmarDigits?: boolean; // Default OFF: "150,000 ကျပ်" vs ON: "၁၅၀,၀၀၀ ကျပ်"
   updatedAt?: string;
 }
 

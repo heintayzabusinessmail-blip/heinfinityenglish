@@ -103,7 +103,7 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'uid', 'email', 'displayName', 'nickname', 'photoUrl', 'role', 'phoneTelegram',
-          'city', 'country', 'countryName', 'timeZone', 'timeZoneConfirmed',
+          'city', 'country', 'countryName', 'timeZone', 'timeZoneConfirmed', 'language',
           'ageGroup', 'isVolunteer', 'trustedTeacher', 'hourlyRateMmk', 'linkedStudentId',
           'guardianUid', 'referralCode', 'joinedWithCode', 'levelHistory',
           'teacherTitle', 'bio', 'credentials', 'languages', 'availableTrialTimes',
@@ -122,6 +122,7 @@ service cloud.firestore {
         && isOptionalString(data, 'countryName', 80)
         && isOptionalString(data, 'timeZone', 64)
         && isOptionalBool(data, 'timeZoneConfirmed')
+        && (!('language' in data) || data.language in ['en', 'my'])
         && isOptionalString(data, 'ageGroup', 40)
         && isOptionalBool(data, 'isVolunteer')
         && isOptionalBool(data, 'trustedTeacher')
@@ -470,7 +471,8 @@ service cloud.firestore {
           'adminPinEnabled', 'adminPinHash',
           'adminTimeoutMinutes', 'paymentMethods', 'softLockEnabled',
           'softLockGraceDays', 'invoicePrefix', 'receiptPrefix',
-          'telegramAdminHandle', 'includeOwnerInPayroll', 'testimonials', 'faqs', 'holidays',
+          'telegramAdminHandle', 'includeOwnerInPayroll', 'developerDemoEnabled',
+          'overrides', 'myanmarDigits', 'testimonials', 'faqs', 'holidays',
           'placementQuestions', 'privacyPolicy', 'termsOfService', 'landingConfig',
           'empowerStructure', 'lessonPractice', 'b2UnitBank', 'updatedAt'
         ])
@@ -494,6 +496,9 @@ service cloud.firestore {
         && isOptionalString(data, 'receiptPrefix', 20)
         && isOptionalString(data, 'telegramAdminHandle', 80)
         && isOptionalBool(data, 'includeOwnerInPayroll')
+        && isOptionalBool(data, 'developerDemoEnabled')
+        && (!('overrides' in data) || data.overrides is map)
+        && isOptionalBool(data, 'myanmarDigits')
         && (!('testimonials' in data) || (data.testimonials is list && data.testimonials.size() <= 30))
         && (!('faqs' in data) || (data.faqs is list && data.faqs.size() <= 30))
         && (!('holidays' in data) || (data.holidays is list && data.holidays.size() <= 60))
@@ -1700,7 +1705,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'nickname', 'phoneTelegram', 'city', 'country', 'countryName',
-            'timeZone', 'timeZoneConfirmed', 'ageGroup',
+            'timeZone', 'timeZoneConfirmed', 'language', 'ageGroup',
             'guardianUid', 'levelHistory', 'privateNotes', 'notes', 'status', 'updatedAt'
           ])
         )
@@ -1721,6 +1726,20 @@ service cloud.firestore {
             'role', 'status', 'joinedWithCode', 'levelHistory', 'updatedAt'
           ])
         )
+        // Tier 3b: Pending user claiming an active owner-issued email invite in /roles/{email}
+        || (
+          request.auth.uid == userId
+          && existing().role == 'pending'
+          && incoming().uid == existing().uid
+          && incoming().email == request.auth.token.email
+          && incoming().createdAt == existing().createdAt
+          && exists(/databases/$(database)/documents/roles/$(request.auth.token.email))
+          && get(/databases/$(database)/documents/roles/$(request.auth.token.email)).data.active == true
+          && incoming().role == get(/databases/$(database)/documents/roles/$(request.auth.token.email)).data.role
+          && incoming().role in ['admin', 'teacher', 'guardian', 'student']
+          && incoming().status == 'Active'
+          && (!('trustedTeacher' in incoming()) || incoming().trustedTeacher == false)
+        )
         // Tier 4: Self-updating non-privileged contact profile fields (role strictly blocked!)
         || (
           request.auth.uid == userId
@@ -1731,7 +1750,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'nickname', 'photoUrl', 'phoneTelegram', 'city',
-            'country', 'countryName', 'timeZone', 'timeZoneConfirmed', 'ageGroup', 'updatedAt'
+            'country', 'countryName', 'timeZone', 'timeZoneConfirmed', 'language', 'ageGroup', 'updatedAt'
           ])
         )
       );
@@ -2021,10 +2040,11 @@ service cloud.firestore {
       allow delete: if isValidId(attendanceId) && isOwner();
     }
 
-    // /settings/{settingId} — 'public' readable by anyone (testimonials/FAQs/holidays/placement bank, zero PII); 'general' & 'finance' by verified users; 'security' strictly owner/admin only
+    // /settings/{settingId} — 'public' & 'translations' readable by anyone (zero PII); 'general' & 'finance' by verified users; 'security' strictly owner/admin only
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && (
         settingId == 'public'
+        || settingId == 'translations'
         || (isVerified() && (
           settingId == 'general'
           || settingId == 'finance'

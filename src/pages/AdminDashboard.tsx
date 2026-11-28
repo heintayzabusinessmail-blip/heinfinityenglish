@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { collection, doc, onSnapshot } from 'firebase/firestore';
 import {
   LayoutDashboard,
@@ -300,6 +301,7 @@ export const AdminDashboard: React.FC = () => {
   const useLocalDemo = isDemoSandbox;
   const location = useLocation();
   const navigate = useNavigate();
+  const { t } = useTranslation();
 
   const [activeTab, setActiveTab] = useState<AdminTab>(() => {
     if (location.pathname.startsWith('/admin/content')) return 'content';
@@ -3073,50 +3075,50 @@ export const AdminDashboard: React.FC = () => {
 
   const adminSidebarGroups: SidebarNavGroup[] = [
     {
-      title: 'Start here',
+      title: t('nav.home'),
       items: [
         {
           id: 'overview',
-          label: 'Home',
+          label: t('nav.overview'),
           icon: <Home className="w-[18px] h-[18px]" />,
           active: activeTab === 'overview',
           onClick: () => setActiveTab('overview'),
         },
         {
           id: 'guide',
-          label: 'How to use',
+          label: t('nav.howToUse'),
           icon: <HelpCircle className="w-[18px] h-[18px]" />,
           to: '/guide',
         },
       ],
     },
     {
-      title: 'Teaching',
+      title: t('nav.classes'),
       items: [
         {
           id: 'content',
-          label: 'Content Studio',
+          label: t('nav.contentStudio'),
           icon: <Layers className="w-[18px] h-[18px]" />,
           active: activeTab === 'content',
           onClick: () => selectAdminTab('content'),
         },
         {
           id: 'classes',
-          label: 'Classes',
+          label: t('nav.classes'),
           icon: <GraduationCap className="w-[18px] h-[18px]" />,
           active: activeTab === 'classes',
           onClick: () => selectAdminTab('classes'),
         },
         {
           id: 'lessons',
-          label: 'Lessons',
+          label: t('nav.lessons'),
           icon: <BookOpen className="w-[18px] h-[18px]" />,
           active: activeTab === 'lessons',
           onClick: () => selectAdminTab('lessons'),
         },
         {
           id: 'quizzes',
-          label: 'Quizzes & Question bank',
+          label: t('nav.quizzes'),
           icon: <FileCheck2 className="w-[18px] h-[18px]" />,
           active: activeTab === 'assessment' && assessmentSubTab === 'quizzes',
           onClick: () => {
@@ -3126,7 +3128,7 @@ export const AdminDashboard: React.FC = () => {
         },
         {
           id: 'marking',
-          label: 'Marking',
+          label: t('nav.marking'),
           icon: <Inbox className="w-[18px] h-[18px]" />,
           active: activeTab === 'assessment' && assessmentSubTab === 'marking',
           badge: pendingMarkingCount,
@@ -3137,14 +3139,14 @@ export const AdminDashboard: React.FC = () => {
         },
         {
           id: 'results',
-          label: 'Results & Mastery',
+          label: t('nav.results'),
           icon: <BarChart3 className="w-[18px] h-[18px]" />,
           active: activeTab === 'results',
           onClick: () => selectAdminTab('results'),
         },
         {
           id: 'gradebook',
-          label: 'Gradebook & Certs',
+          label: t('nav.reports'),
           icon: <ClipboardCheck className="w-[18px] h-[18px]" />,
           active:
             activeTab === 'assessment' &&
@@ -3158,7 +3160,7 @@ export const AdminDashboard: React.FC = () => {
         },
         {
           id: 'calendar',
-          label: 'Schedule',
+          label: t('nav.schedule'),
           icon: <CalendarDays className="w-[18px] h-[18px]" />,
           active: activeTab === 'calendar',
           badge: pendingReschedulesCount,
@@ -3167,11 +3169,11 @@ export const AdminDashboard: React.FC = () => {
       ],
     },
     {
-      title: 'Students',
+      title: t('nav.students'),
       items: [
         {
           id: 'users',
-          label: 'Students & People',
+          label: t('nav.students'),
           icon: <Users className="w-[18px] h-[18px]" />,
           active: activeTab === 'users',
           badge: pendingApprovalUsersCount,
@@ -3179,7 +3181,7 @@ export const AdminDashboard: React.FC = () => {
         },
         {
           id: 'crm',
-          label: 'CRM & Leads',
+          label: t('nav.leads'),
           icon: <Target className="w-[18px] h-[18px]" />,
           active: activeTab === 'crm',
           badge: overdueLeadsCount,
@@ -3187,14 +3189,14 @@ export const AdminDashboard: React.FC = () => {
         },
         {
           id: 'enrollments',
-          label: 'Enrollment',
+          label: t('nav.enroll'),
           icon: <UserPlus className="w-[18px] h-[18px]" />,
           active: activeTab === 'enrollments',
           onClick: () => setActiveTab('enrollments'),
         },
         {
           id: 'comms',
-          label: 'Communication',
+          label: t('nav.messages'),
           icon: <Megaphone className="w-[18px] h-[18px]" />,
           active: activeTab === 'comms',
           onClick: () => setActiveTab('comms'),
@@ -3202,11 +3204,11 @@ export const AdminDashboard: React.FC = () => {
       ],
     },
     {
-      title: 'Money',
+      title: t('nav.finance'),
       items: [
         {
           id: 'finance-queue',
-          label: 'Invoices & Payments',
+          label: t('nav.finance'),
           icon: <CreditCard className="w-[18px] h-[18px]" />,
           active: activeTab === 'finance' && (financeSubTab === 'queue' || financeSubTab === 'invoices' || financeSubTab === 'settings'),
           badge: pendingPaymentsCount,
@@ -3217,7 +3219,7 @@ export const AdminDashboard: React.FC = () => {
         },
         {
           id: 'finance-expenses',
-          label: 'Expenses & Reports',
+          label: t('nav.reports'),
           icon: <TrendingDown className="w-[18px] h-[18px]" />,
           active: activeTab === 'finance' && financeSubTab === 'reports',
           onClick: () => {
@@ -3229,7 +3231,7 @@ export const AdminDashboard: React.FC = () => {
           ? [
               {
                 id: 'finance-payroll',
-                label: 'Payroll',
+                label: t('nav.payroll'),
                 icon: <Wallet className="w-[18px] h-[18px]" />,
                 active: activeTab === 'finance' && financeSubTab === 'payroll',
                 onClick: () => {
@@ -3242,11 +3244,11 @@ export const AdminDashboard: React.FC = () => {
       ],
     },
     {
-      title: 'Settings',
+      title: t('nav.settings'),
       items: [
         {
           id: 'academics',
-          label: 'Levels & Courses',
+          label: t('nav.courses'),
           icon: <Layers className="w-[18px] h-[18px]" />,
           active: activeTab === 'academics',
           onClick: () => setActiveTab('academics'),
@@ -3255,7 +3257,7 @@ export const AdminDashboard: React.FC = () => {
           ? [
               {
                 id: 'settings',
-                label: 'School settings',
+                label: t('nav.settings'),
                 icon: <Settings className="w-[18px] h-[18px]" />,
                 active: activeTab === 'settings',
                 onClick: () => setActiveTab('settings'),
@@ -3271,7 +3273,7 @@ export const AdminDashboard: React.FC = () => {
         },
         {
           id: 'manual',
-          label: 'Manual Control & Trash',
+          label: t('nav.manualControl'),
           icon: <SlidersHorizontal className="w-[18px] h-[18px]" />,
           active: activeTab === 'manual',
           badge: trash.length,
@@ -3341,15 +3343,14 @@ export const AdminDashboard: React.FC = () => {
     const newClassBtn = (
       <button type="button" onClick={openNewClassWizard} className="hq-btn-primary">
         <Plus className="w-4 h-4" />
-        New class
+        {t('admin.newClass')}
       </button>
     );
     switch (activeTab) {
       case 'overview':
         return {
-          title: 'School home',
-          summary:
-            'In short: Check live attendance, tuition payments, pending reviews, and school growth at a glance.',
+          title: t('nav.overview'),
+          summary: t('admin.schoolOverview'),
           primaryAction:
             !useLocalDemo && isOwner && levels.length === 0 ? (
               <button
@@ -3359,7 +3360,7 @@ export const AdminDashboard: React.FC = () => {
                 className="hq-btn-primary"
               >
                 <Database className="w-4 h-4" />
-                {seeding ? 'Seeding data…' : 'Seed sample school data'}
+                {seeding ? t('common.saving') : 'Seed sample school data'}
               </button>
             ) : (
               newClassBtn
@@ -3367,16 +3368,14 @@ export const AdminDashboard: React.FC = () => {
         };
       case 'classes':
         return {
-          title: 'Classes',
-          summary:
-            'In short: Create classes with our 5-step wizard, share join codes, and manage sessions and teachers.',
+          title: t('nav.classes'),
+          summary: t('admin.applyLevelTemplate'),
           primaryAction: newClassBtn,
         };
       case 'results':
         return {
-          title: 'Results & mastery',
-          summary:
-            'In short: Class Unit × Skill heat-maps, per-quiz attempt histories, question flags, student profiles, and 1-click weak-tag practice.',
+          title: t('nav.results'),
+          summary: t('nav.results'),
           primaryAction: (
             <button
               type="button"
@@ -3384,15 +3383,14 @@ export const AdminDashboard: React.FC = () => {
               className="hq-btn-secondary"
             >
               <Layers className="w-4 h-4" />
-              Content Studio
+              {t('nav.contentStudio')}
             </button>
           ),
         };
       case 'lessons':
         return {
-          title: 'Lessons & practice',
-          summary:
-            'In short: Build and drag-reorder videos, slides, notes, and safe embedded exercises for every unit.',
+          title: t('nav.lessons'),
+          summary: t('nav.lessons'),
           primaryAction: (
             <button
               type="button"
@@ -3400,7 +3398,7 @@ export const AdminDashboard: React.FC = () => {
               className="hq-btn-secondary"
             >
               <GraduationCap className="w-4 h-4" />
-              View classes
+              {t('nav.classes')}
             </button>
           ),
         };
@@ -3408,69 +3406,58 @@ export const AdminDashboard: React.FC = () => {
         return {
           title:
             assessmentSubTab === 'quizzes'
-              ? 'Quizzes & question bank'
+              ? t('nav.quizzes')
               : assessmentSubTab === 'marking'
-                ? 'Marking queue'
+                ? t('nav.marking')
                 : assessmentSubTab === 'certificates'
-                  ? 'Certificates'
-                  : assessmentSubTab === 'rubrics'
-                    ? 'Rubrics & weighting'
-                    : 'Gradebook & reports',
-          summary:
-            'In short: Grade student speaking and writing, publish quizzes, and issue verifiable Myanmar certificates.',
+                  ? t('nav.certificates')
+                  : t('nav.reports'),
+          summary: t('nav.reports'),
         };
       case 'calendar':
         return {
-          title: 'Schedule & trials',
-          summary:
-            'In short: Manage live classes, Myanmar holidays, free trial slots, and student make-up requests.',
+          title: t('nav.schedule'),
+          summary: t('nav.schedule'),
         };
       case 'users':
         return {
-          title: 'Students & people',
-          summary:
-            'In short: Invite teachers, admins, or guardians by Google email and manage active school accounts.',
+          title: t('nav.students'),
+          summary: t('nav.students'),
         };
       case 'crm':
         return {
-          title: 'CRM & leads',
-          summary:
-            'In short: Track placement tests, free trial bookings, and follow-up calls until enrollment.',
+          title: t('nav.leads'),
+          summary: t('nav.leads'),
         };
       case 'enrollments':
         return {
-          title: 'Enrollments & waitlist',
-          summary:
-            'In short: Enroll students into cohorts, track seat counts, and offer open spots to waitlisted learners.',
+          title: t('nav.enroll'),
+          summary: t('nav.enroll'),
         };
       case 'comms':
         return {
-          title: 'Communication',
-          summary:
-            'In short: Send announcements, reply to direct messages, and reuse English/Myanmar message templates.',
+          title: t('nav.messages'),
+          summary: t('nav.messages'),
         };
       case 'finance':
         return {
           title:
             financeSubTab === 'payroll'
-              ? 'Teacher payroll'
+              ? t('nav.payroll')
               : financeSubTab === 'reports'
-                ? 'Expenses & reports'
-                : 'Invoices & payments',
-          summary:
-            'In short: Verify KBZPay, WavePay, and AYA slips, track MMK tuition, log expenses, and pay teachers.',
+                ? t('nav.reports')
+                : t('nav.finance'),
+          summary: t('nav.finance'),
         };
       case 'academics':
         return {
-          title: 'Levels & courses',
-          summary:
-            'In short: Configure CEFR levels (A1–C2) and Myanmar tuition courses offered on your public site.',
+          title: t('nav.courses'),
+          summary: t('nav.courses'),
         };
       case 'settings':
         return {
-          title: 'School settings',
-          summary:
-            'In short: Edit public website text, Myanmar holidays, payment numbers, and download JSON/CSV backups.',
+          title: t('admin.settingsTitle'),
+          summary: t('admin.languagesSub'),
           primaryAction:
             !useLocalDemo && isOwner && levels.length > 0 ? (
               <button
@@ -3480,27 +3467,24 @@ export const AdminDashboard: React.FC = () => {
                 className="hq-btn-secondary"
               >
                 <RefreshCw className={`w-4 h-4 ${seeding ? 'animate-spin' : ''}`} />
-                {seeding ? 'Syncing…' : 'Sync demo data'}
+                {seeding ? t('common.saving') : 'Sync demo data'}
               </button>
             ) : undefined,
         };
       case 'security':
         return {
           title: 'Audit log & security',
-          summary:
-            'In short: Configure Admin PIN, auto-logout timer, allowed practice websites, and review the audit trail.',
+          summary: 'Admin PIN, auto-logout, and audit trail.',
         };
       case 'content':
         return {
-          title: 'Content Studio',
-          summary:
-            'In short: Build block-based lessons, 4-skill assessments, and timed multi-section tests in one workspace.',
+          title: t('nav.contentStudio'),
+          summary: t('nav.contentStudio'),
         };
       case 'manual':
         return {
-          title: 'Manual control & trash',
-          summary:
-            'In short: Inspect or edit any school record, restore deleted items within 30 days, and view version history.',
+          title: t('nav.manualControl'),
+          summary: t('nav.manualControl'),
         };
     }
   })();
@@ -3508,7 +3492,7 @@ export const AdminDashboard: React.FC = () => {
   return (
     <Layout
       sidebarGroups={adminSidebarGroups}
-      portalSubtitle={isOwner ? 'Owner Workspace' : 'Admin Workspace'}
+      portalSubtitle={isOwner ? t('roles.ownerCommandCenter') : t('roles.adminWorkspace')}
       pageHeader={adminPageHeader}
       notificationBanner={adminNotificationBanner}
       searchItems={adminSearchItems}

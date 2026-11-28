@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
   BookOpen,
@@ -12,6 +13,7 @@ import { Layout } from '../components/Layout';
 import { StatusChip } from '../components/StatusChip';
 
 export const GuidePage: React.FC = () => {
+  const { t } = useTranslation();
   const [tab, setTab] = useState<'owner' | 'teacher' | 'student' | 'firebase'>('owner');
 
   return (
@@ -20,13 +22,14 @@ export const GuidePage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#E0596F]">
-              Heinfinity English · Operations Manual
+              Heinfinity English · {t('nav.howToUse')}
             </div>
-            <h1 className="text-3xl sm:text-4xl font-bold mt-1">How to use Heinfinity English</h1>
+            <h1 className="text-3xl sm:text-4xl font-bold mt-1">{t('public.guideTitle')}</h1>
+            <p className="text-sm text-[#6E6468] dark:text-neutral-300 mt-1">{t('public.guideSubtitle')}</p>
           </div>
           <Link to="/" className="hq-btn-ghost text-xs">
             <ArrowLeft className="w-4 h-4" />
-            Back to Home
+            {t('common.back')}
           </Link>
         </div>
 

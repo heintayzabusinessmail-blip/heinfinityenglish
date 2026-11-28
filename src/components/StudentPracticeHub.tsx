@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   Award,
   BookOpen,
@@ -107,6 +108,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
   onSaveNickname,
   onOpenResults,
 }) => {
+  const { t } = useTranslation();
   // Enforce strict level lock: enrolled students ONLY see their enrolled level(s)
   const allowedLevels = useMemo(() => {
     if (enrolledLevelIds && enrolledLevelIds.length > 0) {
@@ -735,7 +737,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                       className="hq-btn-secondary text-xs py-1.5 px-3"
                     >
                       <RefreshCw className="w-3.5 h-3.5 text-[#8A1F31]" />
-                      Practise my mistakes ({unitSummary.mistakeQuestionIds.length})
+                      {t('quiz.retryMistakes')} ({unitSummary.mistakeQuestionIds.length})
                     </button>
                   )}
 
@@ -746,7 +748,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                       className="hq-btn-secondary text-xs py-1.5 px-3"
                     >
                       <Shuffle className="w-3.5 h-3.5 text-[#8A1F31]" />
-                      Mixed review
+                      {t('student.extraPractice')}
                     </button>
                   )}
 
@@ -755,7 +757,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                     onClick={() => setExpandedUnit(isOpen ? null : unitNum)}
                     className="text-xs font-medium text-[#8A1F31] hover:underline px-2 py-1 cursor-pointer"
                   >
-                    {isOpen ? 'Hide' : 'Open'}
+                    {isOpen ? t('common.close') : t('common.open')}
                   </button>
                 </div>
               </div>
@@ -810,19 +812,19 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                     </span>
                                     {waitingForTeacher ? (
                                       <span className="text-[11px] font-medium text-[#B7791F]">
-                                        Waiting for teacher
+                                        {t('quiz.waitingForTeacher')}
                                       </span>
                                     ) : bestPct !== null ? (
                                       <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1F6A41] dark:text-[#86E2B0] tabular-nums">
                                         <CheckCircle2 className="w-3.5 h-3.5" />
-                                        Done · Best {bestPct}%
+                                        {t('quiz.done')} · {bestPct}%
                                       </span>
                                     ) : release.isOpen ? (
-                                      <span className="text-[11px] text-[#6E6468]">Not done yet</span>
+                                      <span className="text-[11px] text-[#6E6468]">{t('quiz.notDone')}</span>
                                     ) : (
                                       <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6E6468]">
                                         <Lock className="w-3 h-3" />
-                                        Scheduled
+                                        {t('common.pending')}
                                       </span>
                                     )}
                                   </div>
@@ -838,18 +840,16 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                   )}
 
                                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
-                                    <span>{visibleQCount} questions</span>
+                                    <span>{visibleQCount} Qs</span>
                                     {qAttempts.length > 0 && (
                                       <span className="tabular-nums">
-                                        {qAttempts.length} attempt{qAttempts.length === 1 ? '' : 's'}
+                                        {qAttempts.length}×
                                       </span>
                                     )}
                                     {releaseLocal && (
                                       <span className="inline-flex items-center gap-1">
                                         <CalendarClock className="w-3 h-3" />
-                                        {release.isOpen
-                                          ? `Opened ${releaseLocal}`
-                                          : `Opens ${releaseLocal}`}
+                                        {releaseLocal}
                                       </span>
                                     )}
                                   </div>
@@ -858,7 +858,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                     <div className="pt-0.5 flex items-center gap-1.5 text-[11px]">
                                       <Mic className="w-3 h-3 text-[#8A1F31] shrink-0" />
                                       <span className="text-[#6E6468] dark:text-[#A89CA0]">
-                                        Speaking:
+                                        {t('student.speakingOptionalLabel')}:
                                       </span>
                                       <span
                                         className={
@@ -869,7 +869,14 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                               : 'text-[#6E6468]'
                                         }
                                       >
-                                        {speakingInfo.label}
+                                        {speakingInfo.state === 'graded'
+                                          ? t('student.speakingGraded', {
+                                              score: speakingInfo.score ?? 0,
+                                              max: speakingInfo.maxScore ?? 20,
+                                            })
+                                          : speakingInfo.state === 'waiting_teacher'
+                                            ? t('student.speakingWaitingTeacher')
+                                            : t('student.speakingNotDone')}
                                       </span>
                                     </div>
                                   )}
@@ -883,12 +890,12 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                     className="hq-btn-primary text-xs py-1.5 px-3"
                                   >
                                     <Play className="w-3.5 h-3.5" />
-                                    {qAttempts.length > 0 ? 'Try again' : 'Start practice'}
+                                    {qAttempts.length > 0 ? t('student.tryAgain') : t('student.startPractice')}
                                   </button>
                                 ) : (
                                   <span className="inline-flex items-center gap-1.5 text-xs text-[#6E6468]">
                                     <Lock className="w-3.5 h-3.5" />
-                                    Opens {releaseLocal || 'on class day'}
+                                    {releaseLocal || t('common.pending')}
                                   </span>
                                 )}
                                 {release.mode === 'open_now' && (
@@ -977,12 +984,12 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                       {area.attemptCount > 0 ? (
                                         <>
                                           <CheckCircle2 className="w-3.5 h-3.5" />
-                                          Practise again
+                                          {t('student.tryAgain')}
                                         </>
                                       ) : (
                                         <>
                                           <Play className="w-3.5 h-3.5" />
-                                          Practise now
+                                          {t('student.startPractice')}
                                         </>
                                       )}
                                     </button>

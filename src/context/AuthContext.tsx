@@ -1,16 +1,49 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User as FirebaseUser } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getRedirectResult,
+  onAuthStateChanged,
+  setPersistence,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  User as FirebaseUser,
+} from 'firebase/auth';
 import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase/config';
+import {
+  auth,
+  authPersistenceReady,
+  db,
+  googleProvider,
+} from '../firebase/config';
 import { buildDemoDataset, DemoDataset } from '../data/demoData';
-import { RoleInvite, SecuritySettings, UserProfile, UserRole } from '../types/hq';
+import {
+  GeneralSettings,
+  RoleInvite,
+  SecuritySettings,
+  TranslationsSettings,
+  UserProfile,
+  UserRole,
+} from '../types/hq';
 import { generateReferralCode, OWNER_EMAIL, sha256Hex } from '../utils/myanmar';
 import {
   detectBrowserTimeZone,
   normalizeTimeZone,
   suggestCountryFromTimeZone,
 } from '../utils/worldTime';
-import { updateUserLocationTimeZone } from '../services/firestoreService';
+import {
+  updateUserLanguage,
+  updateUserLocationTimeZone,
+} from '../services/firestoreService';
+import i18n, {
+  AppLanguage,
+  applyMyanmarOverrides,
+  detectDefaultLanguage,
+  loadMyanmarFontIfNeeded,
+  readSavedVisitorLanguage,
+  saveVisitorLanguage,
+  setMyanmarDigitsEnabled,
+} from '../i18n';
 import {
   clearStarterBundleCache,
   loadStaticStarterBundle,
@@ -63,6 +96,65 @@ function mergeStarterBundleIntoDemo(prev: DemoDataset, bundle: ParsedStarterBund
   };
 }
 
+function buildUserProfileFromAuth(
+  fbUser: FirebaseUser,
+  params: {
+    assignedRole: UserRole;
+    status: 'Active' | 'Pending' | 'Inactive';
+    isVolunteer?: boolean;
+    hourlyRateMmk?: number;
+    linkedStudentId?: string;
+    now?: string;
+  }
+): UserProfile {
+  const emailLower = (fbUser.email || '').trim().toLowerCase();
+  const now = params.now || new Date().toISOString();
+  const detectedTz = detectBrowserTimeZone();
+  const suggestedLoc = suggestCountryFromTimeZone(detectedTz);
+  const isOwnerAccount = params.assignedRole === 'owner' || emailLower === OWNER_EMAIL;
+  const resolvedRole: UserRole = isOwnerAccount ? 'owner' : params.assignedRole;
+  const resolvedStatus = isOwnerAccount ? 'Active' : params.status;
+
+  return {
+    uid: fbUser.uid,
+    email: emailLower || `${fbUser.uid}@heinfinity.local`,
+    displayName: (
+      fbUser.displayName || (isOwnerAccount ? 'Teacher Hein' : 'Heinfinity Member')
+    ).slice(0, 120),
+    photoUrl: (fbUser.photoURL || '').slice(0, 500),
+    role: resolvedRole,
+    city: suggestedLoc.tzOption.city || 'Yangon',
+    country: suggestedLoc.country.code,
+    countryName: suggestedLoc.country.name,
+    timeZone: detectedTz,
+    timeZoneConfirmed: false,
+    language: readSavedVisitorLanguage() || detectDefaultLanguage(suggestedLoc.country.code),
+    isVolunteer: Boolean(params.isVolunteer),
+    hourlyRateMmk: Number(params.hourlyRateMmk) || 0,
+    linkedStudentId: params.linkedStudentId || '',
+    referralCode: generateReferralCode(fbUser.displayName || 'HEIN'),
+    ...(isOwnerAccount
+      ? {
+          teacherTitle: 'Founder & Lead English Teacher',
+          bio: 'Founder & Lead Cambridge Empower 2nd Edition instructor at Heinfinity English. Specialising in A1–C1 communicative fluency, academic writing, and IELTS exam preparation.',
+          credentials: [
+            'CELTA / TESOL Certified English Instructor',
+            'Cambridge Empower 2nd Edition Curriculum Specialist',
+            'IELTS Academic & Speaking Coach',
+          ],
+          languages: ['English (C2)', 'Burmese (Native)'],
+          availableTrialTimes: [
+            'Tue / Thu · 6:00 PM – 9:00 PM MMT',
+            'Sat / Sun · 10:00 AM – 5:00 PM MMT',
+          ],
+        }
+      : {}),
+    status: resolvedStatus,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 interface AuthContextValue {
   firebaseUser: FirebaseUser | null;
   profile: UserProfile | null;
@@ -97,6 +189,14 @@ interface AuthContextValue {
     city?: string;
     timeZoneConfirmed?: boolean;
   }) => Promise<void>;
+  // Language & Translations (EN / မြန်မာ)
+  language: AppLanguage;
+  setLanguage: (lang: AppLanguage) => Promise<void>;
+  myanmarDigits: boolean;
+  translationOverrides: Record<string, string>;
+  translationsVersion: number;
+  // Owner-only Developer Demo switch (default OFF)
+  developerDemoEnabled: boolean;
   // Automatic Empower Starter Bank sync
   starterBundleLoaded: boolean;
   starterSeedProgress: StarterSeedProgress | null;
@@ -125,7 +225,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [previewRole, setPreviewRoleState] = useState<PreviewRole>('none');
   const [ownerViewMode, setOwnerViewModeState] = useState<OwnerViewMode>(() => {
     if (typeof window === 'undefined') return 'owner';
-    return localStorage.getItem(OWNER_VIEW_MODE_KEY) === 'teacher' ? 'teacher' : 'owner';
+    try {
+      return localStorage.getItem(OWNER_VIEW_MODE_KEY) === 'teacher' ? 'teacher' : 'owner';
+    } catch {
+      return 'owner';
+    }
   });
   const [starterBundleLoaded, setStarterBundleLoaded] = useState(false);
   const [starterSeedProgress, setStarterSeedProgress] = useState<StarterSeedProgress | null>(null);
@@ -134,7 +238,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Theme
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return localStorage.getItem('heinfinity_theme') === 'dark';
+    try {
+      return localStorage.getItem('heinfinity_theme') === 'dark';
+    } catch {
+      return false;
+    }
   });
 
   // Admin PIN + 60-minute inactivity timeout
@@ -144,10 +252,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
   const [adminPinVerified, setAdminPinVerified] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
-    return sessionStorage.getItem('heinfinity_admin_pin_ok') === 'true';
+    try {
+      return sessionStorage.getItem('heinfinity_admin_pin_ok') === 'true';
+    } catch {
+      return false;
+    }
   });
   const [minutesUntilAutoLogout, setMinutesUntilAutoLogout] = useState<number | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
+
+  // Language & Myanmar translation overrides
+  const [language, setLanguageState] = useState<AppLanguage>(
+    () => readSavedVisitorLanguage() || detectDefaultLanguage()
+  );
+  const [myanmarDigits, setMyanmarDigitsState] = useState<boolean>(false);
+  const [translationOverrides, setTranslationOverrides] = useState<Record<string, string>>({});
+  const [translationsVersion, setTranslationsVersion] = useState<number>(0);
+
+  // Owner-only developer demo workspace switch (default OFF)
+  const [developerDemoEnabled, setDeveloperDemoEnabled] = useState<boolean>(false);
 
   // Automatically load static Empower 2nd Edition CSVs from /public/seed/ to hydrate Demo Sandbox
   useEffect(() => {
@@ -168,7 +291,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
-    localStorage.setItem('heinfinity_theme', darkMode ? 'dark' : 'light');
+    try {
+      localStorage.setItem('heinfinity_theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage error
+    }
   }, [darkMode]);
 
   const toggleDarkMode = useCallback(() => {
@@ -179,10 +306,121 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setStarterSeedProgress(null);
   }, []);
 
+  // Apply language changes to i18next, HTML lang attribute, and dynamic Noto Sans Myanmar font
+  useEffect(() => {
+    loadMyanmarFontIfNeeded(language);
+    if (i18n.language !== language) {
+      i18n.changeLanguage(language).catch(() => undefined);
+    }
+  }, [language]);
+
+  // Live subscription to public settings/translations (Owner-editable Myanmar overrides + Myanmar digits flag)
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'translations'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as TranslationsSettings;
+          const overrides =
+            data.overrides && typeof data.overrides === 'object' ? data.overrides : {};
+          const digitsOn = Boolean(data.myanmarDigits);
+          setTranslationOverrides(overrides);
+          setMyanmarDigitsState(digitsOn);
+          setMyanmarDigitsEnabled(digitsOn);
+          applyMyanmarOverrides(overrides);
+          setTranslationsVersion((v) => v + 1);
+        } else {
+          setTranslationOverrides({});
+          setMyanmarDigitsState(false);
+          setMyanmarDigitsEnabled(false);
+          applyMyanmarOverrides({});
+          setTranslationsVersion((v) => v + 1);
+        }
+      },
+      (err) => {
+        console.warn('[Heinfinity i18n] Translations settings listener warning:', err);
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  // Live subscription to settings/general for Owner-only developerDemoEnabled toggle
+  useEffect(() => {
+    if (!profile || profile.role !== 'owner') {
+      setDeveloperDemoEnabled(false);
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'settings', 'general'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as GeneralSettings;
+          const enabled = Boolean(data.developerDemoEnabled);
+          setDeveloperDemoEnabled(enabled);
+          if (!enabled) {
+            setIsDemoSandbox(false);
+            setPreviewRoleState('none');
+          }
+        } else {
+          setDeveloperDemoEnabled(false);
+        }
+      },
+      () => undefined
+    );
+    return () => unsub();
+  }, [profile]);
+
+  // Sync signed-in user's preferred language (or default to Myanmar for MM country / my browser)
+  useEffect(() => {
+    if (!profile || isDemoSandbox) return;
+    if (profile.language === 'en' || profile.language === 'my') {
+      setLanguageState(profile.language);
+      saveVisitorLanguage(profile.language);
+      return;
+    }
+    const savedVisitor = readSavedVisitorLanguage();
+    const resolved = savedVisitor || detectDefaultLanguage(profile.country);
+    setLanguageState(resolved);
+    saveVisitorLanguage(resolved);
+  }, [profile, isDemoSandbox]);
+
+  const setLanguage = useCallback(
+    async (nextLang: AppLanguage) => {
+      const cleanLang: AppLanguage = nextLang === 'my' ? 'my' : 'en';
+      setLanguageState(cleanLang);
+      saveVisitorLanguage(cleanLang);
+      loadMyanmarFontIfNeeded(cleanLang);
+      await i18n.changeLanguage(cleanLang);
+      if (isDemoSandbox) {
+        // Demo mode NEVER writes to Firestore
+        return;
+      }
+      if (firebaseUser && profile?.uid) {
+        setProfile((prev) => (prev ? { ...prev, language: cleanLang } : prev));
+        try {
+          await updateUserLanguage(profile.uid, cleanLang);
+        } catch (err) {
+          console.warn('[Heinfinity i18n] Could not persist language to user profile:', err);
+        }
+      }
+    },
+    [firebaseUser, isDemoSandbox, profile?.uid]
+  );
+
+  // Resolve any pending mobile redirect sign-in result on startup
+  useEffect(() => {
+    getRedirectResult(auth).catch((err) => {
+      console.error('[Heinfinity Auth] getRedirectResult error:', err);
+      const msg = err instanceof Error ? err.message : 'Google redirect sign-in failed.';
+      setAuthError(msg);
+    });
+  }, []);
+
   // Sync Firebase Auth & User Profile document
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
     let unsubSec: (() => void) | null = null;
+    let currentAuthUid: string | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
       if (unsubProfile) {
@@ -194,6 +432,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         unsubSec = null;
       }
 
+      currentAuthUid = fbUser?.uid ?? null;
       setFirebaseUser(fbUser);
       setAuthError(null);
 
@@ -203,14 +442,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      // Real login exits local unauthenticated sandbox
+      // CRITICAL: Hold loading = true while resolving/bootstrapping users/{uid}
+      // so RoleGuard waits for both onAuthStateChanged AND the Firestore profile before redirecting!
+      setLoading(true);
       setIsDemoSandbox(false);
 
+      const emailLower = (fbUser.email || '').trim().toLowerCase();
+      const isOwnerEmail = emailLower === OWNER_EMAIL;
       const userRef = doc(db, 'users', fbUser.uid);
+      let resolvedInitialProfile: UserProfile | null = null;
+
       try {
         const snap = await getDoc(userRef);
+        if (currentAuthUid !== fbUser.uid) return;
+
         if (!snap.exists()) {
-          const emailLower = (fbUser.email || '').toLowerCase();
           const now = new Date().toISOString();
           let assignedRole: UserRole = 'pending';
           let status: 'Active' | 'Pending' = 'Pending';
@@ -218,7 +464,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           let hourlyRateMmk = 0;
           let linkedStudentId = '';
 
-          if (emailLower === OWNER_EMAIL && fbUser.emailVerified) {
+          if (isOwnerEmail) {
             assignedRole = 'owner';
             status = 'Active';
           } else if (emailLower && fbUser.emailVerified) {
@@ -235,65 +481,111 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   linkedStudentId = invite.linkedStudentId || '';
                 }
               }
-            } catch {
-              // No invite exists; remain pending
+            } catch (inviteErr) {
+              console.warn('[Heinfinity Auth] Unable to check /roles invite for new user:', inviteErr);
             }
           }
 
-          const detectedTz = detectBrowserTimeZone();
-          const suggestedLoc = suggestCountryFromTimeZone(detectedTz);
-          const isOwnerAccount = assignedRole === 'owner';
-          const newProfile: UserProfile = {
-            uid: fbUser.uid,
-            email: emailLower || `${fbUser.uid}@heinfinity.local`,
-            displayName: (fbUser.displayName || (isOwnerAccount ? 'Teacher Hein' : 'Heinfinity Member')).slice(0, 120),
-            photoUrl: (fbUser.photoURL || '').slice(0, 500),
-            role: assignedRole,
-            city: suggestedLoc.tzOption.city || 'Yangon',
-            country: suggestedLoc.country.code,
-            countryName: suggestedLoc.country.name,
-            timeZone: detectedTz,
-            timeZoneConfirmed: false,
+          const newProfile = buildUserProfileFromAuth(fbUser, {
+            assignedRole,
+            status,
             isVolunteer,
             hourlyRateMmk,
             linkedStudentId,
-            referralCode: generateReferralCode(fbUser.displayName || 'HEIN'),
-            ...(isOwnerAccount
-              ? {
-                  teacherTitle: 'Founder & Lead English Teacher',
-                  bio: 'Founder & Lead Cambridge Empower 2nd Edition instructor at Heinfinity English. Specialising in A1–C1 communicative fluency, academic writing, and IELTS exam preparation.',
-                  credentials: [
-                    'CELTA / TESOL Certified English Instructor',
-                    'Cambridge Empower 2nd Edition Curriculum Specialist',
-                    'IELTS Academic & Speaking Coach',
-                  ],
-                  languages: ['English (C2)', 'Burmese (Native)'],
-                  availableTrialTimes: [
-                    'Tue / Thu · 6:00 PM – 9:00 PM MMT',
-                    'Sat / Sun · 10:00 AM – 5:00 PM MMT',
-                  ],
-                }
-              : {}),
-            status,
-            createdAt: now,
-            updatedAt: now,
-          };
+            now,
+          });
 
+          resolvedInitialProfile = newProfile;
+          setProfile(newProfile);
           await setDoc(userRef, newProfile);
+        } else {
+          let existingProfile = snap.data() as UserProfile;
+
+          // Owner email is always recognised as 'owner'
+          if (isOwnerEmail && existingProfile.role !== 'owner') {
+            const now = new Date().toISOString();
+            existingProfile = {
+              ...existingProfile,
+              role: 'owner',
+              status: 'Active',
+              updatedAt: now,
+            };
+            try {
+              await setDoc(userRef, existingProfile, { merge: true });
+            } catch (ownerSyncErr) {
+              console.warn('[Heinfinity Auth] Could not persist owner role upgrade:', ownerSyncErr);
+            }
+          } else if (
+            !isOwnerEmail &&
+            existingProfile.role === 'pending' &&
+            emailLower &&
+            fbUser.emailVerified
+          ) {
+            // If user previously signed in as 'pending' and the Owner later added an invite in /roles/{email},
+            // automatically upgrade their profile role to match the active invite.
+            try {
+              const inviteSnap = await getDoc(doc(db, 'roles', emailLower));
+              if (inviteSnap.exists()) {
+                const invite = inviteSnap.data() as RoleInvite;
+                if (invite.active && invite.role) {
+                  const now = new Date().toISOString();
+                  const upgradedProfile: UserProfile = {
+                    ...existingProfile,
+                    role: invite.role,
+                    status: 'Active',
+                    ...(invite.isVolunteer !== undefined
+                      ? { isVolunteer: Boolean(invite.isVolunteer) }
+                      : {}),
+                    ...(invite.hourlyRateMmk !== undefined
+                      ? { hourlyRateMmk: Number(invite.hourlyRateMmk) || 0 }
+                      : {}),
+                    ...(invite.linkedStudentId
+                      ? { linkedStudentId: invite.linkedStudentId }
+                      : {}),
+                    updatedAt: now,
+                  };
+                  await setDoc(userRef, upgradedProfile);
+                  existingProfile = upgradedProfile;
+                }
+              }
+            } catch (upgradeErr) {
+              console.warn('[Heinfinity Auth] Pending user invite upgrade check skipped:', upgradeErr);
+            }
+          }
+
+          resolvedInitialProfile = existingProfile;
+          if (currentAuthUid === fbUser.uid) {
+            setProfile(existingProfile);
+          }
         }
       } catch (err) {
-        console.error('Profile bootstrap error:', err);
+        console.error('[Heinfinity Auth] Profile bootstrap/read error:', err);
+        if (currentAuthUid !== fbUser.uid) return;
+        const fallbackRole: UserRole = isOwnerEmail ? 'owner' : 'pending';
+        const fallbackProfile = buildUserProfileFromAuth(fbUser, {
+          assignedRole: fallbackRole,
+          status: isOwnerEmail ? 'Active' : 'Pending',
+        });
+        resolvedInitialProfile = fallbackProfile;
+        setProfile((prev) => prev || fallbackProfile);
         setAuthError(
           err instanceof Error ? err.message : 'Unable to initialize your profile. Please retry.'
         );
       }
 
+      if (currentAuthUid !== fbUser.uid) return;
+
       // Live profile subscription
       unsubProfile = onSnapshot(
         userRef,
         (docSnap) => {
+          if (currentAuthUid !== fbUser.uid) return;
           if (docSnap.exists()) {
-            const p = docSnap.data() as UserProfile;
+            const raw = docSnap.data() as UserProfile;
+            const p: UserProfile =
+              isOwnerEmail && raw.role !== 'owner'
+                ? { ...raw, role: 'owner', status: 'Active' }
+                : raw;
             setProfile(p);
 
             // Load admin security settings ONLY if owner/admin
@@ -305,17 +597,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     setSecuritySettings(secSnap.data() as SecuritySettings);
                   }
                 },
-                () => {
-                  // Ignore if not yet initialized
+                (secErr) => {
+                  console.warn('[Heinfinity Auth] Security settings snapshot warning:', secErr);
                 }
               );
             }
+          } else if (resolvedInitialProfile) {
+            setProfile(resolvedInitialProfile);
           }
           setLoading(false);
         },
         (error) => {
+          console.error(`[Heinfinity Auth] Live profile listener error on users/${fbUser.uid}:`, error);
+          if (resolvedInitialProfile) {
+            setProfile((prev) => prev || resolvedInitialProfile);
+          }
           setLoading(false);
-          handleFirestoreError(error, OperationType.GET, `users/${fbUser.uid}`);
         }
       );
     });
@@ -349,7 +646,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const remainingMin = Math.max(0, Math.ceil((timeoutMs - elapsed) / 60000));
       setMinutesUntilAutoLogout(remainingMin);
       if (elapsed >= timeoutMs) {
-        sessionStorage.removeItem('heinfinity_admin_pin_ok');
+        try {
+          sessionStorage.removeItem('heinfinity_admin_pin_ok');
+        } catch {
+          // Ignore
+        }
         setAdminPinVerified(false);
         signOut(auth).catch(() => undefined);
       }
@@ -364,10 +665,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
     try {
+      await authPersistenceReady;
+      await setPersistence(auth, browserLocalPersistence);
+      setLoading(true);
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      console.error('[Heinfinity Auth] signInWithPopup error:', err);
+      const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
-      if (!msg.includes('popup-closed-by-user')) {
+
+      // Mobile / strict popup-blocker fallback: use signInWithRedirect via first-party /__/auth/* proxy
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          console.info('[Heinfinity Auth] Popup blocked or unsupported; falling back to signInWithRedirect…');
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          console.error('[Heinfinity Auth] signInWithRedirect fallback error:', redirectErr);
+          setLoading(false);
+          setAuthError(
+            redirectErr instanceof Error ? redirectErr.message : 'Google redirect sign-in failed.'
+          );
+          return;
+        }
+      }
+
+      if (!auth.currentUser) {
+        setLoading(false);
+      }
+      if (
+        !msg.includes('popup-closed-by-user') &&
+        code !== 'auth/popup-closed-by-user' &&
+        code !== 'auth/cancelled-popup-request'
+      ) {
         setAuthError(msg);
       }
     }
@@ -376,7 +709,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = useCallback(async () => {
     setIsDemoSandbox(false);
     setPreviewRoleState('none');
-    sessionStorage.removeItem('heinfinity_admin_pin_ok');
+    try {
+      sessionStorage.removeItem('heinfinity_admin_pin_ok');
+    } catch {
+      // Ignore
+    }
     setAdminPinVerified(false);
     if (auth.currentUser) {
       await signOut(auth);
@@ -396,10 +733,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const enterDemoSandbox = useCallback((role: Exclude<PreviewRole, 'none'>) => {
-    setIsDemoSandbox(true);
-    setPreviewRoleState(role);
-  }, []);
+  const enterDemoSandbox = useCallback(
+    (role: Exclude<PreviewRole, 'none'>) => {
+      // Strictly Owner-only and only when Developer › Demo workspace is switched ON
+      if (!profile || profile.role !== 'owner' || !developerDemoEnabled) {
+        return;
+      }
+      setIsDemoSandbox(true);
+      setPreviewRoleState(role);
+    },
+    [profile, developerDemoEnabled]
+  );
 
   const exitDemoSandbox = useCallback(() => {
     setIsDemoSandbox(false);
@@ -414,7 +758,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       const hashed = await sha256Hex(pin.trim());
       if (hashed === securitySettings.adminPinHash) {
-        sessionStorage.setItem('heinfinity_admin_pin_ok', 'true');
+        try {
+          sessionStorage.setItem('heinfinity_admin_pin_ok', 'true');
+        } catch {
+          // Ignore
+        }
         setAdminPinVerified(true);
         return true;
       }
@@ -654,6 +1002,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         minutesUntilAutoLogout,
         userTimeZone,
         updateMyTimeZone,
+        language,
+        setLanguage,
+        myanmarDigits,
+        translationOverrides,
+        translationsVersion,
+        developerDemoEnabled,
         starterBundleLoaded,
         starterSeedProgress,
         dismissStarterSeedProgress,

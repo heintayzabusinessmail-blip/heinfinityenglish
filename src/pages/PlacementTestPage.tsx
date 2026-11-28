@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { doc, getDoc } from 'firebase/firestore';
 import {
   ArrowLeft,
@@ -33,6 +34,7 @@ import {
 } from '../utils/worldTime';
 
 export const PlacementTestPage: React.FC = () => {
+  const { t } = useTranslation();
   const { isDemoSandbox, setDemoData } = useAuth();
   const [questions, setQuestions] = useState<PlacementQuestion[]>(DEFAULT_PLACEMENT_QUESTIONS);
   const [step, setStep] = useState<'intro' | 'quiz' | 'contact' | 'result'>('intro');
@@ -148,13 +150,14 @@ export const PlacementTestPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#E0596F]">
-              Free Online CEFR Placement · A1 to C1
+              Heinfinity English · A1 – C1
             </div>
-            <h1 className="text-3xl sm:text-4xl font-bold mt-1">Heinfinity Placement Test</h1>
+            <h1 className="text-3xl sm:text-4xl font-bold mt-1">{t('public.placementTitle')}</h1>
+            <p className="text-sm text-[#6E6468] dark:text-neutral-300 mt-1">{t('public.placementSubtitle')}</p>
           </div>
           <Link to="/" className="hq-btn-ghost text-xs">
             <ArrowLeft className="w-4 h-4" />
-            Back to Courses
+            {t('common.back')}
           </Link>
         </div>
 
@@ -166,9 +169,7 @@ export const PlacementTestPage: React.FC = () => {
               <StatusChip label="Instant CEFR Result" tone="success" />
             </div>
             <p className="text-base text-[#1F1A1C] dark:text-neutral-200 leading-relaxed">
-              Not sure whether to join <strong>A1, A2, B1, B1+, B2, or IELTS C1</strong>? Complete our
-              30-question adaptive check (around 10 minutes) and get an instant level recommendation—plus
-              optional speaking voice-note review by Teacher Hein.
+              {t('public.placementSubtitle')}
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="p-4 rounded-2xl bg-[#FFF2EC] dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B]">
@@ -187,7 +188,7 @@ export const PlacementTestPage: React.FC = () => {
             <div className="flex flex-wrap gap-3 pt-2">
               <button type="button" onClick={() => setStep('quiz')} className="hq-btn-primary text-base px-6 py-3">
                 <ClipboardCheck className="w-5 h-5" />
-                Start Placement Test
+                {t('public.startPlacement')}
                 <ArrowRight className="w-4 h-4" />
               </button>
               <Link to="/trial" className="hq-btn-secondary text-sm py-3">

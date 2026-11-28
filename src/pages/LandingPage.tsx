@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
 import {
   ArrowRight,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { db } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
+import { LanguageSwitch } from '../components/LanguageSwitch';
 import { buildDemoDataset } from '../data/demoData';
 import {
   DEFAULT_FAQS,
@@ -97,15 +99,18 @@ function mergeLandingConfig(partial?: Partial<LandingPageConfig>): LandingPageCo
 
 export const LandingPage: React.FC = () => {
   const {
+    firebaseUser,
     effectiveProfile,
     effectiveRole,
+    ownerViewMode,
     loading,
     authError,
     signInWithGoogle,
-    enterDemoSandbox,
+    language,
     darkMode,
     toggleDarkMode,
   } = useAuth();
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const initialJoin = searchParams.get('join') || '';
@@ -225,20 +230,24 @@ export const LandingPage: React.FC = () => {
     };
   }, []);
 
-  // Auto-redirect authenticated users to their portal
+  // Auto-redirect authenticated users to their portal once onAuthStateChanged & users/{uid} finish
   useEffect(() => {
     if (!loading && effectiveProfile && effectiveRole) {
       const target =
-        effectiveRole === 'owner' || effectiveRole === 'admin'
-          ? '/admin'
-          : effectiveRole === 'teacher'
-          ? '/teach'
-          : effectiveRole === 'student' || effectiveRole === 'guardian'
-          ? '/app'
-          : '/pending';
+        effectiveRole === 'owner'
+          ? ownerViewMode === 'teacher'
+            ? '/teach'
+            : '/admin'
+          : effectiveRole === 'admin'
+            ? '/admin'
+            : effectiveRole === 'teacher'
+              ? '/teach'
+              : effectiveRole === 'student' || effectiveRole === 'guardian'
+                ? '/app'
+                : '/pending';
       navigate(target, { replace: true });
     }
-  }, [loading, effectiveProfile, effectiveRole, navigate]);
+  }, [loading, effectiveProfile, effectiveRole, ownerViewMode, navigate]);
 
   const handleJoinAndSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -322,8 +331,8 @@ export const LandingPage: React.FC = () => {
       )}
 
       {/* SECTION 1: STRICT 3-ZONE STICKY TOP NAVIGATION */}
-      <header className="sticky top-0 z-40 h-[72px] bg-[#FAF5F4]/92 dark:bg-[#141113]/92 backdrop-blur-md border-b border-[#EFE5E3] dark:border-[#2E272B]">
-        <div className="max-w-[1200px] h-full mx-auto px-5 sm:px-8 flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-40 min-h-[72px] bg-[#FAF5F4]/92 dark:bg-[#141113]/92 backdrop-blur-md border-b border-[#EFE5E3] dark:border-[#2E272B]">
+        <div className="max-w-[1200px] min-h-[72px] mx-auto px-4 sm:px-8 flex items-center justify-between gap-4 sm:gap-6">
           {/* Zone 1: Wordmark */}
           <Link
             to="/"
@@ -335,49 +344,50 @@ export const LandingPage: React.FC = () => {
           {/* Zone 2: 5 Single-Line Links */}
           <nav
             aria-label="Main navigation"
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-[#5C5256] dark:text-[#C4B9BD]"
+            className="hidden md:flex items-center gap-6 text-sm font-medium text-[#5C5256] dark:text-[#C4B9BD]"
           >
             <a
               href="#courses"
               className="whitespace-nowrap shrink-0 hover:text-[#1F1A1C] dark:hover:text-white transition-colors"
             >
-              Courses
+              {t('nav.courses')}
             </a>
             <a
               href="#method"
               className="whitespace-nowrap shrink-0 hover:text-[#1F1A1C] dark:hover:text-white transition-colors"
             >
-              Method
+              {t('nav.method')}
             </a>
             <a
               href="#results"
               className="whitespace-nowrap shrink-0 hover:text-[#1F1A1C] dark:hover:text-white transition-colors"
             >
-              Results
+              {t('nav.results')}
             </a>
             <a
               href="#pricing"
               className="whitespace-nowrap shrink-0 hover:text-[#1F1A1C] dark:hover:text-white transition-colors"
             >
-              Pricing
+              {t('nav.pricing')}
             </a>
             <button
               type="button"
               onClick={scrollToSignIn}
               className="whitespace-nowrap shrink-0 hover:text-[#8A1F31] dark:hover:text-[#E0596F] transition-colors cursor-pointer"
             >
-              Sign in
+              {t('nav.signIn')}
             </button>
           </nav>
 
-          {/* Zone 3: Single Primary CTA + Mobile Toggle */}
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Zone 3: Language Switch + Single Primary CTA + Mobile Toggle */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <LanguageSwitch compact />
             <Link
               to="/placement"
-              className="hq-btn-primary text-xs sm:text-sm py-2.5 px-4 whitespace-nowrap shrink-0"
+              className="hq-btn-primary text-xs sm:text-sm py-2.5 px-3.5 sm:px-4 whitespace-nowrap shrink-0"
             >
-              Take free test
-              <ArrowRight className="w-4 h-4" />
+              {t('landing.takeFreeTest')}
+              <ArrowRight className="w-4 h-4 shrink-0" />
             </Link>
             <button
               type="button"
@@ -394,11 +404,11 @@ export const LandingPage: React.FC = () => {
         {mobileNavOpen && (
           <div className="md:hidden bg-white dark:bg-[#1B171A] border-b border-[#EFE5E3] dark:border-[#2E272B] px-5 py-4 space-y-2 shadow-lg">
             {[
-              { href: '#courses', label: 'Courses & Schedules' },
-              { href: '#method', label: 'The Method' },
-              { href: '#results', label: 'Student Results' },
-              { href: '#pricing', label: 'Tuition & Tracks' },
-              { href: '#faq', label: 'Common Questions' },
+              { href: '#courses', label: t('landing.coursesKicker') },
+              { href: '#method', label: t('landing.methodKicker') },
+              { href: '#results', label: t('nav.results') },
+              { href: '#pricing', label: t('landing.pricingKicker') },
+              { href: '#faq', label: t('landing.faqKicker') },
             ].map((item) => (
               <a
                 key={item.href}
@@ -409,20 +419,26 @@ export const LandingPage: React.FC = () => {
                 {item.label}
               </a>
             ))}
-            <div className="pt-2 flex flex-wrap gap-2">
+            <div className="pt-2 flex items-center justify-between gap-2 pb-1">
+              <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                {t('common.language')}
+              </span>
+              <LanguageSwitch compact />
+            </div>
+            <div className="pt-1 flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={scrollToSignIn}
                 className="hq-btn-secondary text-xs flex-1"
               >
-                Student / Staff Sign in
+                {t('landing.studentStaffSignIn')}
               </button>
               <Link
                 to="/trial"
                 onClick={() => setMobileNavOpen(false)}
                 className="hq-btn-ghost text-xs flex-1"
               >
-                Book free trial
+                {t('landing.bookFreeTrial')}
               </Link>
             </div>
           </div>
@@ -430,55 +446,57 @@ export const LandingPage: React.FC = () => {
       </header>
 
       <main className="max-w-[1200px] mx-auto px-5 sm:px-8">
-        {/* SECTION 2: HERO (2-COLUMN SPLIT, ITEMS-STRETCH) */}
+        {/* SECTION 2: HERO (2-COLUMN SPLIT, BALANCED VERTICAL ALIGNMENT) */}
         <section className="pt-10 sm:pt-14 pb-12 sm:pb-16">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
             {/* Left Copy & Conversion Column */}
-            <div className="lg:col-span-7 flex flex-col justify-between space-y-8">
-              <div className="space-y-5">
+            <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
+              <div className="space-y-4">
                 <p className="text-xs sm:text-[13px] font-medium text-[#8A1F31] dark:text-[#E0596F] tracking-wide">
-                  {landing.heroKicker}
+                  {language === 'my' ? t('landing.heroKicker') : landing.heroKicker}
                 </p>
 
-                <h1 className="font-heading text-4xl sm:text-5xl lg:text-[56px] font-bold leading-[1.06] tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] [text-wrap:balance]">
-                  {landing.heroHeadline}{' '}
+                <h1 className="font-heading text-4xl sm:text-5xl lg:text-[54px] font-bold leading-[1.08] tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] [text-wrap:balance]">
+                  {language === 'my' ? t('landing.heroHeadline') : landing.heroHeadline}{' '}
                   <span className="block mt-1 text-[#8A1F31] dark:text-[#E0596F]">
-                    <span className="hq-gold-underline">{landing.heroHighlight}</span>
+                    <span className="hq-gold-underline">
+                      {language === 'my' ? t('landing.heroHighlight') : landing.heroHighlight}
+                    </span>
                   </span>
                 </h1>
 
                 <p className="text-base sm:text-[17px] text-[#5C5256] dark:text-[#C5B8BC] max-w-[58ch] leading-relaxed">
-                  {landing.heroSubheadline}
+                  {language === 'my' ? t('landing.heroSubheadline') : landing.heroSubheadline}
                 </p>
 
                 {/* Primary & Secondary Conversion Actions */}
                 <div className="flex flex-wrap items-center gap-3 pt-1">
                   <Link to="/placement" className="hq-btn-primary text-sm sm:text-[15px] py-3 px-5">
-                    <ClipboardCheck className="w-4 h-4" />
-                    {landing.heroPrimaryCtaLabel}
+                    <ClipboardCheck className="w-4 h-4 shrink-0" />
+                    {language === 'my' ? t('landing.heroPrimaryCta') : landing.heroPrimaryCtaLabel}
                   </Link>
                   <Link to="/trial" className="hq-btn-secondary text-sm sm:text-[15px] py-3 px-5">
-                    <Calendar className="w-4 h-4 text-[#8A1F31] dark:text-[#E0596F]" />
-                    {landing.heroSecondaryCtaLabel}
+                    <Calendar className="w-4 h-4 text-[#8A1F31] dark:text-[#E0596F] shrink-0" />
+                    {language === 'my' ? t('landing.heroSecondaryCta') : landing.heroSecondaryCtaLabel}
                   </Link>
                 </div>
               </div>
 
-              {/* Returning Student / Teacher Sign-in & Demo Access Strip */}
+              {/* Returning Student / Teacher Sign-in Strip (clean, no public demo links) */}
               <div
                 id="signin"
                 className="rounded-2xl bg-white dark:bg-[#1E191C] border border-[#EFE5E3] dark:border-[#2E272B] p-5 space-y-3.5 shadow-[0_4px_20px_rgba(31,26,28,0.04)]"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-medium text-[#5C5256] dark:text-[#C4B9BD]">
-                    Already enrolled or teaching? Open your portal:
+                    {t('landing.alreadyEnrolled')}
                   </div>
                   <button
                     type="button"
                     onClick={() => setSignInPanelOpen((v) => !v)}
                     className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F] hover:underline cursor-pointer"
                   >
-                    {signInPanelOpen ? 'Hide class join code' : 'Have a class join code?'}
+                    {signInPanelOpen ? t('landing.hideJoinCode') : t('landing.haveJoinCode')}
                   </button>
                 </div>
 
@@ -486,14 +504,17 @@ export const LandingPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={signInWithGoogle}
+                    disabled={Boolean(firebaseUser && loading)}
                     className="hq-btn-primary text-xs sm:text-sm py-2.5 px-4"
                   >
-                    <GraduationCap className="w-4 h-4" />
-                    Sign in with Google
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <GraduationCap className="w-4 h-4 shrink-0" />
+                    {firebaseUser && loading
+                      ? t('landing.openingPortal')
+                      : t('landing.signInWithGoogle')}
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                   </button>
                   <Link to="/enroll" className="hq-btn-ghost text-xs sm:text-sm py-2.5">
-                    Enroll directly →
+                    {t('landing.enrollDirectly')}
                   </Link>
                 </div>
 
@@ -512,7 +533,7 @@ export const LandingPage: React.FC = () => {
                       htmlFor="landing-join-code"
                       className="block text-xs text-[#6E6468] dark:text-[#A89CA0]"
                     >
-                      Enter your teacher’s class code, then sign in with Google:
+                      {t('landing.enterJoinCodePrompt')}
                     </label>
                     <div className="flex flex-col sm:flex-row gap-2">
                       <div className="relative flex-1">
@@ -522,48 +543,22 @@ export const LandingPage: React.FC = () => {
                           type="text"
                           value={joinCodeInput}
                           onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                          placeholder="e.g. B2-EVE-4M9P"
+                          placeholder={t('landing.joinCodePlaceholder')}
                           className="hq-input pl-10 font-mono uppercase tracking-wider text-xs"
                         />
                       </div>
                       <button type="submit" className="hq-btn-secondary text-xs">
-                        Join class
+                        {t('landing.joinClassBtn')}
                       </button>
                     </div>
                   </form>
                 )}
-
-                <div className="pt-2.5 border-t border-[#EFE5E3]/80 dark:border-[#2E272B] flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#6E6468] dark:text-[#A89CA0]">
-                  <span>Try live demo workspace:</span>
-                  {(
-                    [
-                      ['owner', '/admin', 'School owner'],
-                      ['teacher', '/teach', 'Teacher'],
-                      ['student', '/app', 'Student'],
-                      ['guardian', '/app', 'Parent'],
-                    ] as const
-                  ).map(([role, path, label], idx) => (
-                    <React.Fragment key={role}>
-                      {idx > 0 && <span aria-hidden="true">·</span>}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          enterDemoSandbox(role);
-                          navigate(path);
-                        }}
-                        className="font-medium text-[#8A1F31] dark:text-[#E0596F] hover:underline cursor-pointer"
-                      >
-                        {label}
-                      </button>
-                    </React.Fragment>
-                  ))}
-                </div>
               </div>
             </div>
 
             {/* Right Portrait Column */}
             <div className="lg:col-span-5 flex">
-              <div className="w-full rounded-3xl overflow-hidden bg-[#261E21] border border-[#EFE5E3] dark:border-[#2E272B] shadow-[0_14px_40px_rgba(31,26,28,0.12)] relative min-h-[420px] sm:min-h-[480px]">
+              <div className="w-full rounded-3xl overflow-hidden bg-[#261E21] border border-[#EFE5E3] dark:border-[#2E272B] shadow-[0_14px_40px_rgba(31,26,28,0.12)] relative min-h-[380px] sm:min-h-[440px]">
                 <img
                   src={heroImgSrc}
                   alt="Teacher Hein, Founder of Heinfinity English"
@@ -612,10 +607,10 @@ export const LandingPage: React.FC = () => {
         <section className="py-16 sm:py-20 space-y-10">
           <div className="max-w-2xl space-y-2.5">
             <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
-              Who we teach
+              {t('landing.whoWeTeachKicker')}
             </p>
             <h2 className="font-heading text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] [text-wrap:balance]">
-              Built for learners who understand grammar, yet want to speak smoothly
+              {t('landing.whoWeTeachHeading')}
             </h2>
           </div>
 
@@ -623,21 +618,21 @@ export const LandingPage: React.FC = () => {
             {[
               {
                 num: '01',
-                title: 'Working professionals',
-                meta: 'Meetings · Interviews · International teams',
-                body: 'Present ideas clearly in English calls, write concise work emails, and stop translating sentence by sentence in your head.',
+                title: t('landing.pathway1Title'),
+                meta: t('landing.pathway1Meta'),
+                body: t('landing.pathway1Body'),
               },
               {
                 num: '02',
-                title: 'University & IELTS candidates',
-                meta: 'Band 6.5 – 8.0 · Academic speaking & writing',
-                body: 'Practice real speaking cues and Task 1 / Task 2 essays with written rubric feedback and timed mock exams before test day.',
+                title: t('landing.pathway2Title'),
+                meta: t('landing.pathway2Meta'),
+                body: t('landing.pathway2Body'),
               },
               {
                 num: '03',
-                title: 'Everyday speakers worldwide',
-                meta: 'Myanmar · Thailand · Japan · Singapore · Abroad',
-                body: 'Whether you live in Yangon or study abroad, join warm small-group rooms automatically synced to your own local clock.',
+                title: t('landing.pathway3Title'),
+                meta: t('landing.pathway3Meta'),
+                body: t('landing.pathway3Body'),
               },
             ].map((track) => (
               <div key={track.num} className="space-y-3">
@@ -664,10 +659,10 @@ export const LandingPage: React.FC = () => {
             <div className="lg:col-span-6 space-y-6">
               <div className="space-y-2.5">
                 <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
-                  The Heinfinity Method
+                  {t('landing.methodKicker')}
                 </p>
                 <h2 className="font-heading text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] [text-wrap:balance]">
-                  Four simple steps from quiet reading to confident speaking
+                  {t('landing.methodHeading')}
                 </h2>
               </div>
 
@@ -692,23 +687,23 @@ export const LandingPage: React.FC = () => {
               {[
                 {
                   step: '01',
-                  title: 'Check your exact CEFR level in 10 minutes',
-                  desc: 'Take our free online grammar, vocabulary, reading, and optional speaking placement test—with instant A1 to C1 placement.',
+                  title: t('landing.methodStep1Title'),
+                  desc: t('landing.methodStep1Desc'),
                 },
                 {
                   step: '02',
-                  title: 'Meet Teacher Hein in a free 20-minute trial',
-                  desc: 'Experience our speaking-first classroom style, hear your pronunciation notes, and pick a class schedule in your local time.',
+                  title: t('landing.methodStep2Title'),
+                  desc: t('landing.methodStep2Desc'),
                 },
                 {
                   step: '03',
-                  title: 'Speak in every live session (max 6 learners)',
-                  desc: 'No crowded 40-person webinars. Every learner gets real speaking turns, gentle correction, and guided Cambridge Empower lessons.',
+                  title: t('landing.methodStep3Title'),
+                  desc: t('landing.methodStep3Desc'),
                 },
                 {
                   step: '04',
-                  title: 'Practice 15 minutes a day & track real mastery',
-                  desc: 'Finish short 4-skill exercises, review recordings, earn unit feedback, and graduate with a verifiable Heinfinity certificate.',
+                  title: t('landing.methodStep4Title'),
+                  desc: t('landing.methodStep4Desc'),
                 },
               ].map((item) => (
                 <div key={item.step} className="py-5 first:pt-0 last:pb-0 flex gap-5">
@@ -737,13 +732,13 @@ export const LandingPage: React.FC = () => {
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
             <div className="space-y-2">
               <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
-                Courses &amp; schedules
+                {t('landing.coursesKicker')}
               </p>
               <h2 className="font-heading text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF]">
-                Structured classes from Beginner A1 to Advanced C1
+                {t('landing.coursesHeading')}
               </h2>
               <p className="text-sm text-[#5C5256] dark:text-[#B9AEB2]">
-                Every class time converts automatically to your country and city. Tuition shown transparently in MMK.
+                {t('landing.coursesSubheading')}
               </p>
             </div>
 
@@ -756,7 +751,7 @@ export const LandingPage: React.FC = () => {
                   selectedLevel === 'ALL' ? 'hq-segmented-tab-active' : ''
                 }`}
               >
-                All levels
+                {t('landing.allLevels')}
               </button>
               {levels.map((lvl) => (
                 <button
@@ -848,7 +843,7 @@ export const LandingPage: React.FC = () => {
                         to={`/enroll?course=${encodeURIComponent(course.id)}`}
                         className="inline-flex items-center gap-1 text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] hover:text-[#8A1F31] dark:hover:text-[#E0596F] transition-colors"
                       >
-                        Join course
+                        {t('landing.joinCourse')}
                         <ArrowRight className="w-3.5 h-3.5" />
                       </Link>
                     </div>
@@ -859,28 +854,28 @@ export const LandingPage: React.FC = () => {
           </div>
         </section>
 
-        {/* SECTION 7: INSIDE THE STUDENT HUB & PORTAL SHOWCASE */}
+        {/* SECTION 7: INSIDE THE STUDENT HUB & PORTAL SHOWCASE (No public demo link) */}
         {landing.showPracticeShowcase && (
           <section className="py-16 sm:py-20 border-t border-[#E6DAD6] dark:border-[#2E272B]">
             <div className="rounded-3xl bg-[#FFF2EC] dark:bg-[#1E181B] border border-[#EFE5E3] dark:border-[#2E272B] p-6 sm:p-10 lg:p-12">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
                 <div className="lg:col-span-6 space-y-5">
                   <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
-                    Inside Heinfinity English
+                    {t('landing.insideKicker')}
                   </p>
                   <h2 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] [text-wrap:balance]">
-                    One calm student portal for lessons, homework, and progress
+                    {t('landing.insideHeading')}
                   </h2>
                   <p className="text-sm sm:text-[15px] text-[#5C5256] dark:text-[#C5B8BC] leading-relaxed">
-                    No scattered chat links or lost PDFs. Every enrolled learner gets a personal workspace that keeps classes, practice quizzes, grades, and certificates in one tidy place.
+                    {t('landing.insideBody')}
                   </p>
 
                   <ul className="space-y-3 text-sm text-[#1F1A1C] dark:text-[#EDE6E8]">
                     {[
-                      '4-skill interactive drills (Reading, Listening, Grammar, Writing & Speaking audio)',
-                      'Local-time class calendar with 1-click Google Calendar & .ics reminders',
-                      'Detailed unit mastery scores and direct teacher comments on every assignment',
-                      'Optional read-only Parent view and QR-verifiable completion certificates',
+                      t('landing.insideBullet1'),
+                      t('landing.insideBullet2'),
+                      t('landing.insideBullet3'),
+                      t('landing.insideBullet4'),
                     ].map((line) => (
                       <li key={line} className="flex items-start gap-2.5">
                         <Check className="w-4 h-4 text-[#8A1F31] dark:text-[#E0596F] shrink-0 mt-0.5" />
@@ -890,20 +885,13 @@ export const LandingPage: React.FC = () => {
                   </ul>
 
                   <div className="pt-2 flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        enterDemoSandbox('student');
-                        navigate('/app');
-                      }}
-                      className="hq-btn-primary text-xs sm:text-sm"
-                    >
-                      Explore Student Portal Demo
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
+                    <Link to="/enroll" className="hq-btn-primary text-xs sm:text-sm">
+                      {t('landing.enrollDirectly').replace(/\s*→$/, '')}
+                      <ArrowRight className="w-4 h-4 shrink-0" />
+                    </Link>
                     <Link to="/verify" className="hq-btn-ghost text-xs sm:text-sm">
-                      <Award className="w-4 h-4 text-[#8A1F31] dark:text-[#E0596F]" />
-                      Verify a certificate
+                      <Award className="w-4 h-4 text-[#8A1F31] dark:text-[#E0596F] shrink-0" />
+                      {t('landing.verifyCertificate')}
                     </Link>
                   </div>
                 </div>
@@ -946,7 +934,7 @@ export const LandingPage: React.FC = () => {
                 />
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
-                    Meet your teacher
+                    {t('landing.meetYourTeacher')}
                   </p>
                   <h2 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] [text-wrap:balance]">
                     {landing.aboutTitle}
@@ -954,7 +942,7 @@ export const LandingPage: React.FC = () => {
                 </div>
               </div>
               <p className="text-sm font-medium text-[#8A1F31] dark:text-[#E0596F]">
-                Philosophy: “Say it out loud.”
+                {t('landing.philosophy')}
               </p>
               {((landing.aboutLanguages && landing.aboutLanguages.length > 0) ||
                 (landing.aboutTrialTimes && landing.aboutTrialTimes.length > 0)) && (
@@ -962,7 +950,7 @@ export const LandingPage: React.FC = () => {
                   {landing.aboutLanguages && landing.aboutLanguages.length > 0 && (
                     <div>
                       <span className="font-semibold text-[#6E6468] dark:text-[#A89CA0]">
-                        Languages:
+                        {t('landing.languagesLabel')}:
                       </span>{' '}
                       <span className="font-medium text-[#1F1A1C] dark:text-[#F4EDEF]">
                         {landing.aboutLanguages.join(' · ')}
@@ -972,7 +960,7 @@ export const LandingPage: React.FC = () => {
                   {landing.aboutTrialTimes && landing.aboutTrialTimes.length > 0 && (
                     <div>
                       <span className="font-semibold text-[#6E6468] dark:text-[#A89CA0]">
-                        Trial lesson availability:
+                        {t('landing.trialAvailabilityLabel')}:
                       </span>
                       <div className="mt-1 flex flex-wrap gap-1.5">
                         {landing.aboutTrialTimes.map((slotLabel) => (
@@ -1015,10 +1003,10 @@ export const LandingPage: React.FC = () => {
           >
             <div className="max-w-2xl space-y-2">
               <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
-                Student &amp; parent stories
+                {t('landing.storiesKicker')}
               </p>
               <h2 className="font-heading text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF]">
-                Real progress from learners across Myanmar and abroad
+                {t('landing.storiesHeading')}
               </h2>
             </div>
 
@@ -1058,13 +1046,13 @@ export const LandingPage: React.FC = () => {
           >
             <div className="max-w-2xl space-y-2.5">
               <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
-                Tuition &amp; tracks
+                {t('landing.pricingKicker')}
               </p>
               <h2 className="font-heading text-2xl sm:text-3xl lg:text-4xl font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF]">
-                {landing.pricingHeading}
+                {language === 'my' ? t('landing.pricingHeading') : landing.pricingHeading}
               </h2>
               <p className="text-sm text-[#5C5256] dark:text-[#B9AEB2] leading-relaxed">
-                {landing.pricingSubheading}
+                {language === 'my' ? t('landing.pricingSubheading') : landing.pricingSubheading}
               </p>
             </div>
 
@@ -1131,7 +1119,7 @@ export const LandingPage: React.FC = () => {
 
             <div className="text-xs text-[#6E6468] dark:text-[#A89CA0] pt-1">
               <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                Accepted payment methods:{' '}
+                {t('landing.acceptedPaymentMethods')}:{' '}
               </span>
               {paymentSummaryText}
             </div>
@@ -1149,13 +1137,13 @@ export const LandingPage: React.FC = () => {
               <div className="lg:col-span-5 rounded-3xl bg-[#8A1F31] text-white p-7 sm:p-9 flex flex-col justify-between gap-8">
                 <div className="space-y-4">
                   <p className="text-xs font-semibold uppercase tracking-widest text-[#FFD23F]">
-                    Start today · Zero obligation
+                    {t('landing.startTodayKicker')}
                   </p>
                   <h2 className="font-heading text-2xl sm:text-3xl font-bold leading-tight [text-wrap:balance]">
-                    Not sure which class fits your level?
+                    {t('landing.notSureHeading')}
                   </h2>
                   <p className="text-sm text-white/85 leading-relaxed">
-                    Take our free 10-minute placement test for an immediate CEFR recommendation, or book a friendly 20-minute trial call with Teacher Hein.
+                    {t('landing.notSureBody')}
                   </p>
                 </div>
 
@@ -1164,15 +1152,15 @@ export const LandingPage: React.FC = () => {
                     to="/placement"
                     className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white text-[#8A1F31] font-semibold text-sm py-3 px-4 hover:bg-[#FFF2EC] transition-colors"
                   >
-                    <ClipboardCheck className="w-4 h-4" />
-                    Take free 10-minute level test
+                    <ClipboardCheck className="w-4 h-4 shrink-0" />
+                    {t('landing.take10MinTest')}
                   </Link>
                   <Link
                     to="/trial"
                     className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white/12 border border-white/25 text-white font-semibold text-sm py-3 px-4 hover:bg-white/20 transition-colors"
                   >
-                    <Calendar className="w-4 h-4 text-[#FFD23F]" />
-                    Book a free 20-minute trial class
+                    <Calendar className="w-4 h-4 text-[#FFD23F] shrink-0" />
+                    {t('landing.book20MinTrial')}
                   </Link>
                   <a
                     href={landing.telegramUrl}
@@ -1180,9 +1168,9 @@ export const LandingPage: React.FC = () => {
                     rel="noopener noreferrer"
                     className="w-full inline-flex items-center justify-center gap-2 text-xs font-medium text-white/90 hover:text-[#FFD23F] pt-2 transition-colors"
                   >
-                    <MessageCircle className="w-4 h-4" />
-                    Or chat on {landing.telegramLabel}
-                    <ArrowUpRight className="w-3.5 h-3.5" />
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    {t('landing.orChatOn')} {landing.telegramLabel}
+                    <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
                   </a>
                 </div>
               </div>
@@ -1195,27 +1183,29 @@ export const LandingPage: React.FC = () => {
                       <CheckCircle2 className="w-6 h-6" />
                     </div>
                     <h3 className="font-heading text-xl font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                      Message received — thank you!
+                      {t('landing.inquiryThanksTitle')}
                     </h3>
                     <p className="text-sm text-[#5C5256] dark:text-[#B9AEB2] max-w-md mx-auto">
-                      Teacher Hein’s admissions team has your question and your local time zone ({getCityLabelForTimeZone(visitorLocation.timeZone)}). We will reply shortly on Telegram or phone.
+                      {t('landing.inquiryThanksBody', {
+                        city: getCityLabelForTimeZone(visitorLocation.timeZone),
+                      })}
                     </p>
                     <button
                       type="button"
                       onClick={() => setInqDone(false)}
                       className="hq-btn-secondary text-xs mt-2"
                     >
-                      Send another question
+                      {t('landing.sendAnotherQuestion')}
                     </button>
                   </div>
                 ) : (
                   <form onSubmit={handleQuickInquiry} className="space-y-4">
                     <div className="space-y-1">
                       <h3 className="font-heading text-xl font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                        Ask a quick question or request a callback
+                        {t('landing.askQuickQuestionTitle')}
                       </h3>
                       <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
-                        Leave your contact details and goal. We will reply with the best matching cohort and schedule in your local time.
+                        {t('landing.askQuickQuestionSub')}
                       </p>
                     </div>
 
@@ -1225,7 +1215,7 @@ export const LandingPage: React.FC = () => {
                           htmlFor="inq-name"
                           className="block text-xs font-semibold text-[#1F1A1C] dark:text-[#EDE6E8] mb-1"
                         >
-                          Your name *
+                          {t('landing.yourName')} *
                         </label>
                         <input
                           id="inq-name"
@@ -1242,7 +1232,7 @@ export const LandingPage: React.FC = () => {
                           htmlFor="inq-contact"
                           className="block text-xs font-semibold text-[#1F1A1C] dark:text-[#EDE6E8] mb-1"
                         >
-                          Phone or Telegram *
+                          {t('landing.phoneOrTelegram')} *
                         </label>
                         <input
                           id="inq-contact"
@@ -1259,7 +1249,7 @@ export const LandingPage: React.FC = () => {
                     <CountryTimeZoneSelector
                       value={visitorLocation}
                       onChange={setVisitorLocation}
-                      label="Your country & time zone"
+                      label={t('landing.countryAndTimezone')}
                       compact
                     />
 
@@ -1268,14 +1258,14 @@ export const LandingPage: React.FC = () => {
                         htmlFor="inq-goal"
                         className="block text-xs font-semibold text-[#1F1A1C] dark:text-[#EDE6E8] mb-1"
                       >
-                        Question or learning goal
+                        {t('landing.questionOrGoal')}
                       </label>
                       <textarea
                         id="inq-goal"
                         rows={3}
                         value={inqGoal}
                         onChange={(e) => setInqGoal(e.target.value)}
-                        placeholder="e.g. I want to join Empower B2 evening class or prepare for IELTS Band 7."
+                        placeholder={t('landing.questionPlaceholder')}
                         className="hq-input text-sm"
                       />
                     </div>
@@ -1292,7 +1282,7 @@ export const LandingPage: React.FC = () => {
                       className="hq-btn-primary text-sm"
                     >
                       <Send className="w-4 h-4" />
-                      {inqSubmitting ? 'Sending...' : 'Send inquiry'}
+                      {inqSubmitting ? t('landing.sending') : t('landing.sendInquiry')}
                     </button>
                   </form>
                 )}
@@ -1310,18 +1300,18 @@ export const LandingPage: React.FC = () => {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12">
               <div className="lg:col-span-4 space-y-2">
                 <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
-                  Common questions
+                  {t('landing.faqKicker')}
                 </p>
                 <h2 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF]">
-                  Everything you want to know before joining
+                  {t('landing.faqHeading')}
                 </h2>
                 <p className="text-sm text-[#5C5256] dark:text-[#B9AEB2] pt-1">
-                  Still unsure?{' '}
+                  {t('landing.stillUnsure')}{' '}
                   <Link
                     to="/guide"
                     className="font-medium text-[#8A1F31] dark:text-[#E0596F] hover:underline"
                   >
-                    Read the full guide →
+                    {t('landing.readFullGuide')}
                   </Link>
                 </p>
               </div>
@@ -1367,38 +1357,38 @@ export const LandingPage: React.FC = () => {
                 Heinfinity <span className="text-[#8A1F31] dark:text-[#E0596F]">English</span>
               </div>
               <p className="text-xs text-[#6E6468] dark:text-[#A89CA0] leading-relaxed max-w-xs">
-                Say it out loud. Small live online English classes from Beginner (A1) to Advanced (C1) for learners in Myanmar and worldwide.
+                {t('landing.footerTagline')}
               </p>
             </div>
 
             <div className="space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-[#6E6468] dark:text-[#A89CA0]">
-                Get started
+                {t('landing.footerGetStarted')}
               </div>
               <ul className="space-y-1.5 text-xs text-[#3E373A] dark:text-[#D1C6CA]">
                 <li>
                   <Link to="/placement" className="hover:text-[#8A1F31] dark:hover:text-[#E0596F]">
-                    Free 10-min level test
+                    {t('nav.freeLevelTest')}
                   </Link>
                 </li>
                 <li>
                   <Link to="/trial" className="hover:text-[#8A1F31] dark:hover:text-[#E0596F]">
-                    Book a free trial class
+                    {t('landing.bookFreeTrial')}
                   </Link>
                 </li>
                 <li>
                   <Link to="/enroll" className="hover:text-[#8A1F31] dark:hover:text-[#E0596F]">
-                    Course enrollment
+                    {t('landing.courseEnrollment')}
                   </Link>
                 </li>
                 <li>
                   <Link to="/verify" className="hover:text-[#8A1F31] dark:hover:text-[#E0596F]">
-                    Verify a certificate
+                    {t('landing.verifyCertificate')}
                   </Link>
                 </li>
                 <li>
                   <Link to="/guide" className="hover:text-[#8A1F31] dark:hover:text-[#E0596F]">
-                    How Heinfinity works
+                    {t('landing.howItWorks')}
                   </Link>
                 </li>
               </ul>
@@ -1406,7 +1396,7 @@ export const LandingPage: React.FC = () => {
 
             <div className="space-y-2">
               <div className="text-xs font-semibold uppercase tracking-wider text-[#6E6468] dark:text-[#A89CA0]">
-                Community &amp; contact
+                {t('landing.footerCommunity')}
               </div>
               <ul className="space-y-1.5 text-xs text-[#3E373A] dark:text-[#D1C6CA]">
                 <li>
@@ -1444,24 +1434,27 @@ export const LandingPage: React.FC = () => {
 
             <div className="space-y-2.5">
               <div className="text-xs font-semibold uppercase tracking-wider text-[#6E6468] dark:text-[#A89CA0]">
-                Display &amp; legal
+                {t('landing.footerDisplayLegal')}
               </div>
               <div className="flex flex-col items-start gap-2 text-xs text-[#3E373A] dark:text-[#D1C6CA]">
-                <button
-                  type="button"
-                  onClick={toggleDarkMode}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FAF5F4] dark:bg-[#221D20] hover:border-[#8A1F31]/40 transition-colors cursor-pointer"
-                >
-                  {darkMode ? <Sun className="w-3.5 h-3.5 text-[#FFD23F]" /> : <Moon className="w-3.5 h-3.5 text-[#8A1F31]" />}
-                  <span>{darkMode ? 'Light mode' : 'Dark mode'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={toggleDarkMode}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FAF5F4] dark:bg-[#221D20] hover:border-[#8A1F31]/40 transition-colors cursor-pointer"
+                  >
+                    {darkMode ? <Sun className="w-3.5 h-3.5 text-[#FFD23F]" /> : <Moon className="w-3.5 h-3.5 text-[#8A1F31]" />}
+                    <span>{darkMode ? t('common.lightMode') : t('common.darkMode')}</span>
+                  </button>
+                  <LanguageSwitch compact />
+                </div>
                 <div className="flex items-center gap-3 pt-1">
                   <button
                     type="button"
                     onClick={() => setLegalModal('privacy')}
                     className="hover:text-[#8A1F31] dark:hover:text-[#E0596F] cursor-pointer"
                   >
-                    Privacy Policy
+                    {t('landing.privacyPolicy')}
                   </button>
                   <span aria-hidden="true">·</span>
                   <button
@@ -1469,7 +1462,7 @@ export const LandingPage: React.FC = () => {
                     onClick={() => setLegalModal('terms')}
                     className="hover:text-[#8A1F31] dark:hover:text-[#E0596F] cursor-pointer"
                   >
-                    Terms of Service
+                    {t('landing.termsOfService')}
                   </button>
                 </div>
               </div>
@@ -1477,8 +1470,12 @@ export const LandingPage: React.FC = () => {
           </div>
 
           <div className="pt-6 border-t border-[#EFE5E3] dark:border-[#2E272B] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-[#6E6468] dark:text-[#968B8F]">
-            <span>© {new Date().getFullYear()} Heinfinity English. All rights reserved.</span>
-            <span>School time zone: {getCityLabelForTimeZone(schoolTimeZone)} ({schoolTimeZone})</span>
+            <span>
+              © {new Date().getFullYear()} Heinfinity English. {t('landing.allRightsReserved')}
+            </span>
+            <span>
+              {t('landing.schoolTimeZone')}: {getCityLabelForTimeZone(schoolTimeZone)} ({schoolTimeZone})
+            </span>
           </div>
         </div>
       </footer>
@@ -1497,12 +1494,14 @@ export const LandingPage: React.FC = () => {
           >
             <div className="px-6 py-4 border-b border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between gap-3">
               <h3 className="font-heading text-lg font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                {legalModal === 'privacy' ? 'Privacy Policy' : 'Terms of Service'}
+                {legalModal === 'privacy'
+                  ? t('landing.privacyPolicy')
+                  : t('landing.termsOfService')}
               </h3>
               <button
                 type="button"
                 onClick={() => setLegalModal(null)}
-                aria-label="Close"
+                aria-label={t('common.close')}
                 className="w-8 h-8 rounded-lg hover:bg-[#FAF5F4] dark:hover:bg-white/10 flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />

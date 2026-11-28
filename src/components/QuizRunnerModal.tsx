@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
   ArrowLeft,
@@ -270,6 +271,8 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   onSubmitAttempt,
   studentSeed = 'student',
 }) => {
+  const { t, i18n } = useTranslation();
+  const isMy = i18n.language === 'my';
   const storageKey = `hq_quiz_autosave_${quiz.id}`;
   const isPractice = (quiz.mode || 'practice') === 'practice';
   const onePerPage = quiz.displayMode === 'one_per_page';
@@ -779,6 +782,12 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                 </span>
               )}
             </p>
+            {/* Subtle Myanmar helper line under English question instructions when Myanmar is selected */}
+            {isMy && (
+              <p className="text-[11px] text-[#8A1F31]/85 dark:text-[#FF9EB0]/85 leading-relaxed">
+                {t(`quiz.instructions.${norm}`, { defaultValue: '' })}
+              </p>
+            )}
             {norm === 'error_correction' && q.wrongSegment && (
               <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
                 Spot &amp; fix the underlined/mistaken part — type only the corrected word or phrase.
@@ -787,12 +796,12 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
             {qIsOptional && (
-              <StatusChip label="Optional" tone="warning" className="text-[10px]" />
+              <StatusChip label={t('quiz.optional')} tone="warning" className="text-[10px]" />
             )}
             <StatusChip label={meta.shortLabel} tone="neutral" className="text-[10px]" />
             {qIsOptional && isSpeakingQuestion(q) ? (
               <span className="text-[11px] font-medium text-[#6E6468]">
-                Separate mark
+                {t('quiz.separateMark')}
               </span>
             ) : (
               (q.points ?? 1) > 0 && (
@@ -807,7 +816,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                 onClick={() => handleSkipOptionalQuestion(q)}
                 className="px-2.5 py-1 rounded-lg border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FAF5F4] dark:bg-white/5 hover:border-[#8A1F31] text-[11px] font-semibold text-[#6E6468] hover:text-[#8A1F31] cursor-pointer"
               >
-                Skip
+                {t('quiz.skip')}
               </button>
             )}
           </div>
@@ -1283,7 +1292,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                   className="inline-flex items-center gap-1 text-xs font-medium text-[#8A1F31] hover:underline cursor-pointer"
                 >
                   <Lightbulb className="w-3.5 h-3.5" />
-                  {revealedHints[q.id] ? 'Hide hint' : 'Show hint'}
+                  {revealedHints[q.id] ? t('quiz.hideHint') : t('quiz.showHint')}
                 </button>
               )}
             </div>
@@ -1294,7 +1303,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                 onClick={() => void handleCheckSinglePracticeQuestion(q, val)}
                 className="text-xs font-semibold text-[#8A1F31] hover:underline disabled:opacity-40 cursor-pointer"
               >
-                Check answer
+                {t('quiz.checkAnswer')}
               </button>
             )}
           </div>
@@ -1302,7 +1311,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
 
         {revealedHints[q.id] && q.hint && (
           <div className="rounded-xl bg-[#FFF6E0] dark:bg-[#B7791F]/15 border border-[#EFE5E3] px-3 py-2 text-xs text-[#8A5A12] dark:text-[#F6D58E]">
-            <strong>Hint:</strong> {q.hint}
+            <strong>{t('quiz.hint')}:</strong> {q.hint}
           </div>
         )}
 
@@ -1383,12 +1392,18 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
             <div className="px-5 sm:px-6 py-2 flex items-center justify-between text-xs text-[#6E6468] dark:text-[#A89CA0]">
               <span className="font-medium">
                 {showReviewScreen
-                  ? 'Review before submit'
+                  ? t('quiz.reviewBeforeSubmit')
                   : onePerPage
-                    ? `Question ${currentIndex + 1} of ${orderedTopQuestions.length}`
-                    : `${answeredCount} of ${flatGradable.length} answered`}
+                    ? t('quiz.questionOf', {
+                        current: currentIndex + 1,
+                        total: orderedTopQuestions.length,
+                      })
+                    : t('quiz.answeredCount', {
+                        answered: answeredCount,
+                        total: flatGradable.length,
+                      })}
               </span>
-              <span className="tabular-nums">{progressPct}% complete</span>
+              <span className="tabular-nums">{progressPct}%</span>
             </div>
             <div className="h-1 bg-[#F4ECEA] dark:bg-[#2E272B]">
               <div
@@ -1560,15 +1575,15 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                 {result.optionalSpeakingStatus && result.optionalSpeakingStatus !== 'none' && (
                   <div className="inline-flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white/90 dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] text-xs">
                     <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                      Speaking (optional):
+                      {t('quiz.speakingOptional')}:
                     </span>
                     {result.optionalSpeakingStatus === 'waiting_teacher' ? (
                       <span className="font-medium text-[#B7791F]">
-                        Optional · Waiting for teacher (marked separately — never lowers your %)
+                        {t('quiz.optionalWaitingTeacher')}
                       </span>
                     ) : (
                       <span className="text-[#6E6468]">
-                        Optional · Not done (skipped — not counted in your score)
+                        {t('quiz.optionalNotDone')}
                       </span>
                     )}
                   </div>
@@ -1582,7 +1597,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                     className="hq-btn-primary text-xs"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    Try again
+                    {t('quiz.tryAgain')}
                   </button>
                   {result.answers.some((a) => !a.isCorrect && !a.needsTeacherReview && !a.skipped) && (
                     <button
@@ -1591,7 +1606,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                       className="hq-btn-secondary text-xs"
                     >
                       <RefreshCw className="w-3.5 h-3.5 text-[#8A1F31]" />
-                      Practise my mistakes ({result.answers.filter((a) => !a.isCorrect && !a.needsTeacherReview && !a.skipped).length})
+                      {t('quiz.practiseMistakes')} ({result.answers.filter((a) => !a.isCorrect && !a.needsTeacherReview && !a.skipped).length})
                     </button>
                   )}
                 </div>
@@ -1623,11 +1638,11 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                             {idx + 1}. {q.prompt}
                           </p>
                           {rec.skipped ? (
-                            <StatusChip label="Optional · Not done" tone="neutral" className="shrink-0" />
+                            <StatusChip label={t('quiz.optionalNotDone')} tone="neutral" className="shrink-0" />
                           ) : isOptSpeakingSubmitted ? (
-                            <StatusChip label="Optional · Waiting for teacher" tone="warning" className="shrink-0" />
+                            <StatusChip label={t('quiz.optionalWaitingTeacher')} tone="warning" className="shrink-0" />
                           ) : rec.needsTeacherReview ? (
-                            <StatusChip label="Waiting for teacher" tone="warning" className="shrink-0" />
+                            <StatusChip label={t('quiz.waitingTeacher')} tone="warning" className="shrink-0" />
                           ) : rec.isCorrect ? (
                             <CheckCircle2 className="w-5 h-5 text-[#2E8B57] shrink-0" />
                           ) : (
@@ -1636,29 +1651,29 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                         </div>
                         <div className="text-xs flex flex-wrap gap-x-4 gap-y-1 text-[#6E6468] dark:text-[#A89CA0]">
                           <span>
-                            Your answer:{' '}
+                            {t('quiz.yourAnswer')}:{' '}
                             <strong className="text-[#1F1A1C] dark:text-[#F4EDEF]">
                               {rec.userAnswer.startsWith('data:audio/')
-                                ? 'Voice recording submitted'
+                                ? t('quiz.voiceSubmitted')
                                 : rec.userAnswer}
                             </strong>
                           </span>
                           {!rec.isCorrect && !rec.needsTeacherReview && !rec.skipped && (
                             <span className="text-[#1F6A41] dark:text-[#86E2B0] font-medium">
-                              Correct: {rec.correctAnswer}
+                              {t('quiz.correctAnswer')}: {rec.correctAnswer}
                             </span>
                           )}
                           <span className="tabular-nums">
                             {rec.skipped
-                              ? 'Excluded from score (optional)'
+                              ? t('quiz.optionalNotDone')
                               : isOptSpeakingSubmitted
-                                ? 'Speaking (optional) · separate score'
+                                ? `${t('quiz.speakingOptional')} · ${t('quiz.separateMark')}`
                                 : `${rec.pointsEarned} / ${rec.maxPoints ?? q.points ?? 1} pts`}
                           </span>
                         </div>
                         {(rec.explanation || q.explanation) && !rec.needsTeacherReview && !rec.skipped && (
                           <p className="text-xs text-[#6E6468] dark:text-[#CFC3C7] pt-0.5">
-                            <strong>Tip:</strong> {rec.explanation || q.explanation}
+                            <strong>{t('quiz.explanation')}:</strong> {rec.explanation || q.explanation}
                           </p>
                         )}
                       </div>
@@ -1687,11 +1702,14 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                     className="hq-btn-secondary text-xs"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
-                    Previous
+                    {t('quiz.previous')}
                   </button>
                 )}
                 <span className="text-xs text-[#6E6468] dark:text-[#A89CA0] tabular-nums">
-                  {answeredCount} / {flatGradable.length} answered
+                  {t('quiz.answeredCount', {
+                    answered: answeredCount,
+                    total: flatGradable.length,
+                  })}
                 </span>
               </div>
 
@@ -1702,7 +1720,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                     onClick={() => setCurrentIndex((i) => Math.min(orderedTopQuestions.length - 1, i + 1))}
                     className="hq-btn-primary text-xs"
                   >
-                    Next question
+                    {t('quiz.next')}
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 ) : (
@@ -1711,7 +1729,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                     onClick={() => setShowReviewScreen(true)}
                     className="hq-btn-primary text-xs"
                   >
-                    Review before submit
+                    {t('quiz.reviewBeforeSubmit')}
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 )}
@@ -1727,7 +1745,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                 className="hq-btn-secondary text-xs"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                Back to questions
+                {t('quiz.backToQuestions')}
               </button>
               <button
                 type="button"
@@ -1736,14 +1754,14 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                 className="hq-btn-primary text-xs disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
-                {submitting ? 'Submitting…' : 'Submit answers'}
+                {submitting ? t('quiz.submitting') : t('quiz.submit')}
               </button>
             </>
           )}
 
           {result && (
             <button type="button" onClick={onClose} className="hq-btn-primary text-xs ml-auto">
-              Done &amp; return to portal
+              {t('quiz.doneReturn')}
             </button>
           )}
         </div>

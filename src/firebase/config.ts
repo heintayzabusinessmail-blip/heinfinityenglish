@@ -1,7 +1,41 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore, initializeFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import rawFirebaseConfig from '../../firebase-applet-config.json';
+
+// In AI Studio preview (*.run.app) or localhost, keep the Firebase project authDomain
+// because server.ts does not proxy /__/auth/*. On Vercel / custom production domains
+// (where vercel.json proxies /__/auth/(.*) to rich-ego-vlcf1.firebaseapp.com/__/auth/$1),
+// use window.location.hostname so the auth hand-over stays first-party on the app's own domain.
+const isLocalOrAiStudioPreview =
+  typeof window === 'undefined' ||
+  window.location.hostname === 'localhost' ||
+  window.location.hostname === '127.0.0.1' ||
+  window.location.hostname.endsWith('.run.app');
+
+const resolvedAuthDomain =
+  import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ||
+  (import.meta.env.PROD && !isLocalOrAiStudioPreview && typeof window !== 'undefined'
+    ? window.location.hostname
+    : rawFirebaseConfig.authDomain);
+
+export const firebaseConfig = {
+  ...rawFirebaseConfig,
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || rawFirebaseConfig.apiKey,
+  authDomain: resolvedAuthDomain,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || rawFirebaseConfig.projectId,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || rawFirebaseConfig.storageBucket,
+  messagingSenderId:
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || rawFirebaseConfig.messagingSenderId,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || rawFirebaseConfig.appId,
+  firestoreDatabaseId:
+    import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || rawFirebaseConfig.firestoreDatabaseId,
+};
 
 const app = initializeApp(firebaseConfig);
 try {
@@ -11,6 +45,12 @@ try {
 }
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
+// Keep users signed in across page loads and tabs using browserLocalPersistence
+export const authPersistenceReady = setPersistence(auth, browserLocalPersistence).catch((err) => {
+  console.error('[Heinfinity Auth] Failed to configure browserLocalPersistence:', err);
+});
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 

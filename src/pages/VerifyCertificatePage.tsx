@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
   Award,
@@ -12,8 +13,10 @@ import { useAuth } from '../context/AuthContext';
 import { lookupCertificateById } from '../services/firestoreService';
 import { Certificate } from '../types/hq';
 import { formatMyanmarDate, TEACHER_HEIN_AVATAR } from '../utils/myanmar';
+import { LanguageSwitch } from '../components/LanguageSwitch';
 
 export const VerifyCertificatePage: React.FC = () => {
+  const { t } = useTranslation();
   const { certId } = useParams<{ certId?: string }>();
   const navigate = useNavigate();
   const { demoData } = useAuth();
@@ -71,11 +74,9 @@ export const VerifyCertificatePage: React.FC = () => {
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F] hover:underline"
           >
             <ArrowLeft className="w-4 h-4" />
-            Back to Heinfinity English
+            {t('common.back')}
           </Link>
-          <span className="text-[11px] font-bold uppercase tracking-widest text-[#6E6468] dark:text-neutral-400">
-            Public Verification Registry
-          </span>
+          <LanguageSwitch compact />
         </div>
 
         {/* Brand Header Card */}
@@ -88,11 +89,14 @@ export const VerifyCertificatePage: React.FC = () => {
             />
             <div>
               <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#8A1F31] dark:text-[#FF8FA3]">
-                Heinfinity English · Official Registry
+                Heinfinity English
               </p>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">
-                Verify a Certificate of Completion
+                {t('public.verifyTitle')}
               </h1>
+              <p className="text-xs text-[#6E6468] dark:text-neutral-400 mt-0.5">
+                {t('public.verifySubtitle')}
+              </p>
             </div>
           </div>
 
@@ -101,17 +105,17 @@ export const VerifyCertificatePage: React.FC = () => {
               type="text"
               value={inputCode}
               onChange={(e) => setInputCode(e.target.value.toUpperCase())}
-              placeholder="Enter Certificate ID (e.g. HE-CERT-2026-B2-8421)"
+              placeholder={t('public.verifyPlaceholder')}
               className="hq-input font-mono font-bold uppercase flex-1"
             />
             <button type="submit" className="hq-btn-primary shrink-0">
               <Search className="w-4 h-4" />
-              Verify ID
+              {t('public.verifyButton')}
             </button>
           </form>
 
           <p className="text-xs text-[#6E6468] dark:text-neutral-400">
-            Try sample verified ID:{' '}
+            Sample ID:{' '}
             <button
               type="button"
               onClick={() => navigate('/verify/HE-CERT-2026-B2-8421')}
@@ -125,7 +129,7 @@ export const VerifyCertificatePage: React.FC = () => {
         {/* Verification Result */}
         {loading ? (
           <div className="hq-card p-8 text-center text-sm font-bold text-[#6E6468]">
-            Checking Heinfinity English certificate registry...
+            {t('common.loading')}
           </div>
         ) : searchedId && certificate && !certificate.revoked ? (
           <div className="hq-card border border-[#2E8B57]/35 p-6 sm:p-8 space-y-5 bg-white dark:bg-[#1B1B22]">
@@ -134,10 +138,10 @@ export const VerifyCertificatePage: React.FC = () => {
                 <ShieldCheck className="w-8 h-8 shrink-0" />
                 <div>
                   <p className="text-xs font-bold uppercase tracking-wider">
-                    Authentic &amp; Verified
+                    {t('public.certificateValid')}
                   </p>
                   <p className="text-xs font-semibold text-[#6E6468] dark:text-neutral-400">
-                    Certificate ID: <span className="font-mono font-bold">{certificate.id}</span>
+                    ID: <span className="font-mono font-bold">{certificate.id}</span>
                   </p>
                 </div>
               </div>

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Award, Check, Copy, ExternalLink, Printer, X } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Certificate } from '../types/hq';
@@ -13,6 +14,7 @@ export const PrintableCertificate: React.FC<PrintableCertificateProps> = ({
   certificate,
   onClose,
 }) => {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const verifyPath = `/verify/${certificate.id}`;
   const verifyUrl =
@@ -35,7 +37,7 @@ export const PrintableCertificate: React.FC<PrintableCertificateProps> = ({
         <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-white text-[#1F1A1C] px-5 py-3.5 rounded-2xl border border-[#EFE5E3] shadow-lg">
           <div>
             <p className="text-xs font-medium text-[#8A1F31]">
-              Official Heinfinity Certificate · <span className="font-mono">{certificate.id}</span>
+              {t('documents.certificateTitle')} · <span className="font-mono">{certificate.id}</span>
             </p>
             <p className="text-sm font-semibold">
               {certificate.studentName} · CEFR {certificate.levelId} ({certificate.gradeLabel})
@@ -48,7 +50,7 @@ export const PrintableCertificate: React.FC<PrintableCertificateProps> = ({
               className="hq-btn-secondary text-xs min-h-[40px]"
             >
               {copied ? <Check className="w-4 h-4 text-[#2E8B57]" /> : <Copy className="w-4 h-4" />}
-              {copied ? 'Link copied' : 'Copy verify link'}
+              {copied ? t('common.copied') : t('common.copy')}
             </button>
             <a
               href={verifyPath}
@@ -57,7 +59,7 @@ export const PrintableCertificate: React.FC<PrintableCertificateProps> = ({
               className="hq-btn-ghost text-xs min-h-[40px]"
             >
               <ExternalLink className="w-4 h-4" />
-              Open /verify
+              {t('nav.verifyCertificate')}
             </a>
             <button
               type="button"
@@ -65,12 +67,12 @@ export const PrintableCertificate: React.FC<PrintableCertificateProps> = ({
               className="hq-btn-primary text-xs min-h-[40px]"
             >
               <Printer className="w-4 h-4" />
-              Print / save PDF
+              {t('common.print')}
             </button>
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close certificate"
+              aria-label={t('common.close')}
               className="w-9 h-9 rounded-xl border border-[#EFE5E3] hover:bg-[#FAF5F4] flex items-center justify-center text-[#6E6468]"
             >
               <X className="w-4 h-4" />
@@ -110,32 +112,31 @@ export const PrintableCertificate: React.FC<PrintableCertificateProps> = ({
             {/* Centerpiece */}
             <div className="text-center py-6 space-y-3 border-y border-[#EFE5E3]">
               <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#8A1F31]">
-                Certificate of Completion
+                {t('documents.certificateTitle')}
               </p>
               <p className="text-sm text-[#6E6468]">
-                This officially certifies that
+                {t('documents.certificateAwardedTo')}
               </p>
               <h1 className="font-heading text-3xl sm:text-5xl font-bold tracking-tight text-[#1F1A1C]">
                 {certificate.studentName}
               </h1>
               <p className="text-sm sm:text-base text-[#6E6468] max-w-xl mx-auto leading-relaxed">
-                has successfully completed{' '}
+                {t('documents.certificateCompleted')}{' '}
                 <strong className="text-[#8A1F31] font-semibold">
                   {certificate.courseTitle || certificate.className}
                 </strong>{' '}
-                at <strong className="text-[#1F1A1C] font-semibold">Heinfinity English</strong> with{' '}
-                <strong className="text-[#1F1A1C] font-semibold">{certificate.gradeLabel}</strong> standing.
+                · <strong className="text-[#1F1A1C] font-semibold">Heinfinity English</strong> ({certificate.gradeLabel})
               </p>
 
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-3">
                 <span className="px-3.5 py-1 rounded-full bg-[#F9ECEE] text-[#8A1F31] text-xs font-medium">
-                  Final score: <strong className="font-semibold tabular-nums">{certificate.weightedTotalPct}%</strong>
+                  {t('documents.overallGrade')}: <strong className="font-semibold tabular-nums">{certificate.weightedTotalPct}%</strong>
                 </span>
                 <span className="px-3.5 py-1 rounded-full bg-[#E8F5EE] text-[#1F6A41] text-xs font-medium">
-                  Attendance: <strong className="font-semibold tabular-nums">{certificate.attendancePct}%</strong>
+                  {t('documents.attendanceSummary')}: <strong className="font-semibold tabular-nums">{certificate.attendancePct}%</strong>
                 </span>
                 <span className="px-3.5 py-1 rounded-full bg-[#FFF6E0] text-[#8F5B14] text-xs font-medium">
-                  Standing: <strong className="font-semibold">{certificate.gradeLabel}</strong>
+                  {t('common.status')}: <strong className="font-semibold">{certificate.gradeLabel}</strong>
                 </span>
               </div>
             </div>
@@ -151,7 +152,7 @@ export const PrintableCertificate: React.FC<PrintableCertificateProps> = ({
                   {certificate.issuedBy || 'Teacher Hein (CELTA & TESOL)'}
                 </p>
                 <p className="text-[11px] text-[#6E6468]">
-                  Founder &amp; Academic Director · Issued {formatMyanmarDate(certificate.issuedAt)}
+                  {t('documents.certificateIssuedBy')} · {formatMyanmarDate(certificate.issuedAt)}
                 </p>
               </div>
 
@@ -159,13 +160,13 @@ export const PrintableCertificate: React.FC<PrintableCertificateProps> = ({
                 <QRCodeSVG value={verifyUrl} size={72} level="M" />
                 <div className="text-left space-y-0.5">
                   <p className="text-[10px] font-semibold uppercase tracking-wider text-[#8A1F31]">
-                    Verify authenticity
+                    {t('nav.verifyCertificate')}
                   </p>
                   <p className="font-mono text-xs font-semibold text-[#1F1A1C]">
                     {certificate.id}
                   </p>
                   <p className="text-[10px] text-[#6E6468] max-w-[160px] break-all">
-                    /verify/{certificate.id}
+                    {t('documents.certificateScanQr')}
                   </p>
                 </div>
               </div>

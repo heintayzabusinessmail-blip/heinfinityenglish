@@ -98,6 +98,10 @@ export default function App() {
             <Route path="/verify" element={<VerifyCertificatePage />} />
             <Route path="/verify/:certId" element={<VerifyCertificatePage />} />
 
+            {/* Public demo URLs disabled — always redirect safely to landing page */}
+            <Route path="/demo" element={<Navigate to="/" replace />} />
+            <Route path="/demo/*" element={<Navigate to="/" replace />} />
+
             {/* Newly signed-in pending users */}
             <Route
               path="/pending"

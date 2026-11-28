@@ -1,4 +1,5 @@
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { Printer, X, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { Invoice, PaymentProof } from '../types/hq';
 import { formatMmk, formatMyanmarDate, TEACHER_HEIN_AVATAR } from '../utils/myanmar';
@@ -14,6 +15,7 @@ export const PrintableReceipt: React.FC<PrintableReceiptProps> = ({
   payments = [],
   onClose,
 }) => {
+  const { t } = useTranslation();
   const verifiedPayments = payments.filter(
     (p) => p.invoiceId === invoice.id && p.status === 'Verified'
   );
@@ -26,7 +28,7 @@ export const PrintableReceipt: React.FC<PrintableReceiptProps> = ({
         <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-white text-[#1F1A1C] px-5 py-3.5 rounded-2xl border border-[#EFE5E3] shadow-lg">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <CheckCircle2 className="w-4 h-4 text-[#2E8B57]" />
-            <span>Official Payment Receipt · {invoice.receiptNumber || invoice.invoiceNumber}</span>
+            <span>{t('documents.receiptTitle')} · {invoice.receiptNumber || invoice.invoiceNumber}</span>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -35,7 +37,7 @@ export const PrintableReceipt: React.FC<PrintableReceiptProps> = ({
               className="hq-btn-primary text-xs min-h-[40px]"
             >
               <Printer className="w-4 h-4" />
-              Print / save PDF
+              {t('common.print')}
             </button>
             <button
               type="button"
@@ -43,7 +45,7 @@ export const PrintableReceipt: React.FC<PrintableReceiptProps> = ({
               className="hq-btn-secondary text-xs min-h-[40px]"
             >
               <X className="w-4 h-4" />
-              Close
+              {t('common.close')}
             </button>
           </div>
         </div>
@@ -72,17 +74,17 @@ export const PrintableReceipt: React.FC<PrintableReceiptProps> = ({
             </div>
             <div className="sm:text-right">
               <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31]">
-                Official Receipt
+                {t('documents.receiptTitle')}
               </p>
               <p className="font-heading font-bold text-xl text-[#1F1A1C] font-mono">
                 {invoice.receiptNumber || `REC-${invoice.invoiceNumber}`}
               </p>
               <p className="text-xs text-[#6E6468] mt-0.5">
-                Invoice: <span className="font-mono font-medium text-[#1F1A1C]">{invoice.invoiceNumber}</span>
+                {t('documents.invoiceNumber')}: <span className="font-mono font-medium text-[#1F1A1C]">{invoice.invoiceNumber}</span>
               </p>
               <span className="inline-flex items-center gap-1 mt-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#E8F5EE] text-[#1F6A41]">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                {invoice.status === 'Paid' ? 'Paid in full' : invoice.status}
+                {invoice.status === 'Paid' ? t('student.paid') : invoice.status}
               </span>
             </div>
           </div>
@@ -90,7 +92,7 @@ export const PrintableReceipt: React.FC<PrintableReceiptProps> = ({
           {/* Student & Billing Metadata */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 py-5 border-b border-[#EFE5E3] text-sm">
             <div>
-              <p className="text-xs text-[#6E6468]">Received from</p>
+              <p className="text-xs text-[#6E6468]">{t('documents.billedTo')}</p>
               <p className="font-semibold text-base mt-0.5">{invoice.studentName}</p>
               {invoice.studentEmail && (
                 <p className="text-xs font-mono text-[#6E6468]">{invoice.studentEmail}</p>
@@ -114,7 +116,7 @@ export const PrintableReceipt: React.FC<PrintableReceiptProps> = ({
                 </p>
               )}
               <p>
-                <span className="text-[#6E6468]">Payment date:</span>{' '}
+                <span className="text-[#6E6468]">{t('documents.paymentDate')}:</span>{' '}
                 <span className="font-medium text-[#1F1A1C]">
                   {formatMyanmarDate(invoice.paidAt || invoice.updatedAt)}
                 </span>
@@ -150,34 +152,34 @@ export const PrintableReceipt: React.FC<PrintableReceiptProps> = ({
             {/* Totals Summary */}
             <div className="mt-4 ml-auto max-w-xs space-y-1.5 text-sm">
               <div className="flex justify-between">
-                <span className="text-[#6E6468]">Subtotal</span>
+                <span className="text-[#6E6468]">{t('documents.subtotal')}</span>
                 <span className="font-medium font-mono tabular-nums">{formatMmk(invoice.subtotalMmk)}</span>
               </div>
               {invoice.discountMmk > 0 && (
                 <div className="flex justify-between text-[#1F6A41]">
                   <span>
-                    Discount {invoice.couponCode ? `(${invoice.couponCode})` : invoice.discountLabel ? `(${invoice.discountLabel})` : ''}
+                    {t('documents.discount')} {invoice.couponCode ? `(${invoice.couponCode})` : invoice.discountLabel ? `(${invoice.discountLabel})` : ''}
                   </span>
                   <span className="font-medium font-mono tabular-nums">-{formatMmk(invoice.discountMmk)}</span>
                 </div>
               )}
               {(invoice.creditAppliedMmk || 0) > 0 && (
                 <div className="flex justify-between text-[#1F6A41]">
-                  <span>Store credit applied</span>
+                  <span>{t('documents.creditApplied')}</span>
                   <span className="font-medium font-mono tabular-nums">-{formatMmk(invoice.creditAppliedMmk || 0)}</span>
                 </div>
               )}
               <div className="flex justify-between pt-2.5 border-t border-[#EFE5E3] font-semibold text-base">
-                <span>Invoice total</span>
+                <span>{t('documents.totalDue')}</span>
                 <span className="font-mono tabular-nums">{formatMmk(invoice.totalMmk)}</span>
               </div>
               <div className="flex justify-between text-[#1F6A41] font-medium">
-                <span>Amount verified paid</span>
+                <span>{t('documents.amountPaid')}</span>
                 <span className="font-mono tabular-nums">{formatMmk(invoice.paidAmountMmk)}</span>
               </div>
               {balanceMmk > 0 && (
                 <div className="flex justify-between text-[#C4342D] font-medium">
-                  <span>Remaining balance</span>
+                  <span>{t('documents.balanceDue')}</span>
                   <span className="font-mono tabular-nums">{formatMmk(balanceMmk)}</span>
                 </div>
               )}

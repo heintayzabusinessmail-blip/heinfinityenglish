@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Video,
@@ -186,6 +187,7 @@ export const StudentPortal: React.FC = () => {
 
   const location = useLocation();
   const navigate = useNavigate();
+  const { t } = useTranslation();
 
   const isGuardian = effectiveRole === 'guardian';
   const useLocalDemo = isDemoSandbox || (profile?.role === 'owner' && previewRole !== 'none' && previewRole !== 'owner');
@@ -1532,39 +1534,39 @@ export const StudentPortal: React.FC = () => {
 
   const studentSidebarGroups: SidebarNavGroup[] = [
     {
-      title: 'My study',
+      title: t('nav.myClasses'),
       items: [
         {
           id: 'overview',
-          label: 'Home',
+          label: t('nav.home'),
           icon: <Home className="w-[18px] h-[18px]" />,
           active: activeTab === 'overview',
           onClick: () => selectStudentTab('overview'),
         },
         {
           id: 'practice',
-          label: 'Practice Hub',
+          label: t('nav.practice'),
           icon: <Flame className="w-[18px] h-[18px]" />,
           active: activeTab === 'practice',
           onClick: () => selectStudentTab('practice'),
         },
         {
           id: 'lessons',
-          label: 'Lessons & slides',
+          label: t('nav.lessons'),
           icon: <BookOpen className="w-[18px] h-[18px]" />,
           active: activeTab === 'lessons',
           onClick: () => selectStudentTab('lessons'),
         },
         {
           id: 'schedule',
-          label: 'Class schedule',
+          label: t('nav.schedule'),
           icon: <CalendarDays className="w-[18px] h-[18px]" />,
           active: activeTab === 'schedule',
           onClick: () => selectStudentTab('schedule'),
         },
         {
           id: 'work',
-          label: 'Quizzes & homework',
+          label: t('nav.quizzes'),
           icon: <ClipboardList className="w-[18px] h-[18px]" />,
           active: activeTab === 'work',
           onClick: () => selectStudentTab('work'),
@@ -1572,32 +1574,32 @@ export const StudentPortal: React.FC = () => {
       ],
     },
     {
-      title: 'My progress',
+      title: t('nav.myProgress'),
       items: [
         {
           id: 'results',
-          label: 'My Results',
+          label: t('nav.results'),
           icon: <BarChart3 className="w-[18px] h-[18px]" />,
           active: activeTab === 'results',
           onClick: () => selectStudentTab('results'),
         },
         {
           id: 'grades',
-          label: 'Scores & certificate',
+          label: t('nav.certificates'),
           icon: <GraduationCap className="w-[18px] h-[18px]" />,
           active: activeTab === 'grades',
           onClick: () => selectStudentTab('grades'),
         },
         {
           id: 'attendance',
-          label: 'Attendance',
+          label: t('nav.attendance'),
           icon: <CalendarCheck className="w-[18px] h-[18px]" />,
           active: activeTab === 'attendance',
           onClick: () => selectStudentTab('attendance'),
         },
         {
           id: 'invoices',
-          label: 'Fees & receipts',
+          label: t('nav.feesReceipts'),
           icon: <Receipt className="w-[18px] h-[18px]" />,
           active: activeTab === 'invoices',
           badge: unpaidInvoicesCount,
@@ -1605,7 +1607,7 @@ export const StudentPortal: React.FC = () => {
         },
         {
           id: 'comms',
-          label: 'Messages',
+          label: t('nav.messages'),
           icon: <Megaphone className="w-[18px] h-[18px]" />,
           active: activeTab === 'comms',
           onClick: () => selectStudentTab('comms'),
@@ -1613,18 +1615,18 @@ export const StudentPortal: React.FC = () => {
       ],
     },
     {
-      title: 'My account',
+      title: t('nav.profile'),
       items: [
         {
           id: 'profile',
-          label: isGuardian ? 'Student details' : 'Join class & profile',
+          label: t('nav.profile'),
           icon: <User className="w-[18px] h-[18px]" />,
           active: activeTab === 'profile',
           onClick: () => selectStudentTab('profile'),
         },
         {
           id: 'guide',
-          label: 'Help guide',
+          label: t('nav.howToUse'),
           icon: <HelpCircle className="w-[18px] h-[18px]" />,
           to: '/guide',
         },
@@ -1672,10 +1674,8 @@ export const StudentPortal: React.FC = () => {
     switch (activeTab) {
       case 'overview':
         return {
-          title: `Mingalaba, ${displayName.split(' ')[0]}`,
-          summary: isGuardian
-            ? `In short: Check ${displayName}’s classes, lessons, attendance, and scores here.`
-            : 'In short: See your next live class, your study progress, and your classes in one place.',
+          title: t('student.welcomeBack', { name: displayName.split(' ')[0] }),
+          summary: isGuardian ? t('student.guardianSummary') : t('student.portalSummary'),
           primaryAction: !isGuardian ? (
             <button
               type="button"
@@ -1683,15 +1683,14 @@ export const StudentPortal: React.FC = () => {
               className="hq-btn-primary"
             >
               <Flame className="w-4 h-4" />
-              Open Practice Hub
+              {t('student.startPractice')}
             </button>
           ) : undefined,
         };
       case 'practice':
         return {
-          title: 'Practice Hub',
-          summary:
-            'In short: Practise every unit by skill, earn stars and streaks, and retry your mistakes anytime.',
+          title: t('student.practiceHeading'),
+          summary: t('student.portalSummary'),
           primaryAction: (
             <button
               type="button"
@@ -1699,15 +1698,14 @@ export const StudentPortal: React.FC = () => {
               className="hq-btn-secondary"
             >
               <BarChart3 className="w-4 h-4" />
-              My Results
+              {t('nav.results')}
             </button>
           ),
         };
       case 'results':
         return {
-          title: 'My Results',
-          summary:
-            'In short: Check every attempt, your unit-by-skill progress grid, weakest tags, and printable PDF report.',
+          title: t('student.resultsHeading'),
+          summary: t('student.portalSummary'),
           primaryAction: !isGuardian ? (
             <button
               type="button"
@@ -1715,58 +1713,49 @@ export const StudentPortal: React.FC = () => {
               className="hq-btn-primary"
             >
               <Flame className="w-4 h-4" />
-              Practise now
+              {t('student.startPractice')}
             </button>
           ) : undefined,
         };
       case 'lessons':
         return {
-          title: 'Lessons & slides',
-          summary:
-            'In short: Open your class slides, watch videos, and practise each unit online.',
+          title: t('student.lessonsHeading'),
+          summary: t('student.portalSummary'),
         };
       case 'schedule':
         return {
-          title: 'Class schedule',
-          summary:
-            'In short: See your upcoming live classes in Myanmar Time, or ask for a make-up class.',
+          title: t('nav.schedule'),
+          summary: t('student.portalSummary'),
         };
       case 'work':
         return {
-          title: 'Quizzes & homework',
-          summary:
-            'In short: Take short quizzes and send your writing or speaking homework to your teacher.',
+          title: t('nav.quizzes'),
+          summary: t('student.portalSummary'),
         };
       case 'grades':
         return {
-          title: 'Scores & certificate',
-          summary:
-            'In short: See your scores, download your report card, and view your certificate.',
+          title: t('student.certificatesHeading'),
+          summary: t('student.portalSummary'),
         };
       case 'attendance':
         return {
-          title: 'Attendance',
-          summary:
-            'In short: See the live classes you joined and your attendance score.',
+          title: t('nav.attendance'),
+          summary: t('student.portalSummary'),
         };
       case 'invoices':
         return {
-          title: 'Fees & receipts',
-          summary:
-            'In short: Check your class fees in MMK, upload your payment slip, and download receipts.',
+          title: t('student.feesHeading'),
+          summary: t('student.portalSummary'),
         };
       case 'comms':
         return {
-          title: 'Messages',
-          summary:
-            'In short: Read news from Teacher Hein and send a message to your teacher.',
+          title: t('student.messagesHeading'),
+          summary: t('student.portalSummary'),
         };
       case 'profile':
         return {
-          title: isGuardian ? 'Student details' : 'Join class & profile',
-          summary: isGuardian
-            ? 'In short: View student details and contact information.'
-            : 'In short: Enter a class code, update your city or Telegram, and manage your account.',
+          title: t('student.profileHeading'),
+          summary: isGuardian ? t('student.guardianSummary') : t('student.portalSummary'),
         };
     }
   })();
@@ -1774,35 +1763,35 @@ export const StudentPortal: React.FC = () => {
   const studentMobileBottomTabs: MobileBottomTab[] = [
     {
       id: 'overview',
-      label: 'Home',
+      label: t('nav.home'),
       icon: <Home className="w-5 h-5" />,
       active: activeTab === 'overview',
       onClick: () => selectStudentTab('overview'),
     },
     {
       id: 'practice',
-      label: 'Practice',
+      label: t('nav.practice'),
       icon: <Flame className="w-5 h-5" />,
       active: activeTab === 'practice',
       onClick: () => selectStudentTab('practice'),
     },
     {
       id: 'lessons',
-      label: 'Lessons',
+      label: t('nav.lessons'),
       icon: <BookOpen className="w-5 h-5" />,
       active: activeTab === 'lessons',
       onClick: () => selectStudentTab('lessons'),
     },
     {
       id: 'results',
-      label: 'Results',
+      label: t('nav.results'),
       icon: <BarChart3 className="w-5 h-5" />,
       active: activeTab === 'results',
       onClick: () => selectStudentTab('results'),
     },
     {
       id: 'more',
-      label: 'More',
+      label: t('common.menu'),
       icon: <Menu className="w-5 h-5" />,
       active: false,
       onClick: () => openMobileDrawerRef.current?.(),
@@ -1813,7 +1802,7 @@ export const StudentPortal: React.FC = () => {
   return (
     <Layout
       sidebarGroups={studentSidebarGroups}
-      portalSubtitle={isGuardian ? 'Parent View' : 'Student Home'}
+      portalSubtitle={isGuardian ? t('roles.guardianView') : t('roles.studentPortal')}
       pageHeader={studentPageHeader}
       notificationBanner={studentNotificationBanner}
       searchItems={studentSearchItems}

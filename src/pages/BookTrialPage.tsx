@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
 import {
   ArrowLeft,
@@ -34,6 +35,7 @@ import {
 } from '../utils/worldTime';
 
 export const BookTrialPage: React.FC = () => {
+  const { t } = useTranslation();
   const { isDemoSandbox, demoData, setDemoData } = useAuth();
   const [searchParams] = useSearchParams();
   const presetName = searchParams.get('name') || '';
@@ -248,13 +250,14 @@ export const BookTrialPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#E0596F]">
-              Free 25-Minute Speaking Assessment · Shown in Your Local Time
+              Heinfinity English · {t('nav.freeTrial')}
             </div>
-            <h1 className="text-3xl sm:text-4xl font-bold mt-1">Book a Free Trial Class</h1>
+            <h1 className="text-3xl sm:text-4xl font-bold mt-1">{t('public.bookTrialTitle')}</h1>
+            <p className="text-sm text-[#6E6468] dark:text-neutral-300 mt-1">{t('public.bookTrialSubtitle')}</p>
           </div>
           <Link to="/" className="hq-btn-ghost text-xs">
             <ArrowLeft className="w-4 h-4" />
-            Back to Courses
+            {t('common.back')}
           </Link>
         </div>
 

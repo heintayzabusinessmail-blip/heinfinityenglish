@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Bell,
@@ -32,19 +33,12 @@ import {
 import { GlobalSearchItem, GlobalSearchModal } from './GlobalSearchModal';
 import { PageHelpDrawer, PageHelpSection } from './UxPrimitives';
 import { FirstSignInTimeZoneBanner, ProfileTimeZoneModal } from './WorldTimeComponents';
+import { LanguageSwitch } from './LanguageSwitch';
 
 interface NavItem {
   label: string;
   to: string;
 }
-
-const PUBLIC_NAV_ITEMS: NavItem[] = [
-  { label: 'Courses', to: '/' },
-  { label: 'Free level test', to: '/placement' },
-  { label: 'Free trial', to: '/trial' },
-  { label: 'Join a class', to: '/enroll' },
-  { label: 'Help', to: '/guide' },
-];
 
 export interface SidebarNavItem {
   id: string;
@@ -210,9 +204,11 @@ export const Layout: React.FC<{
   topBarExtra,
 }) => {
   const {
+    firebaseUser,
     profile,
     effectiveProfile,
     effectiveRole,
+    loading,
     isDemoSandbox,
     demoData,
     setDemoData,
@@ -238,8 +234,46 @@ export const Layout: React.FC<{
   const [tzModalOpen, setTzModalOpen] = useState(false);
   const [dismissedBannerId, setDismissedBannerId] = useState<string | null>(null);
   const [liveNotifications, setLiveNotifications] = useState<AppNotification[]>([]);
+  const [pendingSignInRedirect, setPendingSignInRedirect] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
+  const { t } = useTranslation();
+
+  const publicNavItems: NavItem[] = [
+    { label: t('nav.courses'), to: '/' },
+    { label: t('nav.freeLevelTest'), to: '/placement' },
+    { label: t('nav.freeTrial'), to: '/trial' },
+    { label: t('nav.joinClass'), to: '/enroll' },
+    { label: t('nav.help'), to: '/guide' },
+  ];
+
+  useEffect(() => {
+    if (!pendingSignInRedirect || loading || !effectiveProfile || !effectiveRole || isDemoSandbox) {
+      return;
+    }
+    setPendingSignInRedirect(false);
+    const target =
+      effectiveRole === 'owner'
+        ? ownerViewMode === 'teacher'
+          ? '/teach'
+          : '/admin'
+        : effectiveRole === 'admin'
+          ? '/admin'
+          : effectiveRole === 'teacher'
+            ? '/teach'
+            : effectiveRole === 'student' || effectiveRole === 'guardian'
+              ? '/app'
+              : '/pending';
+    navigate(target, { replace: true });
+  }, [
+    pendingSignInRedirect,
+    loading,
+    effectiveProfile,
+    effectiveRole,
+    isDemoSandbox,
+    ownerViewMode,
+    navigate,
+  ]);
 
   useEffect(() => {
     if (onOpenMobileDrawerRef) {
@@ -263,7 +297,7 @@ export const Layout: React.FC<{
   const resolvedHelp = pageHelp || getDefaultHelpForPath(location.pathname);
   const useSidebarShell = Boolean(sidebarGroups && sidebarGroups.length > 0);
   const effectiveNavItems =
-    navItems.length > 0 ? navItems : !effectiveProfile ? PUBLIC_NAV_ITEMS : [];
+    navItems.length > 0 ? navItems : !effectiveProfile ? publicNavItems : [];
   const canUseRoleSwitcher = isDemoSandbox || profile?.role === 'owner';
   const isRealOrDemoOwner =
     profile?.role === 'owner' || (isDemoSandbox && (previewRole === 'owner' || previewRole === 'none' || previewRole === 'teacher'));
@@ -319,8 +353,8 @@ export const Layout: React.FC<{
               : 'text-[#5C5256] dark:text-[#D5CBD0] hover:text-[#1F1A1C] dark:hover:text-white'
           }`}
         >
-          <Shield className="w-3.5 h-3.5" />
-          <span>Owner view</span>
+          <Shield className="w-3.5 h-3.5 shrink-0" />
+          <span>{t('nav.ownerView')}</span>
         </button>
         <button
           type="button"
@@ -331,8 +365,8 @@ export const Layout: React.FC<{
               : 'text-[#5C5256] dark:text-[#D5CBD0] hover:text-[#1F1A1C] dark:hover:text-white'
           }`}
         >
-          <BookOpen className="w-3.5 h-3.5" />
-          <span>Teacher view</span>
+          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+          <span>{t('nav.teacherView')}</span>
         </button>
       </div>
     );
@@ -424,29 +458,29 @@ export const Layout: React.FC<{
   const roleSubtitle =
     portalSubtitle ||
     (effectiveRole === 'owner' && isInTeacherView
-      ? 'Teacher View · Owner'
+      ? `${t('nav.teacherView')} · ${t('roles.owner')}`
       : effectiveRole === 'owner'
-        ? 'Owner Command Center'
+        ? t('roles.ownerCommandCenter')
         : effectiveRole === 'admin'
-          ? 'Admin Workspace'
+          ? t('roles.adminWorkspace')
           : effectiveRole === 'teacher'
-            ? 'Teacher Workspace'
+            ? t('roles.teacherWorkspace')
             : effectiveRole === 'guardian'
-              ? 'Guardian View'
-              : 'Student Portal');
+              ? t('roles.guardianView')
+              : t('roles.studentPortal'));
 
   const userRoleLabel =
     effectiveRole === 'owner' && isInTeacherView
-      ? 'Owner · Teaching My Classes'
+      ? `${t('roles.owner')} · ${t('nav.teacherView')}`
       : effectiveRole === 'owner'
-        ? 'Owner · Full edit'
+        ? t('roles.owner')
         : effectiveRole === 'admin'
-          ? 'Admin · School staff'
+          ? t('roles.admin')
           : effectiveRole === 'teacher'
-            ? 'Teacher'
+            ? t('roles.teacher')
             : effectiveRole === 'guardian'
-              ? 'Guardian · Read-only'
-              : 'Student';
+              ? t('roles.guardian')
+              : t('roles.student');
 
   const userInitial = (effectiveProfile?.displayName || 'H').charAt(0).toUpperCase();
 
@@ -472,10 +506,10 @@ export const Layout: React.FC<{
           <div className="px-4 py-3 border-b border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between gap-2 bg-[#FCF8F7] dark:bg-[#1A1618]">
             <div className="text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] flex items-center gap-2">
               <Bell className="w-4 h-4 text-[#8A1F31] dark:text-[#E0596F]" strokeWidth={1.75} />
-              Notifications
+              {t('notifications.title')}
               {unreadCount > 0 && (
                 <span className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F]">
-                  ({unreadCount} new)
+                  ({t('notifications.newCount', { count: unreadCount })})
                 </span>
               )}
             </div>
@@ -486,14 +520,14 @@ export const Layout: React.FC<{
                 className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F] hover:underline inline-flex items-center gap-1 cursor-pointer"
               >
                 <CheckCheck className="w-3.5 h-3.5" />
-                Mark all read
+                {t('notifications.markAllRead')}
               </button>
             )}
           </div>
           <div className="max-h-80 overflow-y-auto divide-y divide-[#F4ECEA] dark:divide-[#292326]">
             {notifications.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#6E6468] dark:text-[#A99EA2]">
-                You are all caught up. Reminders for classes, grades, and invoices appear here.
+                {t('notifications.empty')}
               </div>
             ) : (
               notifications.slice(0, 12).map((n) => (
@@ -582,7 +616,7 @@ export const Layout: React.FC<{
           >
             <span className="inline-flex items-center gap-2">
               <Search className="w-4 h-4 text-[#9A8F93]" strokeWidth={1.75} />
-              <span>Search…</span>
+              <span>{t('common.searchPlaceholder')}</span>
             </span>
             <kbd className="font-mono text-[10px] text-[#9A8F93] px-1.5 py-0.5 rounded bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B]">
               ⌘K
@@ -782,9 +816,19 @@ export const Layout: React.FC<{
               <span className="truncate">{getCityLabelForTimeZone(userTimeZone)} time</span>
             </span>
             <span className="text-[10px] text-[#8A1F31] dark:text-[#FF9EB0] font-semibold shrink-0">
-              Change
+              {t('common.change')}
             </span>
           </button>
+        )}
+
+        {/* Language switch inside mobile drawer */}
+        {isDrawer && (
+          <div className="flex items-center justify-between px-2 py-1">
+            <span className="text-xs font-medium text-[#6E6468] dark:text-[#A99EA2]">
+              {t('common.language')}
+            </span>
+            <LanguageSwitch compact />
+          </div>
         )}
 
         {/* Quiet Bottom Action Pair: Dark Toggle & Sign Out */}
@@ -797,20 +841,20 @@ export const Layout: React.FC<{
             {darkMode ? (
               <>
                 <Sun className="w-3.5 h-3.5 text-[#FFD23F]" />
-                <span>Light</span>
+                <span>{t('common.lightMode')}</span>
               </>
             ) : (
               <>
                 <Moon className="w-3.5 h-3.5 text-[#6E6468]" />
-                <span>Dark</span>
+                <span>{t('common.darkMode')}</span>
               </>
             )}
           </button>
           <button
             type="button"
             onClick={() => setHelpOpen(true)}
-            aria-label="Page help"
-            title="Help"
+            aria-label={t('nav.help')}
+            title={t('nav.help')}
             className="w-9 h-9 rounded-[10px] border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] text-[#5C5256] dark:text-[#D5CBD0] hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center justify-center transition-colors cursor-pointer"
           >
             <HelpCircle className="w-4 h-4" strokeWidth={1.75} />
@@ -819,8 +863,8 @@ export const Layout: React.FC<{
             <button
               type="button"
               onClick={isDemoSandbox ? exitDemoSandbox : logout}
-              aria-label={isDemoSandbox ? 'Exit demo mode' : 'Sign out'}
-              title={isDemoSandbox ? 'Exit demo mode' : 'Sign out'}
+              aria-label={isDemoSandbox ? t('common.exitDemo') : t('common.signOut')}
+              title={isDemoSandbox ? t('common.exitDemo') : t('common.signOut')}
               className="w-9 h-9 rounded-[10px] border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] text-[#5C5256] dark:text-[#D5CBD0] hover:text-[#C4342D] hover:bg-[#FCEBEA] dark:hover:bg-[#C4342D]/20 inline-flex items-center justify-center transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" strokeWidth={1.75} />
@@ -886,12 +930,13 @@ export const Layout: React.FC<{
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              <LanguageSwitch compact />
               {renderOwnerTeacherViewSwitch(true)}
               {searchItems && searchItems.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setSearchOpen(true)}
-                  aria-label="Search"
+                  aria-label={t('common.search')}
                   className="w-10 h-10 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] flex items-center justify-center text-[#6E6468] dark:text-[#C4B9BD]"
                 >
                   <Search className="w-[18px] h-[18px]" strokeWidth={1.75} />
@@ -909,7 +954,7 @@ export const Layout: React.FC<{
               mobileBottomTabs && mobileBottomTabs.length > 0 ? 'pb-24 md:pb-8' : ''
             }`}
           >
-            {/* Top-Right Quiet Utility Strip on Desktop (Owner view / Teacher view Switch, Time Zone Switcher, Notifications & Demo/Preview Indicator) */}
+            {/* Top-Right Quiet Utility Strip on Desktop (Owner view / Teacher view Switch, Language Switch, Time Zone Switcher, Notifications & Demo/Preview Indicator) */}
             <div className="hidden lg:flex flex-wrap items-center justify-between gap-3 -mb-2">
               <div className="flex flex-wrap items-center gap-2 text-xs text-[#9A8F93]">
                 {renderOwnerTeacherViewSwitch(false)}
@@ -921,18 +966,19 @@ export const Layout: React.FC<{
                 )}
                 {isDemoSandbox && (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF6E0] text-[#8F5B14] font-medium">
-                    Local demo data
+                    {t('common.localDemoData')}
                   </span>
                 )}
                 {topBarExtra}
               </div>
               <div className="flex items-center gap-2">
+                <LanguageSwitch />
                 {effectiveProfile && (
                   <button
                     type="button"
                     onClick={() => setTzModalOpen(true)}
                     className="h-10 px-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-xs font-medium text-[#6E6468] dark:text-[#C4B9BD] hover:text-[#1F1A1C] dark:hover:text-white hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                    title="Country & time zone"
+                    title={t('landing.countryAndTimezone')}
                   >
                     <Globe className="w-3.5 h-3.5 text-[#8A1F31]" />
                     <span>{countryCodeToFlag(effectiveProfile.country || 'MM')}</span>
@@ -946,7 +992,7 @@ export const Layout: React.FC<{
                   className="h-10 px-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-xs font-medium text-[#6E6468] dark:text-[#C4B9BD] hover:text-[#1F1A1C] dark:hover:text-white hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <HelpCircle className="w-4 h-4" strokeWidth={1.75} />
-                  Help
+                  {t('nav.help')}
                 </button>
               </div>
             </div>
@@ -1026,7 +1072,7 @@ export const Layout: React.FC<{
                   </h1>
                   <p className="text-sm text-[#6E6468] dark:text-[#A99EA2] max-w-2xl">
                     <span className="font-medium text-[#1F1A1C]/80 dark:text-[#F4EDEF]/80">
-                      In short:
+                      {t('common.inShort')}
                     </span>{' '}
                     {pageHeader.summary.replace(/^In short:\s*/i, '')}
                   </p>
@@ -1053,10 +1099,10 @@ export const Layout: React.FC<{
               </span>
               <div className="flex flex-wrap items-center gap-4">
                 <Link to="/guide" className="hover:text-[#1F1A1C] dark:hover:text-white">
-                  How to use
+                  {t('nav.howToUse')}
                 </Link>
                 <Link to="/verify" className="hover:text-[#1F1A1C] dark:hover:text-white">
-                  Verify certificate
+                  {t('nav.verifyCertificate')}
                 </Link>
                 <button
                   type="button"
@@ -1190,12 +1236,13 @@ export const Layout: React.FC<{
             </nav>
           )}
 
-          {/* Zone 3: Quiet utilities + single primary CTA */}
+          {/* Zone 3: Language Switch + Quiet utilities + single primary CTA */}
           <div className="flex items-center gap-2 shrink-0">
+            <LanguageSwitch compact />
             <button
               type="button"
               onClick={toggleDarkMode}
-              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              aria-label={darkMode ? t('common.lightMode') : t('common.darkMode')}
               className="w-10 h-10 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] flex items-center justify-center text-[#6E6468] dark:text-[#C4B9BD] hover:bg-[#FAF5F4] dark:hover:bg-[#292327] transition-colors shrink-0 cursor-pointer"
             >
               {darkMode ? <Sun className="w-4 h-4 text-[#FFD23F]" /> : <Moon className="w-4 h-4" />}
@@ -1220,7 +1267,7 @@ export const Layout: React.FC<{
                   }
                   className="hq-btn-primary text-xs sm:text-sm"
                 >
-                  Open workspace
+                  {t('nav.openWorkspace')}
                 </Link>
                 <button
                   type="button"
@@ -1228,16 +1275,20 @@ export const Layout: React.FC<{
                   className="hq-btn-secondary text-xs px-3"
                 >
                   <LogOut className="w-4 h-4" />
-                  <span>{isDemoSandbox ? 'Exit demo' : 'Sign out'}</span>
+                  <span>{isDemoSandbox ? t('common.exitDemo') : t('common.signOut')}</span>
                 </button>
               </div>
             ) : (
               <button
                 type="button"
-                onClick={signInWithGoogle}
+                disabled={Boolean(firebaseUser && loading)}
+                onClick={() => {
+                  setPendingSignInRedirect(true);
+                  signInWithGoogle();
+                }}
                 className="hq-btn-primary text-xs sm:text-sm"
               >
-                Sign in with Google
+                {firebaseUser && loading ? t('common.signingIn') : t('common.signInWithGoogle')}
               </button>
             )}
 
@@ -1266,6 +1317,12 @@ export const Layout: React.FC<{
                 {item.label}
               </Link>
             ))}
+            <div className="pt-2 px-3 flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#6E6468] dark:text-[#A99EA2]">
+                {t('common.language')}
+              </span>
+              <LanguageSwitch compact />
+            </div>
             {effectiveProfile && (
               <div className="pt-3 mt-2 border-t border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between gap-2">
                 <div className="text-xs">
@@ -1281,7 +1338,7 @@ export const Layout: React.FC<{
                   }}
                   className="hq-btn-secondary text-xs h-9 min-h-0 px-3"
                 >
-                  {isDemoSandbox ? 'Exit demo' : 'Sign out'}
+                  {isDemoSandbox ? t('common.exitDemo') : t('common.signOut')}
                 </button>
               </div>
             )}
