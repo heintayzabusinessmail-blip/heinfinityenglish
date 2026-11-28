@@ -885,7 +885,9 @@ export function evaluatePracticeReleaseForClass(params: {
   const { quiz, cohort } = params;
   const todayIso = params.todaySchoolIso || getMyanmarTodayIso();
   const mode: 'open_now' | 'follow_schedule' | 'hidden' =
-    (cohort?.id && quiz.releaseModeByClass?.[cohort.id]) || 'follow_schedule';
+    (cohort?.id && quiz.releaseModeByClass?.[cohort.id]) ||
+    cohort?.defaultReleaseMode ||
+    'follow_schedule';
 
   if (mode === 'hidden') {
     return {
@@ -897,12 +899,39 @@ export function evaluatePracticeReleaseForClass(params: {
     };
   }
 
-  // Determine class day index for this practice set
-  const inferredDayNo =
-    params.lessonDayNo && params.lessonDayNo > 0
-      ? params.lessonDayNo
-      : Math.max(1, (quiz.unitNumber || 1) * 3 - 2);
-  const releaseDateIso = cohort ? computeNthClassDate(cohort, inferredDayNo) : null;
+  const lessonCode = quiz.lessonCode || (quiz.id.endsWith('-PRAC') ? quiz.id.slice(0, -5) : '');
+  const isOptionalCdLesson = lessonCode
+    ? /[0-9]+[CD]$/i.test(lessonCode) || /-U[0-9]{2}-[0-9]+[CD]$/i.test(lessonCode)
+    : false;
+
+  // 1) Check explicit per-class lessonSchedule map first
+  let releaseDateIso: string | null = null;
+  if (cohort?.lessonSchedule && lessonCode && cohort.lessonSchedule[lessonCode]) {
+    releaseDateIso = cohort.lessonSchedule[lessonCode];
+  } else if (cohort && cohort.includeOptionalLessons === false && isOptionalCdLesson) {
+    // When optional C/D lessons are excluded from class days, keep their practice available as Extra Practice!
+    const unitPrefix = lessonCode.replace(/[0-9]+[CD]$/i, '');
+    const matchingUnitLessonDate = cohort.lessonSchedule
+      ? Object.entries(cohort.lessonSchedule).find(([k]) => k.startsWith(unitPrefix))?.[1] || null
+      : null;
+    releaseDateIso = matchingUnitLessonDate;
+    if (!releaseDateIso) {
+      return {
+        mode,
+        isVisible: true,
+        isOpen: true,
+        releaseDateIso: null,
+        reason: 'Extra practice (optional lesson)',
+      };
+    }
+  } else {
+    // 2) Fallback: determine class day index for this practice set
+    const inferredDayNo =
+      params.lessonDayNo && params.lessonDayNo > 0
+        ? params.lessonDayNo
+        : Math.max(1, (quiz.unitNumber || 1) * 3 - 2);
+    releaseDateIso = cohort ? computeNthClassDate(cohort, inferredDayNo) : null;
+  }
 
   if (mode === 'open_now') {
     return {
@@ -921,7 +950,10 @@ export function evaluatePracticeReleaseForClass(params: {
       isVisible: true,
       isOpen: true,
       releaseDateIso: null,
-      reason: 'Open for your level',
+      reason:
+        cohort?.includeOptionalLessons === false && isOptionalCdLesson
+          ? 'Extra practice (optional lesson)'
+          : 'Open for your level',
     };
   }
 
@@ -931,7 +963,14 @@ export function evaluatePracticeReleaseForClass(params: {
     isVisible: true,
     isOpen,
     releaseDateIso,
-    reason: isOpen ? `Released on ${releaseDateIso}` : `Opens on ${releaseDateIso}`,
+    reason:
+      cohort?.includeOptionalLessons === false && isOptionalCdLesson
+        ? isOpen
+          ? `Extra practice · Open since ${releaseDateIso}`
+          : `Extra practice · Opens on ${releaseDateIso}`
+        : isOpen
+          ? `Released on ${releaseDateIso}`
+          : `Opens on ${releaseDateIso}`,
   };
 }
 

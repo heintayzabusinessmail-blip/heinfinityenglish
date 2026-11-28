@@ -106,6 +106,7 @@ service cloud.firestore {
           'city', 'country', 'countryName', 'timeZone', 'timeZoneConfirmed',
           'ageGroup', 'isVolunteer', 'trustedTeacher', 'hourlyRateMmk', 'linkedStudentId',
           'guardianUid', 'referralCode', 'joinedWithCode', 'levelHistory',
+          'teacherTitle', 'bio', 'credentials', 'languages', 'availableTrialTimes',
           'privateNotes', 'notes', 'customFields', 'status', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
@@ -130,6 +131,11 @@ service cloud.firestore {
         && isOptionalString(data, 'referralCode', 32)
         && isOptionalString(data, 'joinedWithCode', 32)
         && (!('levelHistory' in data) || isBoundedStringList(data.levelHistory, 12))
+        && isOptionalString(data, 'teacherTitle', 120)
+        && isOptionalString(data, 'bio', 1200)
+        && (!('credentials' in data) || isBoundedStringList(data.credentials, 15))
+        && (!('languages' in data) || isBoundedStringList(data.languages, 10))
+        && (!('availableTrialTimes' in data) || isBoundedStringList(data.availableTrialTimes, 15))
         && isOptionalString(data, 'privateNotes', 2000)
         && isOptionalString(data, 'notes', 2000)
         && (!('customFields' in data) || data.customFields is map)
@@ -198,7 +204,9 @@ service cloud.firestore {
           'discountLabel', 'topics', 'customFields', 'scheduleDays',
           'scheduleTimeMmt', 'createdInTimeZone', 'durationMinutes', 'startDate', 'endDate',
           'meetingUrl', 'joinCode', 'joinCodeActive', 'joinCodeExpiresAt',
-          'lessonNotes', 'status', 'published', 'createdAt', 'updatedAt'
+          'lessonNotes', 'defaultReleaseMode', 'defaultSpeakingMode',
+          'includeOptionalLessons', 'linkedPracticeSetIds', 'lessonSchedule',
+          'skippedDates', 'templateAppliedAt', 'status', 'published', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidString(data.name, 1, 140)
@@ -217,7 +225,7 @@ service cloud.firestore {
         && isOptionalString(data, 'pricePlanId', 64)
         && isOptionalNumber(data, 'priceMmk')
         && isOptionalString(data, 'discountLabel', 120)
-        && (!('topics' in data) || isBoundedStringList(data.topics, 25))
+        && (!('topics' in data) || isBoundedStringList(data.topics, 40))
         && (!('customFields' in data) || data.customFields is map)
         && isBoundedStringList(data.scheduleDays, 7)
         && isValidString(data.scheduleTimeMmt, 1, 20)
@@ -230,6 +238,13 @@ service cloud.firestore {
         && data.joinCodeActive is bool
         && isOptionalString(data, 'joinCodeExpiresAt', 40)
         && isOptionalString(data, 'lessonNotes', 3000)
+        && (!('defaultReleaseMode' in data) || data.defaultReleaseMode in ['follow_schedule', 'open_now', 'hidden'])
+        && (!('defaultSpeakingMode' in data) || data.defaultSpeakingMode in ['optional', 'required', 'hidden'])
+        && isOptionalBool(data, 'includeOptionalLessons')
+        && (!('linkedPracticeSetIds' in data) || isBoundedStringList(data.linkedPracticeSetIds, 150))
+        && (!('lessonSchedule' in data) || data.lessonSchedule is map)
+        && (!('skippedDates' in data) || isBoundedStringList(data.skippedDates, 60))
+        && isOptionalString(data, 'templateAppliedAt', 40)
         && data.status in ['Active', 'Upcoming', 'Completed', 'Archived']
         && data.published is bool
         && isOptionalString(data, 'createdAt', 40)
@@ -455,7 +470,7 @@ service cloud.firestore {
           'adminPinEnabled', 'adminPinHash',
           'adminTimeoutMinutes', 'paymentMethods', 'softLockEnabled',
           'softLockGraceDays', 'invoicePrefix', 'receiptPrefix',
-          'telegramAdminHandle', 'testimonials', 'faqs', 'holidays',
+          'telegramAdminHandle', 'includeOwnerInPayroll', 'testimonials', 'faqs', 'holidays',
           'placementQuestions', 'privacyPolicy', 'termsOfService', 'landingConfig',
           'empowerStructure', 'lessonPractice', 'b2UnitBank', 'updatedAt'
         ])
@@ -478,6 +493,7 @@ service cloud.firestore {
         && isOptionalString(data, 'invoicePrefix', 20)
         && isOptionalString(data, 'receiptPrefix', 20)
         && isOptionalString(data, 'telegramAdminHandle', 80)
+        && isOptionalBool(data, 'includeOwnerInPayroll')
         && (!('testimonials' in data) || (data.testimonials is list && data.testimonials.size() <= 30))
         && (!('faqs' in data) || (data.faqs is list && data.faqs.size() <= 30))
         && (!('holidays' in data) || (data.holidays is list && data.holidays.size() <= 60))
@@ -1757,6 +1773,7 @@ service cloud.firestore {
         || request.auth.uid in existing().teacherIds
         || request.auth.uid in existing().studentIds
         || ('guardianIds' in existing() && request.auth.uid in existing().guardianIds)
+        || existing().joinCodeActive == true
       );
 
       allow list: if isVerified() && (

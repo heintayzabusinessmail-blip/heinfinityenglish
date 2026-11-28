@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
 import {
   ArrowLeft,
   Calendar,
@@ -13,7 +13,8 @@ import { db } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
 import { buildDemoDataset } from '../data/demoData';
 import { bookPublicTrialSlot } from '../services/firestoreService';
-import { LeadSource, TrialSlot } from '../types/hq';
+import { LandingPageConfig, LeadSource, PublicSiteConfig, TrialSlot } from '../types/hq';
+import { TEACHER_HEIN_AVATAR } from '../utils/myanmar';
 import { Layout } from '../components/Layout';
 import { StatusChip } from '../components/StatusChip';
 import {
@@ -41,6 +42,9 @@ export const BookTrialPage: React.FC = () => {
   const [slots, setSlots] = useState<TrialSlot[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedSlotId, setSelectedSlotId] = useState<string>('');
+  const [teacherProfile, setTeacherProfile] = useState<Partial<LandingPageConfig> | null>(
+    demoData.publicSiteConfig?.landingConfig || null
+  );
 
   const [visitorLocation, setVisitorLocation] = useState<CountryTimeZoneValue>(() => {
     const detectedTz = detectBrowserTimeZone();
@@ -82,8 +86,15 @@ export const BookTrialPage: React.FC = () => {
         return;
       }
       try {
-        const snap = await getDocs(query(collection(db, 'trialSlots'), where('status', '==', 'Available')));
+        const [snap, pubSnap] = await Promise.all([
+          getDocs(query(collection(db, 'trialSlots'), where('status', '==', 'Available'))),
+          getDoc(doc(db, 'settings', 'public')).catch(() => null),
+        ]);
         if (!active) return;
+        if (pubSnap && pubSnap.exists()) {
+          const pubCfg = pubSnap.data() as PublicSiteConfig;
+          if (pubCfg.landingConfig) setTeacherProfile(pubCfg.landingConfig);
+        }
         const loaded = snap.docs
           .map((d) => d.data() as TrialSlot)
           .sort((a, b) => `${a.date}_${a.startTimeMmt}`.localeCompare(`${b.date}_${b.startTimeMmt}`));
@@ -255,6 +266,44 @@ export const BookTrialPage: React.FC = () => {
           }}
           schoolTimeZone={schoolTimeZone}
         />
+
+        {/* Meet Teacher Hein (Owner & Lead Trial Instructor) */}
+        <div className="hq-card p-5 flex flex-col sm:flex-row items-start gap-4 bg-white dark:bg-[#1F1A1D]">
+          <img
+            src={teacherProfile?.aboutPhotoUrl || TEACHER_HEIN_AVATAR}
+            alt="Teacher Hein"
+            referrerPolicy="no-referrer"
+            className="w-16 h-16 rounded-2xl object-cover object-top ring-2 ring-[#8A1F31]/20 shrink-0 bg-[#F9ECEE]"
+          />
+          <div className="flex-1 min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                {teacherProfile?.aboutTitle || 'Teacher Hein (Founder & Lead Instructor)'}
+              </h2>
+              <span className="rounded-md bg-[#FFF2EC] dark:bg-[#8A1F31]/20 px-2 py-0.5 text-[11px] font-semibold text-[#8A1F31] dark:text-[#FF9EB0]">
+                Available for Trial Lessons
+              </span>
+            </div>
+            <p className="text-xs text-[#6E6468] dark:text-[#C4B9BD] leading-relaxed">
+              {teacherProfile?.aboutBio ||
+                'Founder & Lead Cambridge Empower 2nd Edition instructor at Heinfinity English. Meet Teacher Hein or our teaching team for a friendly 25-minute speaking assessment.'}
+            </p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[11px] text-[#5C5256] dark:text-[#D5CBD0]">
+              {(teacherProfile?.aboutLanguages || ['English (C2)', 'Burmese (Native)']).length > 0 && (
+                <span>
+                  <strong>Languages:</strong>{' '}
+                  {(teacherProfile?.aboutLanguages || ['English (C2)', 'Burmese (Native)']).join(' · ')}
+                </span>
+              )}
+              {(teacherProfile?.aboutTrialTimes || ['Tue / Thu · 6:00 PM – 9:00 PM MMT', 'Sat / Sun · 10:00 AM – 5:00 PM MMT']).length > 0 && (
+                <span>
+                  <strong>Trial hours:</strong>{' '}
+                  {(teacherProfile?.aboutTrialTimes || ['Tue / Thu · 6:00 PM – 9:00 PM MMT', 'Sat / Sun · 10:00 AM – 5:00 PM MMT']).join(' · ')}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
 
         {confirmedSlot ? (
           <div className="hq-card p-6 sm:p-8 space-y-5">

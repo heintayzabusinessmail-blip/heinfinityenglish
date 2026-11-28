@@ -20,6 +20,8 @@ import {
 } from '../services/starterSeedService';
 
 export type PreviewRole = 'none' | 'owner' | 'teacher' | 'student' | 'guardian';
+export type OwnerViewMode = 'owner' | 'teacher';
+const OWNER_VIEW_MODE_KEY = 'heinfinity_owner_view_mode';
 
 function mergeById<T extends { id: string }>(existing: T[], incoming: T[], preserveEdited = false): T[] {
   const existingMap = new Map<string, T>();
@@ -73,6 +75,8 @@ interface AuthContextValue {
   setDemoData: React.Dispatch<React.SetStateAction<DemoDataset>>;
   previewRole: PreviewRole;
   setPreviewRole: (role: PreviewRole) => void;
+  ownerViewMode: OwnerViewMode;
+  setOwnerViewMode: (mode: OwnerViewMode) => void;
   enterDemoSandbox: (role: Exclude<PreviewRole, 'none'>) => void;
   exitDemoSandbox: () => void;
   signInWithGoogle: () => Promise<void>;
@@ -119,6 +123,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isDemoSandbox, setIsDemoSandbox] = useState(false);
   const [demoData, setDemoData] = useState<DemoDataset>(() => buildDemoDataset('demo_owner_hein'));
   const [previewRole, setPreviewRoleState] = useState<PreviewRole>('none');
+  const [ownerViewMode, setOwnerViewModeState] = useState<OwnerViewMode>(() => {
+    if (typeof window === 'undefined') return 'owner';
+    return localStorage.getItem(OWNER_VIEW_MODE_KEY) === 'teacher' ? 'teacher' : 'owner';
+  });
   const [starterBundleLoaded, setStarterBundleLoaded] = useState(false);
   const [starterSeedProgress, setStarterSeedProgress] = useState<StarterSeedProgress | null>(null);
   const ownerAutoSeedTriggeredRef = useRef<string | null>(null);
@@ -234,10 +242,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           const detectedTz = detectBrowserTimeZone();
           const suggestedLoc = suggestCountryFromTimeZone(detectedTz);
+          const isOwnerAccount = assignedRole === 'owner';
           const newProfile: UserProfile = {
             uid: fbUser.uid,
             email: emailLower || `${fbUser.uid}@heinfinity.local`,
-            displayName: (fbUser.displayName || 'Heinfinity Member').slice(0, 120),
+            displayName: (fbUser.displayName || (isOwnerAccount ? 'Teacher Hein' : 'Heinfinity Member')).slice(0, 120),
             photoUrl: (fbUser.photoURL || '').slice(0, 500),
             role: assignedRole,
             city: suggestedLoc.tzOption.city || 'Yangon',
@@ -249,6 +258,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             hourlyRateMmk,
             linkedStudentId,
             referralCode: generateReferralCode(fbUser.displayName || 'HEIN'),
+            ...(isOwnerAccount
+              ? {
+                  teacherTitle: 'Founder & Lead English Teacher',
+                  bio: 'Founder & Lead Cambridge Empower 2nd Edition instructor at Heinfinity English. Specialising in A1–C1 communicative fluency, academic writing, and IELTS exam preparation.',
+                  credentials: [
+                    'CELTA / TESOL Certified English Instructor',
+                    'Cambridge Empower 2nd Edition Curriculum Specialist',
+                    'IELTS Academic & Speaking Coach',
+                  ],
+                  languages: ['English (C2)', 'Burmese (Native)'],
+                  availableTrialTimes: [
+                    'Tue / Thu · 6:00 PM – 9:00 PM MMT',
+                    'Sat / Sun · 10:00 AM – 5:00 PM MMT',
+                  ],
+                }
+              : {}),
             status,
             createdAt: now,
             updatedAt: now,
@@ -362,6 +387,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setPreviewRoleState(role);
   }, []);
 
+  const setOwnerViewMode = useCallback((mode: OwnerViewMode) => {
+    setOwnerViewModeState(mode);
+    try {
+      localStorage.setItem(OWNER_VIEW_MODE_KEY, mode);
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
+
   const enterDemoSandbox = useCallback((role: Exclude<PreviewRole, 'none'>) => {
     setIsDemoSandbox(true);
     setPreviewRoleState(role);
@@ -391,6 +425,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Determine effective profile & role:
   // REAL students/teachers/guardians/pending NEVER get role-switching!
+  // And when the REAL Owner switches to "Teacher view", effectiveProfile stays their real Owner profile (role: 'owner', uid: profile.uid)
+  // so they see ONLY their own assigned classes in TeacherPortal while keeping full owner rights!
   let effectiveProfile: UserProfile | null = profile;
   if (isDemoSandbox) {
     if (previewRole === 'teacher') {
@@ -402,10 +438,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } else {
       effectiveProfile = demoData.users[0];
     }
-  } else if (profile?.role === 'owner' && previewRole !== 'none' && previewRole !== 'owner') {
-    if (previewRole === 'teacher') {
-      effectiveProfile = demoData.users.find((u) => u.role === 'teacher') || profile;
-    } else if (previewRole === 'student') {
+  } else if (profile?.role === 'owner' && (previewRole === 'student' || previewRole === 'guardian')) {
+    if (previewRole === 'student') {
       effectiveProfile = demoData.users.find((u) => u.uid === 'demo_stu_aung') || profile;
     } else if (previewRole === 'guardian') {
       effectiveProfile = demoData.users.find((u) => u.role === 'guardian') || profile;
@@ -606,6 +640,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setDemoData,
         previewRole,
         setPreviewRole,
+        ownerViewMode,
+        setOwnerViewMode,
         enterDemoSandbox,
         exitDemoSandbox,
         signInWithGoogle,

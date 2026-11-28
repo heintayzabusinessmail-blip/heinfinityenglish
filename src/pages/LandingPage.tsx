@@ -936,16 +936,58 @@ export const LandingPage: React.FC = () => {
           className="py-16 sm:py-20 border-t border-[#E6DAD6] dark:border-[#2E272B]"
         >
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
-            <div className="lg:col-span-5 space-y-3">
-              <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
-                Meet your teacher
-              </p>
-              <h2 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] [text-wrap:balance]">
-                {landing.aboutTitle}
-              </h2>
-              <p className="text-sm font-medium text-[#8A1F31] dark:text-[#E0596F] pt-1">
+            <div className="lg:col-span-5 space-y-4">
+              <div className="flex items-center gap-4">
+                <img
+                  src={landing.aboutPhotoUrl || TEACHER_HEIN_AVATAR}
+                  alt={landing.aboutTitle}
+                  referrerPolicy="no-referrer"
+                  className="w-20 h-20 rounded-2xl object-cover object-top ring-2 ring-[#8A1F31]/20 bg-[#F9ECEE] shrink-0"
+                />
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
+                    Meet your teacher
+                  </p>
+                  <h2 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] [text-wrap:balance]">
+                    {landing.aboutTitle}
+                  </h2>
+                </div>
+              </div>
+              <p className="text-sm font-medium text-[#8A1F31] dark:text-[#E0596F]">
                 Philosophy: “Say it out loud.”
               </p>
+              {((landing.aboutLanguages && landing.aboutLanguages.length > 0) ||
+                (landing.aboutTrialTimes && landing.aboutTrialTimes.length > 0)) && (
+                <div className="rounded-2xl border border-[#E6DAD6] dark:border-[#2E272B] bg-white/80 dark:bg-[#1F1A1D] p-4 space-y-2.5 text-xs">
+                  {landing.aboutLanguages && landing.aboutLanguages.length > 0 && (
+                    <div>
+                      <span className="font-semibold text-[#6E6468] dark:text-[#A89CA0]">
+                        Languages:
+                      </span>{' '}
+                      <span className="font-medium text-[#1F1A1C] dark:text-[#F4EDEF]">
+                        {landing.aboutLanguages.join(' · ')}
+                      </span>
+                    </div>
+                  )}
+                  {landing.aboutTrialTimes && landing.aboutTrialTimes.length > 0 && (
+                    <div>
+                      <span className="font-semibold text-[#6E6468] dark:text-[#A89CA0]">
+                        Trial lesson availability:
+                      </span>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {landing.aboutTrialTimes.map((slotLabel) => (
+                          <span
+                            key={slotLabel}
+                            className="inline-flex rounded-lg bg-[#FFF2EC] dark:bg-[#8A1F31]/20 px-2 py-0.5 text-[11px] font-semibold text-[#8A1F31] dark:text-[#FF9EB0]"
+                          >
+                            {slotLabel}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="lg:col-span-7 space-y-6">

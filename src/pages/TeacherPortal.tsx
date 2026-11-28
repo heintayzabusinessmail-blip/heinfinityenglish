@@ -171,7 +171,8 @@ export const TeacherPortal: React.FC = () => {
   } = useAuth();
 
   const useLocalDemo =
-    isDemoSandbox || (profile?.role === 'owner' && previewRole !== 'none' && previewRole !== 'owner');
+    isDemoSandbox ||
+    (profile?.role === 'owner' && (previewRole === 'student' || previewRole === 'guardian'));
   const teacherUid = effectiveProfile?.uid || '';
   const location = useLocation();
   const navigate = useNavigate();
@@ -226,7 +227,7 @@ export const TeacherPortal: React.FC = () => {
   // Phase 2 teacher-scoped assessment state
   const [levels, setLevels] = useState<Level[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
-  const [quizzes, setQuizzes] = useState<Quiz[]>([]);
+  const [allPublishedQuizzes, setAllPublishedQuizzes] = useState<Quiz[]>([]);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [grades, setGrades] = useState<Grade[]>([]);
   const [rubrics, setRubrics] = useState<RubricConfig[]>([]);
@@ -268,7 +269,21 @@ export const TeacherPortal: React.FC = () => {
   const [versionHistory, setVersionHistory] = useState<VersionSnapshot[]>([]);
   const [importJobs, setImportJobs] = useState<ImportJobDoc[]>([]);
   const [approvals, setApprovals] = useState<ContentApprovalDoc[]>([]);
-  const isTrustedTeacher = Boolean(effectiveProfile?.trustedTeacher);
+  const isTrustedTeacher = Boolean(
+    effectiveProfile?.trustedTeacher || effectiveProfile?.role === 'owner'
+  );
+
+  // Scope quizzes strictly to the teacher's assigned classes / levels
+  const quizzes = useMemo(() => {
+    const myLevelIds = new Set(classes.map((c) => c.levelId));
+    const myClassIds = new Set(classes.map((c) => c.id));
+    return allPublishedQuizzes.filter(
+      (q) =>
+        (q.teacherIds || []).includes(teacherUid) ||
+        (q.classId && myClassIds.has(q.classId)) ||
+        myLevelIds.has(q.levelId)
+    );
+  }, [allPublishedQuizzes, classes, teacherUid]);
 
   // Add session form
   const [newSessClassId, setNewSessClassId] = useState('');
@@ -307,11 +322,7 @@ export const TeacherPortal: React.FC = () => {
       );
       setLevels(demoData.levels);
       setCourses(demoData.courses);
-      setQuizzes(
-        demoData.quizzes.filter(
-          (q) => (q.teacherIds || []).includes(teacherUid) || myClasses.some((c) => c.levelId === q.levelId)
-        )
-      );
+      setAllPublishedQuizzes(demoData.quizzes);
       setSubmissions(demoData.submissions.filter((s) => s.teacherIds.includes(teacherUid)));
       setGrades(demoData.grades.filter((g) => g.teacherIds.includes(teacherUid)));
       setRubrics(demoData.rubrics);
@@ -404,11 +415,32 @@ export const TeacherPortal: React.FC = () => {
         (err) => handleFirestoreError(err, OperationType.LIST, 'units')
       )
     );
+    let levelScopeLessons: LessonItem[] = [];
+    let classScopeLessons: LessonItem[] = [];
+    const syncMergedLessonItems = () => {
+      const m = new Map<string, LessonItem>();
+      levelScopeLessons.forEach((l) => m.set(l.id, l));
+      classScopeLessons.forEach((l) => m.set(l.id, l));
+      setLessonItems(Array.from(m.values()));
+    };
     unsubs.push(
       onSnapshot(
         query(collection(db, 'lessonItems'), where('published', '==', true), where('scope', '==', 'level')),
-        (snap) => setLessonItems(snap.docs.map((d) => d.data() as LessonItem)),
+        (snap) => {
+          levelScopeLessons = snap.docs.map((d) => d.data() as LessonItem);
+          syncMergedLessonItems();
+        },
         (err) => handleFirestoreError(err, OperationType.LIST, 'lessonItems')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'lessonItems'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => {
+          classScopeLessons = snap.docs.map((d) => d.data() as LessonItem);
+          syncMergedLessonItems();
+        },
+        () => undefined
       )
     );
     unsubs.push(
@@ -428,7 +460,7 @@ export const TeacherPortal: React.FC = () => {
     unsubs.push(
       onSnapshot(
         query(collection(db, 'quizzes'), where('published', '==', true)),
-        (snap) => setQuizzes(snap.docs.map((d) => d.data() as Quiz)),
+        (snap) => setAllPublishedQuizzes(snap.docs.map((d) => d.data() as Quiz)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'quizzes')
       )
     );

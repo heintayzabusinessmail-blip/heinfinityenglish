@@ -684,7 +684,13 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
           <form onSubmit={handleAddTrialSlot} className="grid grid-cols-1 sm:grid-cols-5 gap-2.5 text-xs">
             {mode === 'owner' ? (
               <select value={slotTeacherId} onChange={(e) => setSlotTeacherId(e.target.value)} className="hq-input text-xs">
-                {teachers.map((t) => <option key={t.uid} value={t.uid}>{t.displayName}</option>)}
+                {teachers.map((t) => (
+                  <option key={t.uid} value={t.uid}>
+                    {t.role === 'owner'
+                      ? `${t.displayName.replace(/\s*\(Owner\)\s*$/i, '')} (Owner)`
+                      : t.displayName}
+                  </option>
+                ))}
               </select>
             ) : (
               <input type="text" disabled value={currentUser.displayName} className="hq-input text-xs opacity-70" />

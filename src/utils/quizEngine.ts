@@ -169,10 +169,14 @@ export function isSpeakingQuestion(q: Pick<QuizQuestion, 'type'>): boolean {
 
 export function getEffectiveSpeakingMode(
   quiz?: Pick<Quiz, 'speakingMode' | 'speakingModeByClass'> | null,
-  classId?: string
+  classId?: string,
+  classDefaultSpeakingMode?: SpeakingMode
 ): SpeakingMode {
   if (classId && quiz?.speakingModeByClass?.[classId]) {
     return quiz.speakingModeByClass[classId];
+  }
+  if (classDefaultSpeakingMode) {
+    return classDefaultSpeakingMode;
   }
   return quiz?.speakingMode || 'optional';
 }
@@ -180,10 +184,11 @@ export function getEffectiveSpeakingMode(
 export function isQuestionHiddenForStudent(
   q: QuizQuestion,
   quiz?: Pick<Quiz, 'speakingMode' | 'speakingModeByClass'> | null,
-  classId?: string
+  classId?: string,
+  classDefaultSpeakingMode?: SpeakingMode
 ): boolean {
   if (q.hidden) return true;
-  if (isSpeakingQuestion(q) && getEffectiveSpeakingMode(quiz, classId) === 'hidden') {
+  if (isSpeakingQuestion(q) && getEffectiveSpeakingMode(quiz, classId, classDefaultSpeakingMode) === 'hidden') {
     return true;
   }
   return false;
@@ -192,10 +197,12 @@ export function isQuestionHiddenForStudent(
 export function isQuestionOptional(
   q: QuizQuestion,
   quiz?: Pick<Quiz, 'speakingMode' | 'speakingModeByClass'> | null,
-  classId?: string
+  classId?: string,
+  classDefaultSpeakingMode?: SpeakingMode
 ): boolean {
   if (isSpeakingQuestion(q)) {
-    const classOverride = classId ? quiz?.speakingModeByClass?.[classId] : undefined;
+    const classOverride =
+      (classId ? quiz?.speakingModeByClass?.[classId] : undefined) || classDefaultSpeakingMode;
     if (classOverride === 'required') return false;
     if (classOverride === 'optional') return true;
     if (quiz?.speakingMode === 'required') return false;
@@ -229,18 +236,21 @@ export function resolveSpeakingStatusForQuiz(params: {
   attempts: QuizAttempt[];
   submissions: Submission[];
   classId?: string;
+  classDefaultSpeakingMode?: SpeakingMode;
 }): QuizSpeakingStatusInfo {
-  const { quiz, attempts, submissions, classId } = params;
+  const { quiz, attempts, submissions, classId, classDefaultSpeakingMode } = params;
   const flat = flattenQuizQuestions(quiz.questions || []);
   const speakingQuestions = flat.filter((q) => isSpeakingQuestion(q));
   if (speakingQuestions.length === 0) {
     return { hasSpeaking: false, isOptional: false, state: 'none', label: '' };
   }
-  const mode = getEffectiveSpeakingMode(quiz, classId);
+  const mode = getEffectiveSpeakingMode(quiz, classId, classDefaultSpeakingMode);
   if (mode === 'hidden') {
     return { hasSpeaking: false, isOptional: true, state: 'hidden', label: '' };
   }
-  const optional = speakingQuestions.every((q) => isQuestionOptional(q, quiz, classId));
+  const optional = speakingQuestions.every((q) =>
+    isQuestionOptional(q, quiz, classId, classDefaultSpeakingMode)
+  );
 
   // Match any Speaking submission linked to this quiz
   const speakingSubs = submissions
@@ -917,7 +927,8 @@ export function gradeSingleQuestion(
 export function gradeAdvancedQuiz(
   quiz: Quiz,
   userAnswers: Record<string, unknown>,
-  classId?: string
+  classId?: string,
+  classDefaultSpeakingMode?: SpeakingMode
 ): {
   answers: QuizAnswerRecord[];
   score: number;
@@ -932,17 +943,17 @@ export function gradeAdvancedQuiz(
   starsEarned: number;
 } {
   const flat = flattenQuizQuestions(quiz.questions).filter(
-    (q) => !isQuestionHiddenForStudent(q, quiz, classId)
+    (q) => !isQuestionHiddenForStudent(q, quiz, classId, classDefaultSpeakingMode)
   );
   const answers = flat.map((q) =>
     gradeSingleQuestion(q, userAnswers[q.id] ?? '', {
-      isOptional: isQuestionOptional(q, quiz, classId),
+      isOptional: isQuestionOptional(q, quiz, classId, classDefaultSpeakingMode),
     })
   );
 
   // Separate optional speaking tracking so it never lowers auto-graded % or blocks "Done"
   const optionalSpeakingQuestions = flat.filter(
-    (q) => isSpeakingQuestion(q) && isQuestionOptional(q, quiz, classId)
+    (q) => isSpeakingQuestion(q) && isQuestionOptional(q, quiz, classId, classDefaultSpeakingMode)
   );
   const answeredOptionalSpeaking = answers.filter(
     (a) => a.questionType === 'speaking' && a.isOptional && !a.skipped

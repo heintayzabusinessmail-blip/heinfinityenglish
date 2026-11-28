@@ -118,11 +118,11 @@ export default function App() {
               }
             />
 
-            {/* Locked Teacher Area */}
+            {/* Locked Teacher Area (accessible to Teachers and to the Owner in Teacher view) */}
             <Route
               path="/teach/*"
               element={
-                <RoleGuard allowedRoles={['teacher']}>
+                <RoleGuard allowedRoles={['teacher', 'owner']}>
                   <TeacherPortal />
                 </RoleGuard>
               }

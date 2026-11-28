@@ -213,6 +213,22 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
     () => users.filter((u) => u.role === 'teacher' || u.role === 'owner'),
     [users]
   );
+  const includeOwnerInPayroll = Boolean(financeSettings.includeOwnerInPayroll);
+  const ownerUids = useMemo(
+    () => new Set(users.filter((u) => u.role === 'owner').map((u) => u.uid)),
+    [users]
+  );
+  const payrollEligibleTeachers = useMemo(
+    () => teachers.filter((t) => includeOwnerInPayroll || t.role !== 'owner'),
+    [teachers, includeOwnerInPayroll]
+  );
+  const visiblePayroll = useMemo(
+    () =>
+      includeOwnerInPayroll
+        ? payroll
+        : payroll.filter((pr) => !ownerUids.has(pr.teacherId)),
+    [payroll, includeOwnerInPayroll, ownerUids]
+  );
 
   const [newInvStudentId, setNewInvStudentId] = useState<string>('');
   const [newInvClassId, setNewInvClassId] = useState<string>('');
@@ -1721,13 +1737,52 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
       {/* ================================================== */}
       {subTab === 'payroll' && isOwner && (
         <div className="space-y-5">
+          {/* Owner Payroll Exclusion Switch (Default OFF) */}
+          <div className="card-hq p-4 flex flex-wrap items-center justify-between gap-3 bg-[#FFF2EC]/60 border border-[#8A1F31]/20">
+            <div>
+              <p className="text-sm font-semibold text-[#1F1A1C]">
+                Include owner in payroll
+              </p>
+              <p className="text-xs text-[#6E6468]">
+                Default OFF — excludes the Owner from payroll payouts while still counting all Owner teaching hours in reports below.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={includeOwnerInPayroll}
+              onClick={async () => {
+                const nextVal = !includeOwnerInPayroll;
+                await onSaveFinanceSettings({
+                  ...financeSettings,
+                  includeOwnerInPayroll: nextVal,
+                });
+                if (!nextVal && ownerUids.has(payTeacherId)) {
+                  setPayTeacherId('');
+                }
+                notify(
+                  nextVal
+                    ? 'Owner included in payroll generator and payout records.'
+                    : 'Owner excluded from payroll (teaching hours still counted in reports).'
+                );
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                includeOwnerInPayroll
+                  ? 'bg-[#8A1F31] text-white border-[#8A1F31]'
+                  : 'bg-white text-[#5C5256] border-[#EFE5E3] hover:bg-[#FAF5F4]'
+              }`}
+            >
+              {includeOwnerInPayroll ? 'ON · Owner included' : 'OFF · Owner excluded (Default)'}
+            </button>
+          </div>
+
           <form onSubmit={handleGenerateTeacherPayroll} className="card-hq p-5 space-y-4">
             <div>
               <h3 className="font-display font-semibold text-lg">
                 Monthly Teacher Payroll Generator (Owner Only)
               </h3>
               <p className="text-xs text-[#6E6468]">
-                Automatically pulls teaching sessions & hours from the class schedule for the selected month. Volunteer teachers stay at 0 Ks/hr with all hours logged & recognized.
+                Automatically pulls teaching sessions &amp; hours from the class schedule for the selected month. Volunteer teachers stay at 0 Ks/hr with all hours logged &amp; recognized.
               </p>
             </div>
 
@@ -1751,11 +1806,15 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
                   required
                 >
                   <option value="">Select teacher...</option>
-                  {teachers.map((t) => {
+                  {payrollEligibleTeachers.map((t) => {
                     const st = teacherMonthStats.get(t.uid) || { sessionsCount: 0, totalHours: 0 };
+                    const label =
+                      t.role === 'owner'
+                        ? `${t.displayName.replace(/\s*\(Owner\)\s*$/i, '')} (Owner)`
+                        : t.displayName;
                     return (
                       <option key={t.uid} value={t.uid}>
-                        {t.displayName} ({t.isVolunteer ? 'Volunteer 0 Ks/hr' : `${formatMmk(t.hourlyRateMmk || 25000)}/hr`} · {st.totalHours}h)
+                        {label} ({t.isVolunteer ? 'Volunteer 0 Ks/hr' : `${formatMmk(t.hourlyRateMmk || 25000)}/hr`} · {st.totalHours}h)
                       </option>
                     );
                   })}
@@ -1813,11 +1872,56 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
             </div>
           </form>
 
+          {/* Teaching Hours Report — Always Counts Owner Teaching Hours */}
+          <div className="card-hq p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display font-semibold text-base">
+                  Teaching Hours Report ({payrollMonth}) · All Teachers incl. Owner
+                </h3>
+                <p className="text-xs text-[#6E6468]">
+                  Owner teaching hours are always counted in school teaching reports even when excluded from payroll.
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {teachers.map((t) => {
+                const st = teacherMonthStats.get(t.uid) || { sessionsCount: 0, totalHours: 0 };
+                const isOwnerRow = t.role === 'owner';
+                return (
+                  <div
+                    key={t.uid}
+                    className="rounded-xl border border-[#EFE5E3] bg-white p-3.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[#1F1A1C] truncate">
+                        {isOwnerRow
+                          ? `${t.displayName.replace(/\s*\(Owner\)\s*$/i, '')} (Owner)`
+                          : t.displayName}
+                      </p>
+                      <p className="text-[11px] text-[#6E6468]">
+                        {isOwnerRow && !includeOwnerInPayroll
+                          ? 'Excluded from payroll · Hours tracked'
+                          : t.isVolunteer
+                            ? 'Volunteer · Hours tracked'
+                            : 'Included in payroll'}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0 tabular-nums">
+                      <p className="text-base font-bold text-[#8A1F31]">{st.totalHours} hrs</p>
+                      <p className="text-[11px] text-[#6E6468]">{st.sessionsCount} sessions</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="card-hq p-5 space-y-3">
             <h3 className="font-display font-semibold text-lg">
-              Payroll Records ({payroll.length})
+              Payroll Records ({visiblePayroll.length})
             </h3>
-            {payroll
+            {visiblePayroll
               .slice()
               .sort((a, b) => b.month.localeCompare(a.month))
               .map((pr) => (

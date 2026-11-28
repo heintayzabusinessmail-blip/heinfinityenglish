@@ -218,6 +218,8 @@ export const Layout: React.FC<{
     setDemoData,
     previewRole,
     setPreviewRole,
+    ownerViewMode,
+    setOwnerViewMode,
     exitDemoSandbox,
     logout,
     darkMode,
@@ -263,6 +265,78 @@ export const Layout: React.FC<{
   const effectiveNavItems =
     navItems.length > 0 ? navItems : !effectiveProfile ? PUBLIC_NAV_ITEMS : [];
   const canUseRoleSwitcher = isDemoSandbox || profile?.role === 'owner';
+  const isRealOrDemoOwner =
+    profile?.role === 'owner' || (isDemoSandbox && (previewRole === 'owner' || previewRole === 'none' || previewRole === 'teacher'));
+
+  const isInTeacherView =
+    location.pathname.startsWith('/teach') ||
+    (profile?.role === 'owner' && !location.pathname.startsWith('/admin') && ownerViewMode === 'teacher');
+
+  const handleSelectOwnerOrTeacherView = (mode: 'owner' | 'teacher') => {
+    setOwnerViewMode(mode);
+    if (isDemoSandbox) {
+      setPreviewRole(mode === 'teacher' ? 'teacher' : 'owner');
+    } else {
+      setPreviewRole('none');
+    }
+    setUserMenuOpen(false);
+    setMobileDrawerOpen(false);
+    navigate(mode === 'teacher' ? '/teach' : '/admin');
+  };
+
+  // Sync ownerViewMode when Owner navigates directly to /admin or /teach
+  useEffect(() => {
+    if (profile?.role !== 'owner') return;
+    if (location.pathname.startsWith('/teach') && ownerViewMode !== 'teacher') {
+      setOwnerViewMode('teacher');
+    } else if (location.pathname.startsWith('/admin') && ownerViewMode !== 'owner') {
+      setOwnerViewMode('owner');
+    }
+  }, [location.pathname, ownerViewMode, profile?.role, setOwnerViewMode]);
+
+  const renderOwnerTeacherViewSwitch = (compact = false) => {
+    if (!isRealOrDemoOwner) return null;
+    const activeMode: 'owner' | 'teacher' = location.pathname.startsWith('/teach')
+      ? 'teacher'
+      : location.pathname.startsWith('/admin')
+        ? 'owner'
+        : ownerViewMode;
+
+    return (
+      <div
+        role="group"
+        aria-label="Switch between Owner view and Teacher view"
+        className={`inline-flex items-center rounded-xl border border-[#8A1F31]/25 bg-white dark:bg-[#1F1A1D] p-1 shadow-xs ${
+          compact ? 'text-[11px]' : 'text-xs'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => handleSelectOwnerOrTeacherView('owner')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold transition-colors cursor-pointer ${
+            activeMode === 'owner'
+              ? 'bg-[#8A1F31] text-white shadow-xs'
+              : 'text-[#5C5256] dark:text-[#D5CBD0] hover:text-[#1F1A1C] dark:hover:text-white'
+          }`}
+        >
+          <Shield className="w-3.5 h-3.5" />
+          <span>Owner view</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleSelectOwnerOrTeacherView('teacher')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold transition-colors cursor-pointer ${
+            activeMode === 'teacher'
+              ? 'bg-[#8A1F31] text-white shadow-xs'
+              : 'text-[#5C5256] dark:text-[#D5CBD0] hover:text-[#1F1A1C] dark:hover:text-white'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>Teacher view</span>
+        </button>
+      </div>
+    );
+  };
 
   // Live Notification Centre listener (strictly scoped to recipientUid == effectiveProfile.uid)
   useEffect(() => {
@@ -331,36 +405,48 @@ export const Layout: React.FC<{
   };
 
   const handleSwitchPreview = (nextRole: PreviewRole) => {
-    setPreviewRole(nextRole);
     setUserMenuOpen(false);
     setMobileDrawerOpen(false);
-    if (nextRole === 'owner' || nextRole === 'none') navigate('/admin');
-    else if (nextRole === 'teacher') navigate('/teach');
-    else if (nextRole === 'student' || nextRole === 'guardian') navigate('/app');
+    if (nextRole === 'owner' || nextRole === 'none') {
+      setOwnerViewMode('owner');
+      setPreviewRole(isDemoSandbox ? 'owner' : 'none');
+      navigate('/admin');
+    } else if (nextRole === 'teacher') {
+      setOwnerViewMode('teacher');
+      setPreviewRole(isDemoSandbox ? 'teacher' : 'none');
+      navigate('/teach');
+    } else if (nextRole === 'student' || nextRole === 'guardian') {
+      setPreviewRole(nextRole);
+      navigate('/app');
+    }
   };
 
   const roleSubtitle =
     portalSubtitle ||
-    (effectiveRole === 'owner'
-      ? 'Owner Command Center'
-      : effectiveRole === 'admin'
-        ? 'Admin Workspace'
-        : effectiveRole === 'teacher'
-          ? 'Teacher Workspace'
-          : effectiveRole === 'guardian'
-            ? 'Guardian View'
-            : 'Student Portal');
+    (effectiveRole === 'owner' && isInTeacherView
+      ? 'Teacher View · Owner'
+      : effectiveRole === 'owner'
+        ? 'Owner Command Center'
+        : effectiveRole === 'admin'
+          ? 'Admin Workspace'
+          : effectiveRole === 'teacher'
+            ? 'Teacher Workspace'
+            : effectiveRole === 'guardian'
+              ? 'Guardian View'
+              : 'Student Portal');
 
   const userRoleLabel =
-    effectiveRole === 'owner'
-      ? 'Owner · Full edit'
-      : effectiveRole === 'admin'
-        ? 'Admin · School staff'
-        : effectiveRole === 'teacher'
-          ? 'Teacher'
-          : effectiveRole === 'guardian'
-            ? 'Guardian · Read-only'
-            : 'Student';
+    effectiveRole === 'owner' && isInTeacherView
+      ? 'Owner · Teaching My Classes'
+      : effectiveRole === 'owner'
+        ? 'Owner · Full edit'
+        : effectiveRole === 'admin'
+          ? 'Admin · School staff'
+          : effectiveRole === 'teacher'
+            ? 'Teacher'
+            : effectiveRole === 'guardian'
+              ? 'Guardian · Read-only'
+              : 'Student';
 
   const userInitial = (effectiveProfile?.displayName || 'H').charAt(0).toUpperCase();
 
@@ -800,6 +886,7 @@ export const Layout: React.FC<{
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              {renderOwnerTeacherViewSwitch(true)}
               {searchItems && searchItems.length > 0 && (
                 <button
                   type="button"
@@ -822,9 +909,10 @@ export const Layout: React.FC<{
               mobileBottomTabs && mobileBottomTabs.length > 0 ? 'pb-24 md:pb-8' : ''
             }`}
           >
-            {/* Top-Right Quiet Utility Strip on Desktop (Time Zone Switcher, Notifications & Demo/Preview Indicator) */}
+            {/* Top-Right Quiet Utility Strip on Desktop (Owner view / Teacher view Switch, Time Zone Switcher, Notifications & Demo/Preview Indicator) */}
             <div className="hidden lg:flex flex-wrap items-center justify-between gap-3 -mb-2">
               <div className="flex flex-wrap items-center gap-2 text-xs text-[#9A8F93]">
+                {renderOwnerTeacherViewSwitch(false)}
                 {previewRole !== 'none' && profile?.role === 'owner' && (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF6E0] text-[#8F5B14] font-medium">
                     <Eye className="w-3.5 h-3.5" />
@@ -1115,15 +1203,20 @@ export const Layout: React.FC<{
 
             {effectiveProfile ? (
               <div className="hidden sm:flex items-center gap-2">
+                {renderOwnerTeacherViewSwitch(true)}
                 <Link
                   to={
-                    effectiveRole === 'owner' || effectiveRole === 'admin'
-                      ? '/admin'
-                      : effectiveRole === 'teacher'
+                    effectiveRole === 'owner'
+                      ? ownerViewMode === 'teacher'
                         ? '/teach'
-                        : effectiveRole === 'pending'
-                          ? '/pending'
-                          : '/app'
+                        : '/admin'
+                      : effectiveRole === 'admin'
+                        ? '/admin'
+                        : effectiveRole === 'teacher'
+                          ? '/teach'
+                          : effectiveRole === 'pending'
+                            ? '/pending'
+                            : '/app'
                   }
                   className="hq-btn-primary text-xs sm:text-sm"
                 >

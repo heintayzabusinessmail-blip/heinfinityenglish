@@ -619,9 +619,16 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                 attempts: qAttempts,
                 submissions: submissions.filter((s) => s.studentId === studentId),
                 classId: activeCohort?.id,
+                classDefaultSpeakingMode: activeCohort?.defaultSpeakingMode,
               });
               const visibleQCount = (qz.questions || []).filter(
-                (q) => !isQuestionHiddenForStudent(q, qz, activeCohort?.id)
+                (q) =>
+                  !isQuestionHiddenForStudent(
+                    q,
+                    qz,
+                    activeCohort?.id,
+                    activeCohort?.defaultSpeakingMode
+                  )
               ).length;
               return {
                 qz,

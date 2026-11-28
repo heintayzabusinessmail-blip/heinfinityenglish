@@ -24,6 +24,11 @@ export interface UserProfile {
   levelHistory?: string[];
   privateNotes?: string;
   customFields?: Record<string, string | number | boolean>;
+  bio?: string;
+  credentials?: string[];
+  languages?: string[];
+  availableTrialTimes?: string[];
+  teacherTitle?: string;
   status: 'Active' | 'Pending' | 'Inactive';
   createdAt: string;
   updatedAt: string;
@@ -104,6 +109,13 @@ export interface ClassCohort {
   joinCodeExpiresAt?: string;
   lessonNotes?: string;
   leaderboardEnabled?: boolean;
+  defaultReleaseMode?: 'follow_schedule' | 'open_now' | 'hidden';
+  defaultSpeakingMode?: SpeakingMode;
+  includeOptionalLessons?: boolean;
+  linkedPracticeSetIds?: string[];
+  lessonSchedule?: Record<string, string>; // lessonCode -> YYYY-MM-DD
+  skippedDates?: string[];
+  templateAppliedAt?: string;
   status: 'Active' | 'Upcoming' | 'Completed' | 'Archived';
   published: boolean;
   createdAt?: string;
@@ -855,6 +867,7 @@ export interface FinanceSettings {
   invoicePrefix: string; // e.g. HE-2026
   receiptPrefix: string; // e.g. HE-REC-2026
   telegramAdminHandle: string; // e.g. +959988265078 or @heinfinityenglish
+  includeOwnerInPayroll?: boolean;
   updatedAt?: string;
 }
 
@@ -1159,6 +1172,9 @@ export interface LandingPageConfig {
   aboutTitle: string;
   aboutBio: string;
   aboutCredentials: string[];
+  aboutPhotoUrl?: string;
+  aboutLanguages?: string[];
+  aboutTrialTimes?: string[];
   pricingHeading: string;
   pricingSubheading: string;
   pricingTiers: LandingPricingTier[];

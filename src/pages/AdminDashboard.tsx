@@ -189,6 +189,9 @@ import {
   ensureB2LevelAndCourse,
   deleteLevelAndCourses,
   logAiUsage,
+  applyLevelTemplateToExistingClass,
+  assignTeachersToClass,
+  saveTeacherProfileFields,
 } from '../services/firestoreService';
 import {
   computeAttendanceRate,
@@ -226,7 +229,15 @@ import { CalendarWorkspace } from '../components/CalendarWorkspace';
 import { CommunicationWorkspace } from '../components/CommunicationWorkspace';
 import { OwnerAnalyticsCharts } from '../components/OwnerAnalyticsCharts';
 import { SettingsExportsWorkspace } from '../components/SettingsExportsWorkspace';
-import { ClassWizardModal, ClassWizardResult } from '../components/ClassWizardModal';
+import {
+  ClassWizardModal,
+  ClassWizardResult,
+  formatTeacherOptionLabel,
+} from '../components/ClassWizardModal';
+import {
+  ApplyLevelTemplateModal,
+  ApplyLevelTemplateConfirmPayload,
+} from '../components/ApplyLevelTemplateModal';
 import { ManualControlWorkspace } from '../components/ManualControlWorkspace';
 import { OwnerSetupChecklist } from '../components/OwnerSetupChecklist';
 import { StudentPreviewModal, StudentPreviewTarget } from '../components/StudentPreviewModal';
@@ -411,6 +422,19 @@ export const AdminDashboard: React.FC = () => {
   const [approvals, setApprovals] = useState<ContentApprovalDoc[]>([]);
   const [classWizardOpen, setClassWizardOpen] = useState(false);
   const [editingWizardClass, setEditingWizardClass] = useState<ClassCohort | null>(null);
+  const [applyTemplateCohort, setApplyTemplateCohort] = useState<ClassCohort | null>(null);
+  const [editingTeachersClassId, setEditingTeachersClassId] = useState<string | null>(null);
+  const [selectedClassTeacherIds, setSelectedClassTeacherIds] = useState<string[]>([]);
+  const [savingClassTeachers, setSavingClassTeachers] = useState(false);
+  const [ownerPhotoUrl, setOwnerPhotoUrl] = useState('');
+  const [ownerTeacherTitle, setOwnerTeacherTitle] = useState('Founder & Lead English Teacher (Owner)');
+  const [ownerBio, setOwnerBio] = useState('');
+  const [ownerCredentialsText, setOwnerCredentialsText] = useState('');
+  const [ownerLanguagesText, setOwnerLanguagesText] = useState('Burmese (Native), English (C2)');
+  const [ownerTrialTimesText, setOwnerTrialTimesText] = useState(
+    'Mon / Wed / Fri · 6:30 PM – 9:00 PM MMT\nSat / Sun · 10:00 AM – 4:00 PM MMT'
+  );
+  const [savingOwnerProfile, setSavingOwnerProfile] = useState(false);
   const [studentPreview, setStudentPreview] = useState<StudentPreviewTarget | null>(null);
   const [undoToast, setUndoToast] = useState<UndoToastState | null>(null);
   const [dragLessonId, setDragLessonId] = useState<string | null>(null);
@@ -470,6 +494,37 @@ export const AdminDashboard: React.FC = () => {
     setPinEnabled(securitySettings.adminPinEnabled);
     setTimeoutMin(securitySettings.adminTimeoutMinutes || 60);
   }, [securitySettings]);
+
+  // Sync Owner Teacher Profile editor fields from live profile + landingConfig
+  useEffect(() => {
+    const ownerDoc =
+      users.find((u) => u.uid === (profile?.uid || effectiveProfile?.uid)) ||
+      profile ||
+      effectiveProfile;
+    const lc = publicSiteConfig.landingConfig;
+    setOwnerPhotoUrl(ownerDoc?.photoUrl || lc?.aboutPhotoUrl || '');
+    setOwnerTeacherTitle(ownerDoc?.teacherTitle || 'Founder & Lead English Teacher (Owner)');
+    setOwnerBio(ownerDoc?.bio || lc?.aboutBio || '');
+    const creds = ownerDoc?.credentials?.length ? ownerDoc.credentials : lc?.aboutCredentials || [];
+    setOwnerCredentialsText(creds.join('\n'));
+    const langs = ownerDoc?.languages?.length
+      ? ownerDoc.languages
+      : lc?.aboutLanguages || ['Burmese (Native)', 'English (C2)'];
+    setOwnerLanguagesText(langs.join(', '));
+    const times = ownerDoc?.availableTrialTimes?.length
+      ? ownerDoc.availableTrialTimes
+      : lc?.aboutTrialTimes || [
+          'Mon / Wed / Fri · 6:30 PM – 9:00 PM MMT',
+          'Sat / Sun · 10:00 AM – 4:00 PM MMT',
+        ];
+    setOwnerTrialTimesText(times.join('\n'));
+  }, [
+    profile?.uid,
+    effectiveProfile?.uid,
+    users.length,
+    publicSiteConfig.landingConfig?.aboutBio,
+    publicSiteConfig.landingConfig?.aboutPhotoUrl,
+  ]);
 
   // Sync demoData when in local Demo Sandbox mode
   useEffect(() => {
@@ -1379,6 +1434,34 @@ export const AdminDashboard: React.FC = () => {
       setDemoData((prev) => ({
         ...prev,
         questionBank: [saved, ...(prev.questionBank || []).filter((b) => b.id !== saved.id)],
+        // Propagate master question edit to any linked master practice set (single source of truth)
+        quizzes: (prev.quizzes || []).map((qz) => {
+          const hasMatch = (qz.questions || []).some((q) => q.id === saved.id);
+          if (!hasMatch) return qz;
+          return {
+            ...qz,
+            editedByOwner: true,
+            updatedAt: now,
+            questions: qz.questions.map((q) =>
+              q.id === saved.id
+                ? {
+                    ...q,
+                    type: saved.type || q.type,
+                    prompt: saved.prompt,
+                    options: saved.options || q.options,
+                    correctLetter: saved.correctLetter || q.correctLetter,
+                    correctLetters: saved.correctLetters || q.correctLetters,
+                    correctBoolean: saved.correctBoolean || q.correctBoolean,
+                    acceptedAnswers: saved.acceptedAnswers || q.acceptedAnswers,
+                    explanation: saved.explanation || q.explanation,
+                    points: saved.points || q.points,
+                    isOptional:
+                      typeof saved.isOptional === 'boolean' ? saved.isOptional : q.isOptional,
+                  }
+                : q
+            ),
+          };
+        }),
       }));
     } else {
       await saveQuestionBankItem(item, actor);
@@ -2164,13 +2247,16 @@ export const AdminDashboard: React.FC = () => {
       }));
       const savedLessons = result.copiedLessons.map((li, idx) => ({
         ...li,
-        id: sanitizeId(`li_wiz_${Date.now()}_${idx}`),
+        id: li.lessonCode
+          ? sanitizeId(`li_${savedCohort.id}_${li.lessonCode}`)
+          : sanitizeId(`li_wiz_${Date.now()}_${idx}`),
         classId: savedCohort.id,
         scope: 'class' as const,
         teacherIds: savedCohort.teacherIds,
         studentIds: finalStudentIds,
       }));
-      const savedQuizzes = result.copiedQuizzes.map((qz, idx) => ({
+      // Master practice sets are linked by setId (linkedPracticeSetIds) — never duplicated.
+      const savedQuizzes = (result.copiedQuizzes || []).map((qz, idx) => ({
         ...qz,
         id: sanitizeId(`quiz_wiz_${Date.now()}_${idx}`),
         classId: savedCohort.id,
@@ -2184,12 +2270,19 @@ export const AdminDashboard: React.FC = () => {
           ...prev.sessions.filter((s) => s.classId !== savedCohort.id),
           ...savedSessions,
         ],
-        lessonItems: [...prev.lessonItems, ...savedLessons],
-        quizzes: [...prev.quizzes, ...savedQuizzes],
+        lessonItems: [
+          ...prev.lessonItems.filter(
+            (li) => !(li.classId === savedCohort.id && savedLessons.some((sl) => sl.id === li.id))
+          ),
+          ...savedLessons,
+        ],
+        quizzes: savedQuizzes.length > 0 ? [...prev.quizzes, ...savedQuizzes] : prev.quizzes,
         enrollments: [...prev.enrollments, ...createdEnrollments],
         users: [...prev.users, ...createdUsers],
       }));
-      showToast(`Saved class "${savedCohort.name}" with ${savedSessions.length} session(s).`);
+      showToast(
+        `Saved class "${savedCohort.name}" with ${savedLessons.length} lesson(s) & ${savedCohort.linkedPracticeSetIds?.length || 0} linked practice set(s).`
+      );
       return savedCohort;
     }
 
@@ -2200,8 +2293,189 @@ export const AdminDashboard: React.FC = () => {
       },
       actor
     );
-    showToast(`Saved class "${saved.cohort.name}" with ${saved.sessions.length} session(s).`);
+    showToast(
+      `Saved class "${saved.cohort.name}" with ${saved.sessions.length} session(s) & ${saved.cohort.linkedPracticeSetIds?.length || 0} linked practice set(s).`
+    );
     return saved.cohort;
+  };
+
+  // Non-destructive Apply Level Template for existing classes (adds missing lessons & practice links only)
+  const handleApplyLevelTemplateConfirm = async (payload: ApplyLevelTemplateConfirmPayload) => {
+    const now = new Date().toISOString();
+    if (useLocalDemo) {
+      const updatedCohort: ClassCohort = {
+        ...payload.cohort,
+        defaultReleaseMode: payload.defaultReleaseMode,
+        defaultSpeakingMode: payload.defaultSpeakingMode,
+        includeOptionalLessons: payload.includeOptionalLessons,
+        linkedPracticeSetIds: payload.mergedLinkedPracticeSetIds,
+        lessonSchedule: payload.mergedLessonSchedule,
+        topics: payload.mergedTopics,
+        templateAppliedAt: now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        classes: prev.classes.map((c) => (c.id === updatedCohort.id ? updatedCohort : c)),
+        lessonItems: [...prev.lessonItems, ...payload.missingLessons],
+      }));
+      showToast(
+        `Applied ${payload.cohort.levelId} template to "${payload.cohort.name}": added ${payload.missingLessons.length} missing lesson(s) & linked ${payload.mergedLinkedPracticeSetIds.length} master practice set(s).`
+      );
+      return;
+    }
+
+    await applyLevelTemplateToExistingClass(payload, actor);
+    showToast(
+      `Applied ${payload.cohort.levelId} template to "${payload.cohort.name}": added ${payload.missingLessons.length} missing lesson(s) & linked ${payload.mergedLinkedPracticeSetIds.length} master practice set(s).`
+    );
+  };
+
+  // Assign / update teachers on any class (supports Owner + co-teachers)
+  const handleSaveClassTeachers = async (cohort: ClassCohort, nextTeacherIds: string[]) => {
+    const cleanIds = Array.from(new Set(nextTeacherIds.filter(Boolean))).slice(0, 5);
+    if (cleanIds.length === 0) {
+      showToast('Select at least one teacher for this class.');
+      return;
+    }
+    const nextNames = cleanIds.map((uid) => {
+      const t = teachersList.find((u) => u.uid === uid);
+      return t ? t.displayName : 'Teacher';
+    });
+
+    setSavingClassTeachers(true);
+    try {
+      if (useLocalDemo) {
+        const now = new Date().toISOString();
+        setDemoData((prev) => ({
+          ...prev,
+          classes: prev.classes.map((c) =>
+            c.id === cohort.id
+              ? { ...c, teacherIds: cleanIds, teacherNames: nextNames, updatedAt: now }
+              : c
+          ),
+          sessions: prev.sessions.map((s) =>
+            s.classId === cohort.id ? { ...s, teacherIds: cleanIds } : s
+          ),
+          enrollments: prev.enrollments.map((e) =>
+            e.classId === cohort.id ? { ...e, teacherIds: cleanIds } : e
+          ),
+          submissions: prev.submissions.map((s) =>
+            s.classId === cohort.id ? { ...s, teacherIds: cleanIds } : s
+          ),
+          attendance: prev.attendance.map((a) =>
+            a.classId === cohort.id ? { ...a, teacherIds: cleanIds } : a
+          ),
+          lessonItems: prev.lessonItems.map((l) =>
+            l.classId === cohort.id ? { ...l, teacherIds: cleanIds } : l
+          ),
+          quizAttempts: prev.quizAttempts.map((qa) =>
+            qa.classId === cohort.id ? { ...qa, teacherIds: cleanIds } : qa
+          ),
+          unitProgress: prev.unitProgress.map((up) =>
+            up.classId === cohort.id ? { ...up, teacherIds: cleanIds } : up
+          ),
+          studentMastery: (prev.studentMastery || []).map((sm) =>
+            sm.classId === cohort.id ? { ...sm, teacherIds: cleanIds } : sm
+          ),
+        }));
+      } else {
+        await assignTeachersToClass(
+          { cohort, teacherIds: cleanIds, teacherNames: nextNames },
+          actor
+        );
+      }
+      setEditingTeachersClassId(null);
+      showToast(`Updated teachers for "${cohort.name}": ${nextNames.join(', ')}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update class teachers.');
+    } finally {
+      setSavingClassTeachers(false);
+    }
+  };
+
+  // Save Owner's Teacher Profile (used on class pages, trial booking & landing page)
+  const handleSaveOwnerTeacherProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ownerUid = profile?.uid || effectiveProfile?.uid;
+    if (!ownerUid || !isOwner) return;
+
+    const credentials = ownerCredentialsText
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 15);
+    const languages = ownerLanguagesText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 10);
+    const availableTrialTimes = ownerTrialTimesText
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 15);
+
+    const nextPublicConfig: PublicSiteConfig = {
+      ...publicSiteConfig,
+      landingConfig: {
+        ...(publicSiteConfig.landingConfig || DEFAULT_PUBLIC_SITE_CONFIG.landingConfig!),
+        aboutPhotoUrl: ownerPhotoUrl.trim(),
+        aboutBio: ownerBio.trim(),
+        aboutCredentials: credentials,
+        aboutLanguages: languages,
+        aboutTrialTimes: availableTrialTimes,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+
+    setSavingOwnerProfile(true);
+    try {
+      if (useLocalDemo) {
+        const now = new Date().toISOString();
+        setDemoData((prev) => ({
+          ...prev,
+          users: prev.users.map((u) =>
+            u.uid === ownerUid
+              ? {
+                  ...u,
+                  photoUrl: ownerPhotoUrl.trim(),
+                  teacherTitle: ownerTeacherTitle.trim(),
+                  bio: ownerBio.trim(),
+                  credentials,
+                  languages,
+                  availableTrialTimes,
+                  updatedAt: now,
+                }
+              : u
+          ),
+          publicSiteConfig: nextPublicConfig,
+        }));
+      } else {
+        await saveTeacherProfileFields(
+          {
+            uid: ownerUid,
+            displayName: profile?.displayName || 'Teacher Hein',
+            photoUrl: ownerPhotoUrl.trim(),
+            teacherTitle: ownerTeacherTitle.trim(),
+            bio: ownerBio.trim(),
+            credentials,
+            languages,
+            availableTrialTimes,
+          },
+          actor
+        );
+        await savePublicSiteConfig(nextPublicConfig, actor);
+      }
+      setPublicSiteConfig(nextPublicConfig);
+      showToast(
+        'Saved Teacher Hein profile — updated across class pages, trial booking, and the landing page.'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save teacher profile.');
+    } finally {
+      setSavingOwnerProfile(false);
+    }
   };
 
   const handleRestoreFromTrash = async (item: TrashItem) => {
@@ -4655,7 +4929,7 @@ export const AdminDashboard: React.FC = () => {
                     >
                       {teachersList.map((t) => (
                         <option key={t.uid} value={t.uid}>
-                          {t.displayName} {t.isVolunteer ? '(Volunteer)' : ''}
+                          {formatTeacherOptionLabel(t)}
                         </option>
                       ))}
                     </select>
@@ -4747,6 +5021,24 @@ export const AdminDashboard: React.FC = () => {
                             {cohort.discountLabel && (
                               <StatusChip label={cohort.discountLabel} tone="success" />
                             )}
+                            {cohort.linkedPracticeSetIds && cohort.linkedPracticeSetIds.length > 0 && (
+                              <StatusChip
+                                label={`${cohort.linkedPracticeSetIds.length} linked practice sets`}
+                                tone="success"
+                              />
+                            )}
+                            {cohort.defaultReleaseMode && (
+                              <StatusChip
+                                label={
+                                  cohort.defaultReleaseMode === 'open_now'
+                                    ? 'Practice: Open now'
+                                    : cohort.defaultReleaseMode === 'hidden'
+                                      ? 'Practice: Hidden'
+                                      : 'Practice: Follow schedule'
+                                }
+                                tone="neutral"
+                              />
+                            )}
                             {isFull && <StatusChip label="Full · Waitlist Active" tone="warning" />}
                           </div>
                           <h3 className="text-xl font-semibold">{cohort.name}</h3>
@@ -4791,13 +5083,38 @@ export const AdminDashboard: React.FC = () => {
                             </div>
                           )}
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <div className="text-right tabular-nums mr-1">
                             <div className="text-xs text-[#6E6468] dark:text-neutral-400">Capacity</div>
                             <div className="font-heading text-xl">
                               {cohort.enrolledCount} / {cohort.capacity}
                             </div>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => setApplyTemplateCohort(cohort)}
+                            className="hq-btn-ghost text-xs px-3 min-h-[40px] border-[#2E8B57]/30 text-[#2E8B57] dark:text-emerald-300"
+                            title="Add missing level lessons & link master practice sets without overwriting"
+                          >
+                            <Layers className="w-3.5 h-3.5" />
+                            <span>Apply level template</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingTeachersClassId === cohort.id) {
+                                setEditingTeachersClassId(null);
+                              } else {
+                                setEditingTeachersClassId(cohort.id);
+                                setSelectedClassTeacherIds(cohort.teacherIds || []);
+                              }
+                            }}
+                            className="hq-btn-ghost text-xs px-3 min-h-[40px]"
+                            title="Assign or change teachers for this class (including Teacher Hein)"
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            <span>Assign teachers</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() =>
@@ -4826,6 +5143,11 @@ export const AdminDashboard: React.FC = () => {
                                 },
                               },
                               {
+                                label: 'Apply level template',
+                                icon: <Layers className="w-3.5 h-3.5" />,
+                                onClick: () => setApplyTemplateCohort(cohort),
+                              },
+                              {
                                 label: 'Duplicate class',
                                 icon: <Copy className="w-3.5 h-3.5" />,
                                 onClick: () => void handleDuplicateClass(cohort),
@@ -4851,6 +5173,69 @@ export const AdminDashboard: React.FC = () => {
                           />
                         </div>
                       </div>
+
+                      {editingTeachersClassId === cohort.id && (
+                        <div className="rounded-xl border border-[#8A1F31]/25 bg-[#FFF7F3] dark:bg-[#231B1F] p-3.5 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                                Assigned Teachers for {cohort.name}
+                              </div>
+                              <div className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
+                                Pick one or more teachers. Assigning Teacher Hein (Owner) adds this class to your Teacher view &amp; Marking Queue while keeping your role as Owner.
+                              </div>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {teachersList.map((t) => {
+                              const checked = selectedClassTeacherIds.includes(t.uid);
+                              return (
+                                <label
+                                  key={t.uid}
+                                  className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-xs cursor-pointer transition-colors ${
+                                    checked
+                                      ? 'border-[#8A1F31] bg-[#8A1F31]/10 dark:bg-[#8A1F31]/20 font-semibold'
+                                      : 'border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1C1C22]'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      setSelectedClassTeacherIds((prev) =>
+                                        e.target.checked
+                                          ? Array.from(new Set([...prev, t.uid]))
+                                          : prev.filter((id) => id !== t.uid)
+                                      );
+                                    }}
+                                    className="w-4 h-4 accent-[#8A1F31]"
+                                  />
+                                  <span className="truncate">{formatTeacherOptionLabel(t)}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingTeachersClassId(null)}
+                              className="hq-btn-ghost text-xs px-3 py-1.5"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingClassTeachers || selectedClassTeacherIds.length === 0}
+                              onClick={() =>
+                                void handleSaveClassTeachers(cohort, selectedClassTeacherIds)
+                              }
+                              className="hq-btn-primary text-xs px-4 py-1.5"
+                            >
+                              {savingClassTeachers ? 'Saving…' : 'Save teachers'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] px-3.5 py-2.5 bg-[#FFF2EC]/50 dark:bg-[#181417]">
                         <div>
@@ -5503,6 +5888,111 @@ export const AdminDashboard: React.FC = () => {
                     ))}
                   </div>
                 )}
+              </div>
+            )}
+
+            {isOwner && (
+              <div className="hq-card p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-semibold flex items-center gap-2">
+                      <GraduationCap className="w-5 h-5 text-[#8A1F31]" />
+                      My Teacher Profile — Teacher Hein (Owner)
+                    </h2>
+                    <p className="text-xs text-[#6E6468] dark:text-neutral-300 mt-0.5">
+                      Used on class pages, Trial Lesson Booking (<code>/trial</code>), and the Landing Page (&ldquo;Meet Teacher Hein&rdquo;). Your account role stays strictly <strong>Owner</strong>.
+                    </p>
+                  </div>
+                  <StatusChip label="Role: Owner (Teaching Enabled)" tone="crimson" />
+                </div>
+
+                <form onSubmit={handleSaveOwnerTeacherProfile} className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Profile Photo URL</label>
+                      <input
+                        type="url"
+                        value={ownerPhotoUrl}
+                        onChange={(e) => setOwnerPhotoUrl(e.target.value)}
+                        placeholder="https://example.com/teacher-hein.jpg"
+                        className="hq-input text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Teacher Title / Headline</label>
+                      <input
+                        type="text"
+                        value={ownerTeacherTitle}
+                        onChange={(e) => setOwnerTeacherTitle(e.target.value)}
+                        placeholder="Founder & Lead English Teacher"
+                        className="hq-input text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Teacher Bio</label>
+                    <textarea
+                      rows={3}
+                      value={ownerBio}
+                      onChange={(e) => setOwnerBio(e.target.value)}
+                      placeholder="Short introduction shown to prospective students and classes..."
+                      className="hq-input text-sm"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold mb-1">
+                        Credentials (one per line)
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={ownerCredentialsText}
+                        onChange={(e) => setOwnerCredentialsText(e.target.value)}
+                        placeholder={'Cambridge Empower Specialist\n8+ Years Teaching Experience'}
+                        className="hq-input text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">
+                        Languages (comma-separated)
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={ownerLanguagesText}
+                        onChange={(e) => setOwnerLanguagesText(e.target.value)}
+                        placeholder="Burmese (Native), English (C2)"
+                        className="hq-input text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">
+                        Available Trial Times (one per line)
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={ownerTrialTimesText}
+                        onChange={(e) => setOwnerTrialTimesText(e.target.value)}
+                        placeholder={'Mon / Wed / Fri · 6:30 PM – 9:00 PM MMT\nSat / Sun · 10:00 AM – 4:00 PM MMT'}
+                        className="hq-input text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-xs text-[#6E6468] dark:text-neutral-400">
+                      To open bookable trial slots for yourself, go to <strong>Calendar › Trial Slots</strong> and choose <strong>Teacher Hein (Owner)</strong>.
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={savingOwnerProfile}
+                      className="hq-btn-primary px-5 text-sm"
+                    >
+                      {savingOwnerProfile ? 'Saving profile…' : 'Save My Teacher Profile'}
+                    </button>
+                  </div>
+                </form>
               </div>
             )}
 
@@ -6382,6 +6872,21 @@ export const AdminDashboard: React.FC = () => {
             ),
           });
         }}
+      />
+
+      <ApplyLevelTemplateModal
+        open={Boolean(applyTemplateCohort)}
+        cohort={applyTemplateCohort}
+        existingClassLessons={
+          applyTemplateCohort
+            ? sortedLessonItems.filter((li) => li.classId === applyTemplateCohort.id)
+            : []
+        }
+        allLessons={sortedLessonItems}
+        allQuizzes={quizzes}
+        holidays={publicSiteConfig.holidays || []}
+        onClose={() => setApplyTemplateCohort(null)}
+        onConfirm={handleApplyLevelTemplateConfirm}
       />
 
       <StudentPreviewModal

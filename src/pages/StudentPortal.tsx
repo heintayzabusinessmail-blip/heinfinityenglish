@@ -236,7 +236,18 @@ export const StudentPortal: React.FC = () => {
   const [sessions, setSessions] = useState<ClassSession[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
-  const [lessonItems, setLessonItems] = useState<LessonItem[]>([]);
+  const [levelLessonItems, setLevelLessonItems] = useState<LessonItem[]>([]);
+  const [classLessonItems, setClassLessonItems] = useState<LessonItem[]>([]);
+  const lessonItems = useMemo(() => {
+    const byKey = new Map<string, LessonItem>();
+    for (const li of levelLessonItems) {
+      byKey.set(li.lessonCode ? `code:${li.levelId}:${li.lessonCode}` : li.id, li);
+    }
+    for (const li of classLessonItems) {
+      byKey.set(li.lessonCode ? `code:${li.levelId}:${li.lessonCode}` : li.id, li);
+    }
+    return Array.from(byKey.values()).sort((a, b) => (a.order || 0) - (b.order || 0));
+  }, [levelLessonItems, classLessonItems]);
   const [unitProgress, setUnitProgress] = useState<UnitProgress[]>([]);
   const [allowedDomains, setAllowedDomains] = useState<string[]>([
     typeof window !== 'undefined' ? window.location.origin : '',
@@ -357,7 +368,14 @@ export const StudentPortal: React.FC = () => {
       setSessions(demoData.sessions.filter((s) => s.studentIds.includes(targetStudentId)));
       setAttendance(demoData.attendance.filter((a) => a.studentId === targetStudentId));
       setUnits(demoData.units);
-      setLessonItems(demoData.lessonItems);
+      setLevelLessonItems(demoData.lessonItems.filter((li) => li.scope !== 'class'));
+      setClassLessonItems(
+        demoData.lessonItems.filter(
+          (li) =>
+            li.scope === 'class' &&
+            ((li.classId && classIds.has(li.classId)) || (li.studentIds || []).includes(targetStudentId))
+        )
+      );
       setUnitProgress(demoData.unitProgress.filter((up) => up.studentId === targetStudentId));
       setAllowedDomains(demoData.generalSettings.allowedPracticeDomains);
       setGeneralSettings(demoData.generalSettings);
@@ -466,10 +484,24 @@ export const StudentPortal: React.FC = () => {
     unsubs.push(
       onSnapshot(
         query(collection(db, 'lessonItems'), where('published', '==', true), where('scope', '==', 'level')),
-        (snap) => setLessonItems(snap.docs.map((d) => d.data() as LessonItem)),
+        (snap) => setLevelLessonItems(snap.docs.map((d) => d.data() as LessonItem)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'lessonItems')
       )
     );
+
+    if (!isGuardian) {
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'lessonItems'),
+            where('published', '==', true),
+            where('studentIds', 'array-contains', uidToMatch)
+          ),
+          (snap) => setClassLessonItems(snap.docs.map((d) => d.data() as LessonItem)),
+          () => undefined
+        )
+      );
+    }
 
     unsubs.push(
       onSnapshot(
@@ -2147,6 +2179,30 @@ export const StudentPortal: React.FC = () => {
                                 </div>
                               )}
                               <div>Teacher: {(cls.teacherNames || ['Teacher Hein']).join(', ')}</div>
+                              {(cls.teacherNames || []).some((n) => n.toLowerCase().includes('hein')) &&
+                                publicSiteConfig.landingConfig?.aboutBio && (
+                                  <div className="mt-2 flex items-center gap-2.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] p-2.5">
+                                    {publicSiteConfig.landingConfig.aboutPhotoUrl ? (
+                                      <img
+                                        src={publicSiteConfig.landingConfig.aboutPhotoUrl}
+                                        alt="Teacher Hein"
+                                        className="w-9 h-9 rounded-full object-cover border border-[#8A1F31]/30 shrink-0"
+                                      />
+                                    ) : (
+                                      <div className="w-9 h-9 rounded-full bg-[#8A1F31] text-white font-heading text-xs flex items-center justify-center shrink-0">
+                                        TH
+                                      </div>
+                                    )}
+                                    <div className="min-w-0">
+                                      <div className="text-[11px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                                        Teacher Hein · Founder &amp; Lead Teacher
+                                      </div>
+                                      <div className="text-[11px] text-[#6E6468] dark:text-[#A89CA0] line-clamp-2">
+                                        {publicSiteConfig.landingConfig.aboutBio}
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
                             </div>
                           );
                         })()}
@@ -2460,18 +2516,24 @@ export const StudentPortal: React.FC = () => {
                                       <Icon className="w-3.5 h-3.5" />
                                       {item.type}
                                     </span>
-                                    {item.dueDate && (() => {
-                                      const dl = formatDeadlineInTimeZone(
-                                        item.dueDate,
-                                        userTimeZone,
-                                        schoolTimeZone
-                                      );
-                                      return (
-                                        <span className="text-[11px] font-semibold text-[#6E6468] dark:text-neutral-400 tabular-nums">
-                                          Due {dl ? dl.localLabel : item.dueDate}
-                                        </span>
-                                      );
-                                    })()}
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      {activeClass?.includeOptionalLessons === false &&
+                                        item.countsAsClassDay === false && (
+                                          <StatusChip label="Extra practice" tone="gold" />
+                                        )}
+                                      {item.dueDate && (() => {
+                                        const dl = formatDeadlineInTimeZone(
+                                          item.dueDate,
+                                          userTimeZone,
+                                          schoolTimeZone
+                                        );
+                                        return (
+                                          <span className="text-[11px] font-semibold text-[#6E6468] dark:text-neutral-400 tabular-nums">
+                                            Due {dl ? dl.localLabel : item.dueDate}
+                                          </span>
+                                        );
+                                      })()}
+                                    </div>
                                   </div>
                                   <div className="font-bold text-sm leading-snug">{item.title}</div>
                                   {item.instructions && (
@@ -3783,6 +3845,7 @@ export const StudentPortal: React.FC = () => {
         <QuizRunnerModal
           quiz={activeQuiz}
           classId={activeClass?.id}
+          classDefaultSpeakingMode={activeClass?.defaultSpeakingMode}
           studentSeed={targetStudentId}
           onClose={() => setActiveQuiz(null)}
           onSubmitAttempt={(res) => handleQuizAttemptSubmit(activeQuiz, res)}

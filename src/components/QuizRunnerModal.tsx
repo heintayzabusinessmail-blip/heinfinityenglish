@@ -20,7 +20,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { Quiz, QuizAnswerRecord, QuizQuestion } from '../types/hq';
+import { Quiz, QuizAnswerRecord, QuizQuestion, SpeakingMode } from '../types/hq';
 import { getScoreTone } from '../utils/assessment';
 import {
   deterministicShuffle,
@@ -67,6 +67,7 @@ export interface QuizRunnerSubmitPayload {
 interface QuizRunnerModalProps {
   quiz: Quiz;
   classId?: string;
+  classDefaultSpeakingMode?: SpeakingMode;
   onClose: () => void;
   onSubmitAttempt: (result: QuizRunnerSubmitPayload) => Promise<void>;
   studentSeed?: string;
@@ -264,6 +265,7 @@ const SpeakingRecorderControl: React.FC<{
 export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   quiz,
   classId,
+  classDefaultSpeakingMode,
   onClose,
   onSubmitAttempt,
   studentSeed = 'student',
@@ -288,7 +290,11 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
       }
     });
     const base = rawBase
-      .filter((q) => !isPassageHeaderOnly(q) && !isQuestionHiddenForStudent(q, quiz, classId))
+      .filter(
+        (q) =>
+          !isPassageHeaderOnly(q) &&
+          !isQuestionHiddenForStudent(q, quiz, classId, classDefaultSpeakingMode)
+      )
       .map((q) => {
         const withPassage =
           q.groupId && !q.passageText && passageByGroup.has(q.groupId)
@@ -298,7 +304,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
           return {
             ...withPassage,
             subQuestions: withPassage.subQuestions.filter(
-              (sub) => !isQuestionHiddenForStudent(sub, quiz, classId)
+              (sub) => !isQuestionHiddenForStudent(sub, quiz, classId, classDefaultSpeakingMode)
             ),
           };
         }
@@ -312,24 +318,28 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
       return flattenQuizQuestions(list).filter((q) => mistakeIds.includes(q.id));
     }
     return list;
-  }, [quiz, classId, studentSeed, mistakeIds, attemptKey]);
+  }, [quiz, classId, classDefaultSpeakingMode, studentSeed, mistakeIds, attemptKey]);
 
   const flatGradable = useMemo(
     () =>
       flattenQuizQuestions(orderedTopQuestions).filter(
-        (q) => !isQuestionHiddenForStudent(q, quiz, classId)
+        (q) => !isQuestionHiddenForStudent(q, quiz, classId, classDefaultSpeakingMode)
       ),
-    [orderedTopQuestions, quiz, classId]
+    [orderedTopQuestions, quiz, classId, classDefaultSpeakingMode]
   );
 
   const requiredQuestions = useMemo(
-    () => flatGradable.filter((q) => !isQuestionOptional(q, quiz, classId)),
-    [flatGradable, quiz, classId]
+    () =>
+      flatGradable.filter(
+        (q) => !isQuestionOptional(q, quiz, classId, classDefaultSpeakingMode)
+      ),
+    [flatGradable, quiz, classId, classDefaultSpeakingMode]
   );
 
   const optionalQuestions = useMemo(
-    () => flatGradable.filter((q) => isQuestionOptional(q, quiz, classId)),
-    [flatGradable, quiz, classId]
+    () =>
+      flatGradable.filter((q) => isQuestionOptional(q, quiz, classId, classDefaultSpeakingMode)),
+    [flatGradable, quiz, classId, classDefaultSpeakingMode]
   );
 
   // Restore autosaved answers if available
@@ -456,7 +466,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
               {
                 questionId: q.id,
                 answer: val,
-                isOptional: isQuestionOptional(q, quiz, classId),
+                isOptional: isQuestionOptional(q, quiz, classId, classDefaultSpeakingMode),
               },
             ],
           }),
@@ -473,7 +483,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
       }
     }
     const rec = gradeSingleQuestion(q, val, {
-      isOptional: isQuestionOptional(q, quiz, classId),
+      isOptional: isQuestionOptional(q, quiz, classId, classDefaultSpeakingMode),
     });
     setPracticeChecked((prev) => ({ ...prev, [q.id]: rec }));
   };
@@ -486,12 +496,12 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
         ? { ...quiz, questions: orderedTopQuestions }
         : quiz;
       const flat = flattenQuizQuestions(effectiveQuiz.questions).filter(
-        (q) => !isQuestionHiddenForStudent(q, effectiveQuiz, classId)
+        (q) => !isQuestionHiddenForStudent(q, effectiveQuiz, classId, classDefaultSpeakingMode)
       );
       const allServerGradable =
         flat.length > 0 && flat.every((q) => isServerGradableB2QuestionId(q.id));
 
-      let graded = gradeAdvancedQuiz(effectiveQuiz, answers, classId);
+      let graded = gradeAdvancedQuiz(effectiveQuiz, answers, classId, classDefaultSpeakingMode);
 
       if (allServerGradable) {
         try {
@@ -502,7 +512,12 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
               items: flat.map((q) => ({
                 questionId: q.id,
                 answer: answers[q.id] ?? '',
-                isOptional: isQuestionOptional(q, effectiveQuiz, classId),
+                isOptional: isQuestionOptional(
+                  q,
+                  effectiveQuiz,
+                  classId,
+                  classDefaultSpeakingMode
+                ),
               })),
             }),
           });
@@ -535,7 +550,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
               linkUrl: isUrlOrAudio ? text : undefined,
               wordCount: isUrlOrAudio ? 0 : countWords(text),
               maxPoints: q.points || (norm === 'short_answer' ? 2 : 10),
-              isOptional: isQuestionOptional(q, effectiveQuiz, classId),
+              isOptional: isQuestionOptional(q, effectiveQuiz, classId, classDefaultSpeakingMode),
             });
           }
         }
@@ -727,7 +742,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
     const promptBlankCount = norm === 'fill_blank' ? (q.prompt.match(/_{3,}/g) || []).length : 0;
     const gapCount = Math.max(1, gapGroups.length, promptBlankCount > 1 ? promptBlankCount : 1);
 
-    const qIsOptional = isQuestionOptional(q, quiz, classId);
+    const qIsOptional = isQuestionOptional(q, quiz, classId, classDefaultSpeakingMode);
     const qIsSkipped = Boolean(skippedIds[q.id]) && !hasAnswerValue(val);
 
     return (
@@ -1440,7 +1455,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                   {flatGradable.map((q, idx) => {
                     const isDone = hasAnswerValue(answers[q.id]);
-                    const opt = isQuestionOptional(q, quiz, classId);
+                    const opt = isQuestionOptional(q, quiz, classId, classDefaultSpeakingMode);
                     return (
                       <button
                         key={q.id}

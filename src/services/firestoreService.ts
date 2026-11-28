@@ -3367,7 +3367,10 @@ export async function saveClassFromWizard(
 }> {
   const now = new Date().toISOString();
   const classId = sanitizeId(payload.cohort.id || makeId('class'));
-  const cleanJoinCode = (payload.cohort.joinCode || `${payload.cohort.levelId}-WIZ-${Math.random().toString(36).slice(2, 6).toUpperCase()}`)
+  const cleanJoinCode = (
+    payload.cohort.joinCode ||
+    `${payload.cohort.levelId}-WIZ-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+  )
     .toUpperCase()
     .replace(/[^A-Z0-9-]/g, '')
     .slice(0, 24);
@@ -3376,7 +3379,7 @@ export async function saveClassFromWizard(
   const createdEnrollments: Enrollment[] = [];
   const studentIds = new Set<string>(payload.cohort.studentIds || []);
 
-  const batch = writeBatch(db);
+  const ops: Array<{ col: string; id: string; data: unknown }> = [];
 
   // Process imported/added students
   for (const stu of payload.importedStudents) {
@@ -3384,7 +3387,7 @@ export async function saveClassFromWizard(
     if (!cleanEmail || !cleanEmail.includes('@')) continue;
     const matched = payload.existingUsers.find((u) => u.email.toLowerCase() === cleanEmail);
     let stuUid = matched?.uid;
-    let stuName = matched?.displayName || stu.name.trim() || cleanEmail.split('@')[0];
+    const stuName = matched?.displayName || stu.name.trim() || cleanEmail.split('@')[0];
 
     if (!stuUid) {
       stuUid = makeId('stu');
@@ -3400,14 +3403,18 @@ export async function saveClassFromWizard(
         updatedAt: now,
       };
       createdUsers.push(newProfile);
-      batch.set(doc(db, 'users', stuUid), newProfile);
-      batch.set(doc(db, 'roles', cleanEmail), {
-        email: cleanEmail,
-        role: 'student',
-        displayName: stuName.slice(0, 120),
-        status: 'Active',
-        invitedBy: actor.email,
-        createdAt: now,
+      ops.push({ col: 'users', id: stuUid, data: newProfile });
+      ops.push({
+        col: 'roles',
+        id: cleanEmail,
+        data: {
+          email: cleanEmail,
+          role: 'student',
+          displayName: stuName.slice(0, 120),
+          status: 'Active',
+          invitedBy: actor.email,
+          createdAt: now,
+        },
       });
     }
 
@@ -3423,8 +3430,14 @@ export async function saveClassFromWizard(
       levelId: payload.cohort.levelId,
       teacherIds: payload.cohort.teacherIds.slice(0, 5),
       startDate: payload.cohort.startDate,
-      pricePlan: payload.cohort.type === 'free-charity' ? 'Free / Scholarship' : payload.cohort.discountLabel || 'Standard',
-      priceMmk: payload.cohort.type === 'free-charity' ? 0 : Math.max(0, Number(payload.cohort.priceMmk) || 0),
+      pricePlan:
+        payload.cohort.type === 'free-charity'
+          ? 'Free / Scholarship'
+          : payload.cohort.discountLabel || 'Standard',
+      priceMmk:
+        payload.cohort.type === 'free-charity'
+          ? 0
+          : Math.max(0, Number(payload.cohort.priceMmk) || 0),
       discountMmk: 0,
       status: 'Active',
       joinCodeUsed: cleanJoinCode,
@@ -3432,22 +3445,25 @@ export async function saveClassFromWizard(
       updatedAt: now,
     };
     createdEnrollments.push(enr);
-    batch.set(doc(db, 'enrollments', enrId), enr);
+    ops.push({ col: 'enrollments', id: enrId, data: enr });
   }
 
   const finalStudentIds = Array.from(studentIds).slice(0, 50);
-  const finalCohort: ClassCohort = {
+  const finalCohort: ClassCohort = stripUndefinedDeep({
     ...payload.cohort,
     id: classId,
     name: payload.cohort.name.trim().slice(0, 140),
     joinCode: cleanJoinCode,
     studentIds: finalStudentIds,
     enrolledCount: finalStudentIds.length,
+    topics: (payload.cohort.topics || []).slice(0, 40),
+    linkedPracticeSetIds: (payload.cohort.linkedPracticeSetIds || []).slice(0, 150),
+    skippedDates: (payload.cohort.skippedDates || []).slice(0, 60),
     updatedAt: now,
     createdAt: payload.cohort.createdAt || now,
-  };
+  });
 
-  const joinCodeDoc: JoinCode = {
+  const joinCodeDoc: JoinCode = stripUndefinedDeep({
     code: cleanJoinCode,
     classId,
     className: finalCohort.name,
@@ -3459,14 +3475,16 @@ export async function saveClassFromWizard(
     usedCount: finalCohort.enrolledCount,
     maxUses: Math.max(50, finalCohort.capacity * 2),
     createdAt: now,
-  };
+  });
 
-  batch.set(doc(db, 'classes', classId), finalCohort);
-  batch.set(doc(db, 'joinCodes', cleanJoinCode), joinCodeDoc);
+  ops.push({ col: 'classes', id: classId, data: finalCohort });
+  ops.push({ col: 'joinCodes', id: cleanJoinCode, data: joinCodeDoc });
 
   const savedSessions: ClassSession[] = payload.sessions.map((s, idx) => {
-    const sid = sanitizeId(s.id || `${classId}_sess_${idx + 1}`);
-    const sessionDoc: ClassSession = {
+    const sid = sanitizeId(
+      s.id && !s.id.startsWith('wiz_sess_') ? s.id : `${classId}_sess_${idx + 1}`
+    );
+    const sessionDoc: ClassSession = stripUndefinedDeep({
       ...s,
       id: sid,
       classId,
@@ -3475,14 +3493,16 @@ export async function saveClassFromWizard(
       teacherIds: finalCohort.teacherIds,
       studentIds: finalStudentIds,
       guardianIds: finalCohort.guardianIds || [],
-    };
-    batch.set(doc(db, 'sessions', sid), sessionDoc);
+    });
+    ops.push({ col: 'sessions', id: sid, data: sessionDoc });
     return sessionDoc;
   });
 
   const savedLessons: LessonItem[] = payload.copiedLessons.map((li, idx) => {
-    const lid = makeId('li');
-    const lessonDoc: LessonItem = {
+    const lid = sanitizeId(
+      li.lessonCode ? `li_${classId}_${li.lessonCode}` : makeId('li')
+    );
+    const lessonDoc: LessonItem = stripUndefinedDeep({
       ...li,
       id: lid,
       classId,
@@ -3491,15 +3511,18 @@ export async function saveClassFromWizard(
       teacherIds: finalCohort.teacherIds,
       studentIds: finalStudentIds,
       order: li.order || idx + 1,
+      practiceSetId:
+        li.practiceSetId || (li.lessonCode ? `${li.lessonCode}-PRAC` : undefined),
       createdBy: actor.uid,
-    };
-    batch.set(doc(db, 'lessonItems', lid), lessonDoc);
+    });
+    ops.push({ col: 'lessonItems', id: lid, data: lessonDoc });
     return lessonDoc;
   });
 
+  // Never duplicate master practice sets when using level template; only write copiedQuizzes if explicitly non-empty
   const savedQuizzes: Quiz[] = payload.copiedQuizzes.map((qz) => {
     const qid = makeId('quiz');
-    const quizDoc: Quiz = {
+    const quizDoc: Quiz = stripUndefinedDeep({
       ...qz,
       id: qid,
       classId,
@@ -3508,20 +3531,30 @@ export async function saveClassFromWizard(
       createdBy: actor.uid,
       createdAt: now,
       updatedAt: now,
-    };
-    batch.set(doc(db, 'quizzes', qid), quizDoc);
+    });
+    ops.push({ col: 'quizzes', id: qid, data: quizDoc });
     return quizDoc;
   });
 
   try {
-    await batch.commit();
+    // Commit in safe chunks of 25 docs per batch to stay well under Firestore's 1,000 rule function-call limit
+    const CHUNK_SIZE = 25;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        batch.set(doc(db, op.col, op.id), stripUndefinedDeep(op.data));
+      }
+      await batch.commit();
+    }
+
     await writeAuditLog(
       actor,
       'CLASS_WIZARD_SAVED',
       'class',
       classId,
       '',
-      `${finalCohort.name} · ${savedSessions.length} sessions · ${savedLessons.length} lessons · ${createdEnrollments.length} enrolled`
+      `${finalCohort.name} · ${savedSessions.length} sessions · ${savedLessons.length} lessons · ${finalCohort.linkedPracticeSetIds?.length || 0} linked practice sets`
     );
     return {
       cohort: finalCohort,
@@ -3532,6 +3565,88 @@ export async function saveClassFromWizard(
       createdEnrollments,
       createdUsers,
     };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `classes/${classId}`);
+  }
+}
+
+export async function applyLevelTemplateToExistingClass(
+  params: {
+    cohort: ClassCohort;
+    missingLessons: LessonItem[];
+    mergedLinkedPracticeSetIds: string[];
+    mergedLessonSchedule: Record<string, string>;
+    mergedTopics: string[];
+    defaultReleaseMode: 'follow_schedule' | 'open_now' | 'hidden';
+    defaultSpeakingMode: 'optional' | 'required' | 'hidden';
+    includeOptionalLessons: boolean;
+  },
+  actor: { uid: string; email: string; role: string }
+): Promise<{
+  updatedCohort: ClassCohort;
+  savedLessons: LessonItem[];
+}> {
+  const now = new Date().toISOString();
+  const classId = sanitizeId(params.cohort.id);
+  const updatedCohort: ClassCohort = stripUndefinedDeep({
+    ...params.cohort,
+    id: classId,
+    defaultReleaseMode: params.defaultReleaseMode,
+    defaultSpeakingMode: params.defaultSpeakingMode,
+    includeOptionalLessons: params.includeOptionalLessons,
+    linkedPracticeSetIds: params.mergedLinkedPracticeSetIds.slice(0, 150),
+    lessonSchedule: params.mergedLessonSchedule,
+    topics: params.mergedTopics.slice(0, 40),
+    templateAppliedAt: now,
+    updatedAt: now,
+  });
+
+  const ops: Array<{ col: string; id: string; data: unknown }> = [
+    { col: 'classes', id: classId, data: updatedCohort },
+  ];
+
+  const savedLessons: LessonItem[] = params.missingLessons.map((li, idx) => {
+    const lid = sanitizeId(
+      li.lessonCode ? `li_${classId}_${li.lessonCode}` : makeId('li')
+    );
+    const lessonDoc: LessonItem = stripUndefinedDeep({
+      ...li,
+      id: lid,
+      classId,
+      levelId: updatedCohort.levelId,
+      scope: 'class',
+      teacherIds: updatedCohort.teacherIds,
+      studentIds: updatedCohort.studentIds,
+      order: li.order || idx + 1,
+      practiceSetId:
+        li.practiceSetId || (li.lessonCode ? `${li.lessonCode}-PRAC` : undefined),
+      createdBy: actor.uid,
+    });
+    ops.push({ col: 'lessonItems', id: lid, data: lessonDoc });
+    return lessonDoc;
+  });
+
+  try {
+    const CHUNK_SIZE = 25;
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        batch.set(doc(db, op.col, op.id), stripUndefinedDeep(op.data));
+      }
+      await batch.commit();
+    }
+
+    await writeAuditLog(
+      actor,
+      'CLASS_TEMPLATE_APPLIED',
+      'class',
+      classId,
+      '',
+      `${updatedCohort.name} · +${savedLessons.length} missing lessons added · ${updatedCohort.linkedPracticeSetIds?.length || 0} linked sets`
+    );
+
+    return { updatedCohort, savedLessons };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `classes/${classId}`);
   }
@@ -3621,7 +3736,7 @@ export async function saveQuestionBankItem(
     ...item,
     id: cleanId,
     levelId: sanitizeId(item.levelId || 'B2'),
-    unitNumber: Math.max(1, Math.min(50, Number(item.unitNumber) || 1)),
+    unitNumber: Math.max(0, Math.min(50, Number(item.unitNumber ?? 1))),
     skill: item.skill || 'Grammar',
     difficulty: item.difficulty || 'medium',
     tags: (item.tags || []).slice(0, 20),
@@ -3633,6 +3748,55 @@ export async function saveQuestionBankItem(
   const cleanPayload = stripUndefinedDeep(payload);
   try {
     await setDoc(doc(db, 'questionBank', cleanId), cleanPayload);
+
+    // Master Practice Set Sync: if this question belongs to a lesson practice set (<lessonCode>-PRAC),
+    // update the question inside that master Quiz document too so all classes of that level see the update immediately!
+    const masterSetId = cleanPayload.lessonCode ? `${cleanPayload.lessonCode}-PRAC` : '';
+    if (masterSetId) {
+      try {
+        const quizRef = doc(db, 'quizzes', sanitizeId(masterSetId));
+        const quizSnap = await getDoc(quizRef);
+        if (quizSnap.exists()) {
+          const quizData = quizSnap.data() as Quiz;
+          if (Array.isArray(quizData.questions)) {
+            let changed = false;
+            const updatedQuestions = quizData.questions.map((q) => {
+              if (q.id === cleanId) {
+                changed = true;
+                return stripUndefinedDeep({
+                  ...q,
+                  type: cleanPayload.type,
+                  prompt: cleanPayload.prompt,
+                  options: cleanPayload.options,
+                  correctLetter: cleanPayload.correctLetter,
+                  correctLetters: cleanPayload.correctLetters,
+                  correctBoolean: cleanPayload.correctBoolean,
+                  acceptedAnswers: cleanPayload.acceptedAnswers,
+                  ignoreCaseAndSpaces: cleanPayload.ignoreCaseAndSpaces,
+                  explanation: cleanPayload.explanation,
+                  points: cleanPayload.points,
+                  isOptional: cleanPayload.isOptional,
+                });
+              }
+              return q;
+            });
+            if (changed) {
+              await setDoc(
+                quizRef,
+                stripUndefinedDeep({
+                  ...quizData,
+                  questions: updatedQuestions,
+                  updatedAt: now,
+                })
+              );
+            }
+          }
+        }
+      } catch {
+        // Non-fatal if master quiz doc wasn't found
+      }
+    }
+
     await writeAuditLog(
       actor,
       'QUESTION_BANK_SAVED',
@@ -4565,6 +4729,143 @@ export async function deletePart7DemoData(
     handleFirestoreError(error, OperationType.DELETE, 'part7_demo_data');
   }
 }
+
+export async function saveTeacherProfileFields(
+  params: {
+    uid: string;
+    displayName?: string;
+    photoUrl?: string;
+    teacherTitle?: string;
+    bio?: string;
+    credentials?: string[];
+    languages?: string[];
+    availableTrialTimes?: string[];
+  },
+  actor: { uid: string; email: string; role: string }
+): Promise<void> {
+  const cleanUid = sanitizeId(params.uid);
+  const now = new Date().toISOString();
+  const updateData = stripUndefinedDeep({
+    ...(params.displayName ? { displayName: params.displayName.trim().slice(0, 120) } : {}),
+    ...(params.photoUrl !== undefined ? { photoUrl: params.photoUrl.trim().slice(0, 500) } : {}),
+    ...(params.teacherTitle !== undefined
+      ? { teacherTitle: params.teacherTitle.trim().slice(0, 120) }
+      : {}),
+    ...(params.bio !== undefined ? { bio: params.bio.trim().slice(0, 1200) } : {}),
+    ...(params.credentials !== undefined
+      ? { credentials: params.credentials.map((c) => c.trim().slice(0, 140)).filter(Boolean).slice(0, 15) }
+      : {}),
+    ...(params.languages !== undefined
+      ? { languages: params.languages.map((l) => l.trim().slice(0, 80)).filter(Boolean).slice(0, 10) }
+      : {}),
+    ...(params.availableTrialTimes !== undefined
+      ? {
+          availableTrialTimes: params.availableTrialTimes
+            .map((t) => t.trim().slice(0, 120))
+            .filter(Boolean)
+            .slice(0, 15),
+        }
+      : {}),
+    updatedAt: now,
+  });
+
+  try {
+    await updateDoc(doc(db, 'users', cleanUid), updateData);
+    await writeAuditLog(
+      actor,
+      'TEACHER_PROFILE_UPDATED',
+      'user',
+      cleanUid,
+      '',
+      `${params.displayName || cleanUid} teacher profile updated`
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${cleanUid}`);
+  }
+}
+
+export async function assignTeachersToClass(
+  params: {
+    cohort: ClassCohort;
+    teacherIds: string[];
+    teacherNames: string[];
+  },
+  actor: { uid: string; email: string; role: string }
+): Promise<ClassCohort> {
+  const cleanId = sanitizeId(params.cohort.id);
+  const now = new Date().toISOString();
+  const cleanTeacherIds = Array.from(new Set(params.teacherIds.filter(Boolean))).slice(0, 5);
+  const cleanTeacherNames = params.teacherNames.filter(Boolean).slice(0, 5);
+
+  const updatedCohort: ClassCohort = stripUndefinedDeep({
+    ...params.cohort,
+    id: cleanId,
+    teacherIds: cleanTeacherIds,
+    teacherNames: cleanTeacherNames,
+    updatedAt: now,
+  });
+
+  try {
+    await setDoc(doc(db, 'classes', cleanId), updatedCohort);
+    if (updatedCohort.joinCode) {
+      try {
+        await updateDoc(doc(db, 'joinCodes', sanitizeId(updatedCohort.joinCode)), {
+          teacherIds: cleanTeacherIds,
+        });
+      } catch {
+        // Ignore if joinCode doc missing
+      }
+    }
+    // Propagate updated teacherIds to related class records so Teacher view
+    // (Marking Queue, Attendance, Results, Schedule, Messages) immediately reflects the assignment.
+    const relatedCollections = [
+      'sessions',
+      'enrollments',
+      'submissions',
+      'attendance',
+      'lessonItems',
+      'quizAttempts',
+      'unitProgress',
+      'studentMastery',
+      'rescheduleRequests',
+    ] as const;
+
+    const refsToUpdate: Array<ReturnType<typeof doc>> = [];
+    for (const colName of relatedCollections) {
+      try {
+        const snap = await getDocs(query(collection(db, colName), where('classId', '==', cleanId)));
+        snap.docs.forEach((d) => refsToUpdate.push(d.ref));
+      } catch {
+        // Non-blocking if a collection has no docs or query index is not needed
+      }
+    }
+
+    for (let i = 0; i < refsToUpdate.length; i += 25) {
+      const batch = writeBatch(db);
+      refsToUpdate.slice(i, i + 25).forEach((ref) => {
+        batch.update(ref, { teacherIds: cleanTeacherIds });
+      });
+      try {
+        await batch.commit();
+      } catch {
+        // Non-blocking partial propagation fallback
+      }
+    }
+
+    await writeAuditLog(
+      actor,
+      'CLASS_TEACHERS_UPDATED',
+      'class',
+      cleanId,
+      (params.cohort.teacherIds || []).join(','),
+      cleanTeacherIds.join(',')
+    );
+    return updatedCohort;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `classes/${cleanId}`);
+  }
+}
+
 
 
 

@@ -7,7 +7,10 @@ import {
   ChevronRight,
   Copy,
   Eye,
+  Globe,
+  GripVertical,
   Plus,
+  RotateCcw,
   Save,
   Sparkles,
   Trash2,
@@ -25,9 +28,21 @@ import {
   MyanmarHoliday,
   PricePlan,
   Quiz,
+  SpeakingMode,
   UserProfile,
 } from '../types/hq';
 import { TooltipHint } from './UxPrimitives';
+import {
+  buildAutoScheduleForLevel,
+  computeSkippedDatesToShiftLesson,
+  ensureEmpowerStructureLoaded,
+  EXTRA_TOPIC_SUGGESTIONS,
+  formatLevelDisplayCode,
+  getLevelTemplateSummary,
+  getRealUnitTopicsForLevel,
+  isSameLevel,
+} from '../utils/levelTemplateEngine';
+import { formatSessionLocalTime } from '../utils/worldTime';
 
 const DAYS_OF_WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const COVER_COLORS = [
@@ -39,7 +54,19 @@ const COVER_COLORS = [
   { hex: '#5B2A86', name: 'Plum Purple' },
 ];
 
-const DRAFT_KEY = 'heinfinity_class_wizard_draft_v1';
+const STUDENT_PREVIEW_TIMEZONES = [
+  { tz: 'Asia/Bangkok', label: 'Thailand / Vietnam (Bangkok · UTC+7)' },
+  { tz: 'Asia/Singapore', label: 'Singapore / Malaysia (UTC+8)' },
+  { tz: 'Asia/Tokyo', label: 'Japan / Korea (Tokyo · UTC+9)' },
+  { tz: 'Asia/Dubai', label: 'UAE / Dubai (UTC+4)' },
+  { tz: 'Europe/London', label: 'UK / London (GMT/BST)' },
+  { tz: 'America/New_York', label: 'US Eastern (New York)' },
+  { tz: 'America/Los_Angeles', label: 'US Pacific (Los Angeles)' },
+  { tz: 'Australia/Sydney', label: 'Australia (Sydney)' },
+  { tz: 'Asia/Yangon', label: 'Myanmar (Yangon · UTC+6:30)' },
+];
+
+const DRAFT_KEY = 'heinfinity_class_wizard_draft_v2';
 
 const STEP_LABELS = [
   '1. Basics',
@@ -91,7 +118,7 @@ function buildSessionsFromSchedule(params: {
   const cursor = new Date(start);
   let safety = 0;
 
-  while (cursor <= end && safety < 180 && out.length < 48) {
+  while (cursor <= end && safety < 240 && out.length < 60) {
     safety++;
     const iso = cursor.toISOString().slice(0, 10);
     const dayName = dayMap[cursor.getUTCDay()];
@@ -117,6 +144,18 @@ function buildSessionsFromSchedule(params: {
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
   return out;
+}
+
+export function formatTeacherOptionLabel(t: UserProfile): string {
+  const baseName = t.displayName || 'Teacher';
+  if (t.role === 'owner') {
+    const clean = baseName.replace(/\s*\(Owner\)\s*$/i, '').trim();
+    return `${clean} (Owner)`;
+  }
+  if (t.isVolunteer) {
+    return `${baseName} (Volunteer · 0 Ks)`;
+  }
+  return `${baseName} (Teacher)`;
 }
 
 export interface ClassWizardResult {
@@ -165,6 +204,7 @@ export function ClassWizardModal({
   const [savedLabel, setSavedLabel] = useState('');
   const [createdCohort, setCreatedCohort] = useState<ClassCohort | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [structureReadyTick, setStructureReadyTick] = useState(0);
 
   // Step 1: Basics
   const [levelId, setLevelId] = useState(editingCohort?.levelId || levels[0]?.id || 'B2');
@@ -182,12 +222,12 @@ export function ClassWizardModal({
 
   // Step 2: Schedule
   const [scheduleDays, setScheduleDays] = useState<string[]>(
-    editingCohort?.scheduleDays || ['Mon', 'Wed', 'Fri']
+    editingCohort?.scheduleDays || ['Tue', 'Thu']
   );
-  const [startTimeMmt, setStartTimeMmt] = useState(editingCohort?.scheduleTimeMmt || '19:30');
+  const [startTimeMmt, setStartTimeMmt] = useState(editingCohort?.scheduleTimeMmt || '19:00');
   const [durationMinutes, setDurationMinutes] = useState(editingCohort?.durationMinutes || 90);
   const [startDate, setStartDate] = useState(editingCohort?.startDate || '2026-12-01');
-  const [endDate, setEndDate] = useState(editingCohort?.endDate || '2027-01-31');
+  const [endDate, setEndDate] = useState(editingCohort?.endDate || '2027-05-31');
   const [meetingUrl, setMeetingUrl] = useState(editingCohort?.meetingUrl || 'https://zoom.us/j/');
   const [skipHolidays, setSkipHolidays] = useState<string[]>(holidays.map((h) => h.date));
   const [sessions, setSessions] = useState<ClassSession[]>([]);
@@ -213,18 +253,32 @@ export function ClassWizardModal({
   );
   const [discountLabel, setDiscountLabel] = useState(editingCohort?.discountLabel || '');
 
-  // Step 5: Content & Topics
-  const [contentMode, setContentMode] = useState<'empty' | 'level' | 'class'>('empty');
+  // Step 5: Content, Template & Auto-Schedule
+  const [contentMode, setContentMode] = useState<'empty' | 'level' | 'class'>('level');
   const [sourceClassId, setSourceClassId] = useState(existingClasses[0]?.id || '');
-  const [topics, setTopics] = useState<string[]>(
-    editingCohort?.topics || ['Unit 1', 'Unit 2', 'Speaking club', 'Exam prep']
+  const [showAllLevelsForCopyClass, setShowAllLevelsForCopyClass] = useState(false);
+  const [includeOptionalLessons, setIncludeOptionalLessons] = useState<boolean>(
+    editingCohort?.includeOptionalLessons ?? true
   );
+  const [defaultReleaseMode, setDefaultReleaseMode] = useState<'follow_schedule' | 'open_now' | 'hidden'>(
+    editingCohort?.defaultReleaseMode || 'follow_schedule'
+  );
+  const [defaultSpeakingMode, setDefaultSpeakingMode] = useState<SpeakingMode>(
+    editingCohort?.defaultSpeakingMode || 'optional'
+  );
+  const [customOrderedLessonCodes, setCustomOrderedLessonCodes] = useState<string[]>([]);
+  const [customSkippedDates, setCustomSkippedDates] = useState<string[]>(
+    editingCohort?.skippedDates || []
+  );
+  const [draggedLessonCode, setDraggedLessonCode] = useState<string | null>(null);
+  const [previewStudentTz, setPreviewStudentTz] = useState<string>('Asia/Bangkok');
+  const [topics, setTopics] = useState<string[]>(editingCohort?.topics || []);
   const [newTopicText, setNewTopicText] = useState('');
 
   // Step 6: Students
   const [joinCode, setJoinCode] = useState(
     editingCohort?.joinCode ||
-      `${(editingCohort?.levelId || 'B2').toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+      `${formatLevelDisplayCode(editingCohort?.levelId || 'B2').replace('+', 'P')}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
   );
   const [directEmail, setDirectEmail] = useState('');
   const [directName, setDirectName] = useState('');
@@ -232,6 +286,40 @@ export function ClassWizardModal({
   const [importedStudents, setImportedStudents] = useState<
     Array<{ name: string; email: string; phone?: string }>
   >([]);
+
+  // Ensure Empower CSV structure is loaded into memory
+  useEffect(() => {
+    if (!open) return;
+    let mounted = true;
+    ensureEmpowerStructureLoaded().then(() => {
+      if (mounted) setStructureReadyTick((t) => t + 1);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [open]);
+
+  // Helper to apply level change in Step 1 (updates Step 5 template, topics, course, and join code immediately)
+  const handleSelectLevel = (nextLevelId: string) => {
+    setLevelId(nextLevelId);
+    setCustomOrderedLessonCodes([]);
+    const matchingCourse = courses.find((c) => isSameLevel(c.levelId, nextLevelId));
+    if (matchingCourse) {
+      setCourseId(matchingCourse.id);
+    }
+    const realUnits = getRealUnitTopicsForLevel(nextLevelId, allLessons);
+    setTopics((prev) => {
+      const keptExtras = prev.filter((t) =>
+        (EXTRA_TOPIC_SUGGESTIONS as readonly string[]).includes(t)
+      );
+      return Array.from(new Set([...realUnits, ...keptExtras]));
+    });
+    if (!editingCohort) {
+      const prefix = formatLevelDisplayCode(nextLevelId).replace('+', 'P');
+      const suffix = joinCode.split('-')[1] || Math.random().toString(36).slice(2, 6).toUpperCase();
+      setJoinCode(`${prefix}-${suffix}`);
+    }
+  };
 
   // Initialize / restore draft when modal opens
   useEffect(() => {
@@ -247,8 +335,8 @@ export function ClassWizardModal({
       setWaitlistEnabled(editingCohort.waitlistEnabled);
       setCoverColor(editingCohort.coverColor || '#8A1F31');
       setCustomValues(editingCohort.customFields || {});
-      setScheduleDays(editingCohort.scheduleDays || ['Mon', 'Wed']);
-      setStartTimeMmt(editingCohort.scheduleTimeMmt || '19:30');
+      setScheduleDays(editingCohort.scheduleDays || ['Tue', 'Thu']);
+      setStartTimeMmt(editingCohort.scheduleTimeMmt || '19:00');
       setDurationMinutes(editingCohort.durationMinutes || 90);
       setStartDate(editingCohort.startDate);
       setEndDate(editingCohort.endDate);
@@ -260,12 +348,31 @@ export function ClassWizardModal({
       setPricePlanId(editingCohort.pricePlanId || pricePlans[0]?.id || '');
       setCustomPriceMmk(editingCohort.priceMmk ?? 0);
       setDiscountLabel(editingCohort.discountLabel || '');
-      setTopics(editingCohort.topics || ['Unit 1', 'Unit 2', 'Speaking club', 'Exam prep']);
+      setIncludeOptionalLessons(editingCohort.includeOptionalLessons ?? true);
+      setDefaultReleaseMode(editingCohort.defaultReleaseMode || 'follow_schedule');
+      setDefaultSpeakingMode(editingCohort.defaultSpeakingMode || 'optional');
+      setCustomSkippedDates(editingCohort.skippedDates || []);
+      setCustomOrderedLessonCodes([]);
+      const realUnits = getRealUnitTopicsForLevel(editingCohort.levelId, allLessons);
+      setTopics(
+        editingCohort.topics && editingCohort.topics.length > 0
+          ? editingCohort.topics
+          : realUnits
+      );
       setJoinCode(editingCohort.joinCode);
       setImportedStudents([]);
-      setContentMode('empty');
+      setContentMode(editingCohort.linkedPracticeSetIds?.length ? 'level' : 'empty');
       return;
     }
+
+    const defaultLvl = levels[0]?.id || 'B2';
+    setContentMode('level');
+    setIncludeOptionalLessons(true);
+    setDefaultReleaseMode('follow_schedule');
+    setDefaultSpeakingMode('optional');
+    setCustomOrderedLessonCodes([]);
+    setCustomSkippedDates([]);
+    setTopics(getRealUnitTopicsForLevel(defaultLvl, allLessons));
 
     // Check saved draft for new class
     try {
@@ -273,7 +380,14 @@ export function ClassWizardModal({
       if (raw) {
         const d = JSON.parse(raw);
         if (d.name) setName(d.name);
-        if (d.levelId) setLevelId(d.levelId);
+        if (d.levelId) {
+          setLevelId(d.levelId);
+          setTopics(
+            Array.isArray(d.topics) && d.topics.length > 0
+              ? d.topics
+              : getRealUnitTopicsForLevel(d.levelId, allLessons)
+          );
+        }
         if (d.courseId) setCourseId(d.courseId);
         if (d.classType) setClassType(d.classType);
         if (d.capacity) setCapacity(d.capacity);
@@ -285,17 +399,137 @@ export function ClassWizardModal({
         if (d.startDate) setStartDate(d.startDate);
         if (d.endDate) setEndDate(d.endDate);
         if (d.meetingUrl) setMeetingUrl(d.meetingUrl);
-        if (Array.isArray(d.topics)) setTopics(d.topics);
+        if (d.contentMode) setContentMode(d.contentMode);
+        if (typeof d.includeOptionalLessons === 'boolean') {
+          setIncludeOptionalLessons(d.includeOptionalLessons);
+        }
+        if (d.defaultReleaseMode) setDefaultReleaseMode(d.defaultReleaseMode);
+        if (d.defaultSpeakingMode) setDefaultSpeakingMode(d.defaultSpeakingMode);
         setSavedLabel('Draft restored');
       }
     } catch {
       // Ignore corrupted localStorage
     }
-  }, [open, editingCohort, teachers, pricePlans]);
+  }, [open, editingCohort]);
 
-  // Regenerate sessions preview when schedule fields change (only if user hasn't manually edited or on demand)
+  // Refresh real topics once structure CSV finishes loading if topics are empty or legacy placeholder
   useEffect(() => {
     if (!open) return;
+    const isLegacyPlaceholder =
+      topics.length === 0 ||
+      (topics.length <= 4 &&
+        topics.every((t) => ['Unit 1', 'Unit 2', 'Speaking club', 'Exam prep'].includes(t)));
+    if (isLegacyPlaceholder) {
+      const realUnits = getRealUnitTopicsForLevel(levelId, allLessons);
+      if (realUnits.length > 0) {
+        setTopics(realUnits);
+      }
+    }
+  }, [open, levelId, allLessons, structureReadyTick]);
+
+  // Candidate classes for "Copy from another class"
+  const copyableClasses = useMemo(() => {
+    const others = existingClasses.filter((c) => c.id !== editingCohort?.id);
+    if (showAllLevelsForCopyClass) {
+      // Sort same level first, then others
+      return [...others].sort((a, b) => {
+        const aSame = isSameLevel(a.levelId, levelId) ? 0 : 1;
+        const bSame = isSameLevel(b.levelId, levelId) ? 0 : 1;
+        return aSame - bSame;
+      });
+    }
+    return others.filter((c) => isSameLevel(c.levelId, levelId));
+  }, [existingClasses, editingCohort?.id, levelId, showAllLevelsForCopyClass]);
+
+  useEffect(() => {
+    if (contentMode === 'class') {
+      if (!copyableClasses.some((c) => c.id === sourceClassId)) {
+        setSourceClassId(copyableClasses[0]?.id || '');
+      }
+    }
+  }, [contentMode, copyableClasses, sourceClassId]);
+
+  const handleSelectSourceClassToCopy = (clsId: string) => {
+    setSourceClassId(clsId);
+    const src = existingClasses.find((c) => c.id === clsId);
+    if (!src) return;
+    if (src.scheduleDays?.length) setScheduleDays(src.scheduleDays);
+    if (src.scheduleTimeMmt) setStartTimeMmt(src.scheduleTimeMmt);
+    if (src.durationMinutes) setDurationMinutes(src.durationMinutes);
+    if (src.defaultReleaseMode) setDefaultReleaseMode(src.defaultReleaseMode);
+    if (src.defaultSpeakingMode) setDefaultSpeakingMode(src.defaultSpeakingMode);
+    if (typeof src.includeOptionalLessons === 'boolean') {
+      setIncludeOptionalLessons(src.includeOptionalLessons);
+    }
+    if (src.topics?.length) setTopics(src.topics);
+    if (src.skippedDates?.length) setCustomSkippedDates(src.skippedDates);
+  };
+
+  // Level Template Summary for the currently picked level in Step 1
+  const templateSummary = useMemo(
+    () => getLevelTemplateSummary(levelId, includeOptionalLessons),
+    [levelId, includeOptionalLessons, structureReadyTick]
+  );
+
+  // Auto-Schedule calculation for the selected level & Step 2 schedule
+  const autoScheduleResult = useMemo(() => {
+    const effectiveLevelId =
+      contentMode === 'class' && sourceClassId
+        ? existingClasses.find((c) => c.id === sourceClassId)?.levelId || levelId
+        : levelId;
+
+    return buildAutoScheduleForLevel({
+      levelId: effectiveLevelId,
+      classId: editingCohort?.id || '',
+      className: name || `${formatLevelDisplayCode(effectiveLevelId)} Class`,
+      startDate,
+      scheduleDays,
+      startTimeMmt,
+      durationMinutes,
+      meetingUrl,
+      skipHolidayDates: skipHolidays,
+      customSkippedDates,
+      includeOptionalLessons,
+      customLessonOrder: customOrderedLessonCodes.length > 0 ? customOrderedLessonCodes : undefined,
+      allLessons,
+      allQuizzes,
+    });
+  }, [
+    contentMode,
+    sourceClassId,
+    existingClasses,
+    levelId,
+    editingCohort?.id,
+    editingCohort?.studentIds,
+    editingCohort?.guardianIds,
+    name,
+    startDate,
+    scheduleDays,
+    startTimeMmt,
+    durationMinutes,
+    meetingUrl,
+    skipHolidays,
+    customSkippedDates,
+    includeOptionalLessons,
+    customOrderedLessonCodes,
+    mainTeacherId,
+    coTeacherId,
+    volunteerTeacherId,
+    allLessons,
+    allQuizzes,
+    structureReadyTick,
+  ]);
+
+  // Regenerate Step 2 sessions preview when schedule fields change
+  useEffect(() => {
+    if (!open) return;
+    if (contentMode === 'level' || contentMode === 'class') {
+      setSessions(autoScheduleResult.sessions);
+      if (autoScheduleResult.computedEndDate && autoScheduleResult.computedEndDate > startDate) {
+        setEndDate(autoScheduleResult.computedEndDate);
+      }
+      return;
+    }
     setSessions(
       buildSessionsFromSchedule({
         startDate,
@@ -309,7 +543,20 @@ export function ClassWizardModal({
         levelId,
       })
     );
-  }, [open, startDate, endDate, scheduleDays, startTimeMmt, durationMinutes, meetingUrl, skipHolidays, levelId]);
+  }, [
+    open,
+    contentMode,
+    autoScheduleResult,
+    startDate,
+    endDate,
+    scheduleDays,
+    startTimeMmt,
+    durationMinutes,
+    meetingUrl,
+    skipHolidays,
+    levelId,
+    name,
+  ]);
 
   // Autosave every 10 seconds while open
   const saveDraftNow = (manual = false) => {
@@ -331,6 +578,10 @@ export function ClassWizardModal({
           startDate,
           endDate,
           meetingUrl,
+          contentMode,
+          includeOptionalLessons,
+          defaultReleaseMode,
+          defaultSpeakingMode,
           topics,
           savedAt: new Date().toISOString(),
         })
@@ -350,25 +601,54 @@ export function ClassWizardModal({
   });
 
   const filteredCourses = useMemo(
-    () => courses.filter((c) => !levelId || c.levelId === levelId),
+    () => courses.filter((c) => !levelId || isSameLevel(c.levelId, levelId)),
     [courses, levelId]
   );
 
-  const previewCopyCounts = useMemo(() => {
-    if (contentMode === 'level') {
-      return {
-        lessons: allLessons.filter((l) => l.levelId === levelId && l.scope === 'level'),
-        quizzes: allQuizzes.filter((q) => q.levelId === levelId),
-      };
+  // Drag-and-drop or date shift handlers for the Auto-Schedule Table
+  const scheduledRowsOnly = useMemo(
+    () => autoScheduleResult.rows.filter((r) => r.scheduledAsClassDay),
+    [autoScheduleResult.rows]
+  );
+
+  const handleDropLessonOnTarget = (sourceLessonCode: string, targetLessonCode: string) => {
+    if (!sourceLessonCode || !targetLessonCode || sourceLessonCode === targetLessonCode) return;
+    const currentOrder =
+      customOrderedLessonCodes.length > 0
+        ? [...customOrderedLessonCodes]
+        : autoScheduleResult.rows.map((r) => r.lessonCode);
+    const fromIdx = currentOrder.indexOf(sourceLessonCode);
+    const toIdx = currentOrder.indexOf(targetLessonCode);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const [moved] = currentOrder.splice(fromIdx, 1);
+    currentOrder.splice(toIdx, 0, moved);
+    setCustomOrderedLessonCodes(currentOrder);
+  };
+
+  const handleSkipSingleDate = (dateIso: string) => {
+    if (!dateIso) return;
+    setCustomSkippedDates((prev) => (prev.includes(dateIso) ? prev : [...prev, dateIso].sort()));
+  };
+
+  const handleChangeRowDate = (rowIndexInScheduled: number, newDateIso: string) => {
+    if (!newDateIso) return;
+    const oldDateIso = scheduledRowsOnly[rowIndexInScheduled]?.dateIso || '';
+    if (!oldDateIso) return;
+    if (newDateIso < oldDateIso) {
+      // Un-skip dates at or after newDateIso so the lesson moves earlier cleanly
+      setCustomSkippedDates((prev) => prev.filter((d) => d < newDateIso));
+      return;
     }
-    if (contentMode === 'class' && sourceClassId) {
-      return {
-        lessons: allLessons.filter((l) => l.classId === sourceClassId),
-        quizzes: allQuizzes.filter((q) => q.classId === sourceClassId),
-      };
+    const addedSkips = computeSkippedDatesToShiftLesson({
+      oldDateIso,
+      newDateIso,
+      scheduleDays,
+      skipHolidayDates: skipHolidays,
+    });
+    if (addedSkips.length > 0) {
+      setCustomSkippedDates((prev) => Array.from(new Set([...prev, ...addedSkips])).sort());
     }
-    return { lessons: [], quizzes: [] };
-  }, [contentMode, levelId, sourceClassId, allLessons, allQuizzes]);
+  };
 
   if (!open) return null;
 
@@ -423,11 +703,30 @@ export function ClassWizardModal({
       const selectedTeacherIds = Array.from(
         new Set([mainTeacherId, coTeacherId, volunteerTeacherId].filter(Boolean))
       );
-      const selectedTeacherNames = selectedTeacherIds.map(
-        (uid) => teachers.find((t) => t.uid === uid)?.displayName || 'Teacher'
-      );
+      const selectedTeacherNames = selectedTeacherIds.map((uid) => {
+        const found = teachers.find((t) => t.uid === uid);
+        if (!found) return 'Teacher';
+        return found.role === 'owner'
+          ? `${found.displayName.replace(/\s*\(Owner\)\s*$/i, '')} (Owner)`
+          : found.displayName;
+      });
 
       const finalType = isFree ? 'free-charity' : classType;
+      const isUsingTemplateOrClassCopy = contentMode === 'level' || contentMode === 'class';
+
+      const lessonsToSave: LessonItem[] =
+        contentMode === 'empty' ? [] : autoScheduleResult.lessonItems;
+
+      const linkedSetIds: string[] =
+        contentMode === 'empty'
+          ? editingCohort?.linkedPracticeSetIds || []
+          : autoScheduleResult.linkedPracticeSetIds;
+
+      const scheduleMap: Record<string, string> =
+        contentMode === 'empty'
+          ? editingCohort?.lessonSchedule || {}
+          : autoScheduleResult.lessonScheduleMap;
+
       const cohort: ClassCohort = {
         id: editingCohort?.id || '',
         name: name.trim(),
@@ -441,15 +740,21 @@ export function ClassWizardModal({
         capacity: Math.max(1, Number(capacity) || 10),
         enrolledCount: editingCohort?.enrolledCount || 0,
         waitlistEnabled,
-        scheduleDays: scheduleDays.length > 0 ? scheduleDays : ['Mon'],
+        scheduleDays: scheduleDays.length > 0 ? scheduleDays : ['Tue', 'Thu'],
         scheduleTimeMmt: startTimeMmt,
         durationMinutes: Math.max(30, Number(durationMinutes) || 60),
         startDate,
-        endDate,
+        endDate:
+          isUsingTemplateOrClassCopy && autoScheduleResult.computedEndDate
+            ? autoScheduleResult.computedEndDate
+            : endDate,
         meetingUrl: meetingUrl.trim(),
         joinCode: joinCode.trim().toUpperCase(),
         joinCodeActive: true,
-        joinCodeExpiresAt: endDate,
+        joinCodeExpiresAt:
+          isUsingTemplateOrClassCopy && autoScheduleResult.computedEndDate
+            ? autoScheduleResult.computedEndDate
+            : endDate,
         lessonNotes: editingCohort?.lessonNotes || '',
         coverColor,
         pricePlanId: isFree ? 'free' : pricePlanId,
@@ -457,17 +762,27 @@ export function ClassWizardModal({
         discountLabel: isFree ? 'Free / Charity' : discountLabel.trim(),
         topics: topics.filter(Boolean),
         customFields: customValues,
+        defaultReleaseMode,
+        defaultSpeakingMode,
+        includeOptionalLessons,
+        linkedPracticeSetIds: linkedSetIds,
+        lessonSchedule: scheduleMap,
+        skippedDates: customSkippedDates,
+        templateAppliedAt: isUsingTemplateOrClassCopy
+          ? new Date().toISOString()
+          : editingCohort?.templateAppliedAt,
         status: editingCohort?.status || 'Active',
         published: true,
         createdAt: editingCohort?.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
 
+      // Note: copiedQuizzes is intentionally empty [] so we NEVER duplicate master practice sets or questions!
       const saved = await onSave({
         cohort,
-        sessions,
-        copiedLessons: previewCopyCounts.lessons,
-        copiedQuizzes: previewCopyCounts.quizzes,
+        sessions: isUsingTemplateOrClassCopy ? autoScheduleResult.sessions : sessions,
+        copiedLessons: lessonsToSave,
+        copiedQuizzes: [],
         importedStudents,
       });
 
@@ -483,9 +798,11 @@ export function ClassWizardModal({
       ? `${window.location.origin}/enroll?code=${encodeURIComponent(joinCode)}`
       : `/enroll?code=${encodeURIComponent(joinCode)}`;
 
+  const levelDisplayCode = formatLevelDisplayCode(levelId);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 md:p-5 backdrop-blur-[1px]">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl bg-[#FFF2EC] shadow-2xl border border-black/10">
+      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl bg-[#FFF2EC] shadow-2xl border border-black/10">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-black/10 bg-white px-5 py-4">
           <div>
@@ -536,8 +853,10 @@ export function ClassWizardModal({
                 {editingCohort ? 'Class updated ✓' : 'Class created ✓'}
               </h3>
               <p className="mt-1 text-sm text-[#1F1A1C]/70">
-                <strong>{createdCohort.name}</strong> is live with {sessions.length} scheduled
-                session(s) and join code <strong>{createdCohort.joinCode}</strong>.
+                <strong>{createdCohort.name}</strong> ({formatLevelDisplayCode(createdCohort.levelId)}) is live with{' '}
+                {sessions.length} scheduled class day(s),{' '}
+                {createdCohort.linkedPracticeSetIds?.length || 0} linked master practice set(s), and join code{' '}
+                <strong>{createdCohort.joinCode}</strong>.
               </p>
             </div>
 
@@ -626,7 +945,7 @@ export function ClassWizardModal({
                         type="text"
                         value={name}
                         onChange={(e) => setName(e.target.value)}
-                        placeholder="e.g. B2 Evening Speaking Club — Dec 2026"
+                        placeholder={`e.g. ${levelDisplayCode} · Tue/Thu 7:00 pm · Jan 2027`}
                         className="mt-1.5 w-full rounded-xl border border-black/15 px-3.5 py-2.5 text-sm font-medium focus:border-[#8A1F31] focus:outline-none"
                       />
                     </div>
@@ -636,15 +955,18 @@ export function ClassWizardModal({
                       </label>
                       <select
                         value={levelId}
-                        onChange={(e) => setLevelId(e.target.value)}
+                        onChange={(e) => handleSelectLevel(e.target.value)}
                         className="mt-1.5 w-full rounded-xl border border-black/15 px-3.5 py-2.5 text-sm font-medium focus:border-[#8A1F31] focus:outline-none"
                       >
                         {levels.map((lvl) => (
                           <option key={lvl.id} value={lvl.id}>
-                            {lvl.id} — {lvl.name}
+                            {lvl.code || lvl.id} — {lvl.name}
                           </option>
                         ))}
                       </select>
+                      <p className="mt-1 text-[11px] text-emerald-700 font-semibold">
+                        Step 5 template auto-linked: {templateSummary.greenSummaryHeadline}
+                      </p>
                     </div>
                     <div>
                       <label className="text-xs font-bold text-[#1F1A1C]">Course</label>
@@ -835,7 +1157,7 @@ export function ClassWizardModal({
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                       <div>
-                        <label className="text-xs font-bold text-[#1F1A1C]">Start Time (MMT)</label>
+                        <label className="text-xs font-bold text-[#1F1A1C]">Start Time (MMT · Asia/Yangon)</label>
                         <input
                           type="time"
                           value={startTimeMmt}
@@ -865,7 +1187,7 @@ export function ClassWizardModal({
                         />
                       </div>
                       <div>
-                        <label className="text-xs font-bold text-[#1F1A1C]">End Date</label>
+                        <label className="text-xs font-bold text-[#1F1A1C]">End Date (auto-extends)</label>
                         <input
                           type="date"
                           value={endDate}
@@ -932,7 +1254,9 @@ export function ClassWizardModal({
                         </h3>
                       </div>
                       <span className="text-[11px] text-[#1F1A1C]/60">
-                        Edit any date/time, remove a session, or add an extra date below.
+                        {contentMode !== 'empty'
+                          ? `Auto-scheduled to ${levelDisplayCode} Empower lessons (edit or reorder in Step 5).`
+                          : 'Edit any date/time, remove a session, or add an extra date below.'}
                       </span>
                     </div>
 
@@ -992,7 +1316,7 @@ export function ClassWizardModal({
                                     )
                                   );
                                 }}
-                                className="rounded-lg border border-black/15 px-2 py-1 text-xs w-44"
+                                className="rounded-lg border border-black/15 px-2 py-1 text-xs w-64"
                               />
                             </div>
                             <button
@@ -1029,26 +1353,28 @@ export function ClassWizardModal({
                         type="button"
                         onClick={() => {
                           if (!newExtraDate) return;
-                          setSessions((prev) => [
-                            ...prev,
-                            {
-                              id: `wiz_extra_${Date.now()}`,
-                              classId: '',
-                              className: name || 'New Class',
-                              levelId,
-                              teacherIds: [],
-                              studentIds: [],
-                              guardianIds: [],
-                              date: newExtraDate,
-                              startTimeMmt,
-                              endTimeMmt: computeEndTime(startTimeMmt, durationMinutes),
-                              durationHours: Number((durationMinutes / 60).toFixed(2)),
-                              topic: newExtraTopic.trim() || 'Extra Session',
-                              meetingUrl,
-                              attendanceConfirmed: false,
-                              status: 'Scheduled' as const,
-                            },
-                          ].sort((a, b) => a.date.localeCompare(b.date)));
+                          setSessions((prev) =>
+                            [
+                              ...prev,
+                              {
+                                id: `wiz_extra_${Date.now()}`,
+                                classId: '',
+                                className: name || 'New Class',
+                                levelId,
+                                teacherIds: [],
+                                studentIds: [],
+                                guardianIds: [],
+                                date: newExtraDate,
+                                startTimeMmt,
+                                endTimeMmt: computeEndTime(startTimeMmt, durationMinutes),
+                                durationHours: Number((durationMinutes / 60).toFixed(2)),
+                                topic: newExtraTopic.trim() || 'Extra Session',
+                                meetingUrl,
+                                attendanceConfirmed: false,
+                                status: 'Scheduled' as const,
+                              },
+                            ].sort((a, b) => a.date.localeCompare(b.date))
+                          );
                         }}
                         className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#1B1B1F] px-3.5 py-2 text-xs font-bold text-white hover:bg-black cursor-pointer"
                       >
@@ -1064,7 +1390,7 @@ export function ClassWizardModal({
               {step === 2 && (
                 <div className="rounded-2xl bg-white p-5 border border-black/5 space-y-4">
                   <p className="text-xs text-[#1F1A1C]/70">
-                    Assign a main teacher, and optionally add a co-teacher or volunteer teacher.
+                    Assign a main teacher (including <strong>Teacher Hein (Owner)</strong>), and optionally add a co-teacher or volunteer teacher.
                   </p>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
@@ -1076,7 +1402,7 @@ export function ClassWizardModal({
                       >
                         {teachers.map((t) => (
                           <option key={t.uid} value={t.uid}>
-                            {t.displayName} ({t.isVolunteer ? 'Volunteer' : t.role})
+                            {formatTeacherOptionLabel(t)}
                           </option>
                         ))}
                       </select>
@@ -1095,7 +1421,7 @@ export function ClassWizardModal({
                           .filter((t) => t.uid !== mainTeacherId)
                           .map((t) => (
                             <option key={t.uid} value={t.uid}>
-                              {t.displayName}
+                              {formatTeacherOptionLabel(t)}
                             </option>
                           ))}
                       </select>
@@ -1114,7 +1440,7 @@ export function ClassWizardModal({
                           .filter((t) => t.uid !== mainTeacherId && t.uid !== coTeacherId)
                           .map((t) => (
                             <option key={t.uid} value={t.uid}>
-                              {t.displayName} {t.isVolunteer ? '(Volunteer · 0 Ks)' : ''}
+                              {formatTeacherOptionLabel(t)}
                             </option>
                           ))}
                       </select>
@@ -1202,7 +1528,7 @@ export function ClassWizardModal({
                               key={cp.id}
                               type="button"
                               onClick={() => setDiscountLabel(`${cp.label} (${cp.code})`)}
-                              className="rounded-xl border border-black/10 bg-[#FFF2EC] px-3 py-2 text-xs font-bold text-[#8A1F31] hover:bg-[#FAF5F4] dark:hover:bg-white/5 cursor-pointer"
+                              className="rounded-xl border border-black/10 bg-[#FFF2EC] px-3 py-2 text-xs font-bold text-[#8A1F31] hover:bg-[#FAF5F4] cursor-pointer"
                             >
                               {cp.code}
                             </button>
@@ -1214,10 +1540,10 @@ export function ClassWizardModal({
                 </div>
               )}
 
-              {/* STEP 5: CONTENT & TOPICS */}
+              {/* STEP 5: CONTENT, ALL-6-LEVELS TEMPLATE & AUTO-SCHEDULE */}
               {step === 4 && (
                 <div className="space-y-4">
-                  <div className="rounded-2xl bg-white p-5 border border-black/5 space-y-3">
+                  <div className="rounded-2xl bg-white p-5 border border-black/5 space-y-4">
                     <label className="text-xs font-bold text-[#1F1A1C]">
                       How would you like to start class content?
                     </label>
@@ -1230,13 +1556,13 @@ export function ClassWizardModal({
                         },
                         {
                           id: 'level',
-                          title: `Copy ${levelId} level template`,
-                          desc: 'Copy all level units, lessons & quizzes into this class.',
+                          title: `Copy ${levelDisplayCode} level template`,
+                          desc: 'Copy all level units, lessons & linked master practice sets into this class.',
                         },
                         {
                           id: 'class',
                           title: 'Copy from another class',
-                          desc: 'Reuse lessons & quizzes from an existing cohort.',
+                          desc: 'Reuse schedule pattern, lessons & settings from an existing cohort.',
                         },
                       ].map((opt) => (
                         <button
@@ -1255,41 +1581,346 @@ export function ClassWizardModal({
                       ))}
                     </div>
 
+                    {/* Copy from another class selector (same level first + Show all levels switch) */}
                     {contentMode === 'class' && (
-                      <div className="pt-2">
-                        <label className="text-xs font-bold text-[#1F1A1C]">
-                          Pick class to copy from
-                        </label>
-                        <select
-                          value={sourceClassId}
-                          onChange={(e) => setSourceClassId(e.target.value)}
-                          className="mt-1 w-full rounded-xl border border-black/15 px-3 py-2 text-sm"
-                        >
-                          {existingClasses.map((cls) => (
-                            <option key={cls.id} value={cls.id}>
-                              {cls.name} ({cls.levelId})
-                            </option>
-                          ))}
-                        </select>
+                      <div className="rounded-xl border border-black/10 bg-[#FFF2EC]/40 p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="text-xs font-bold text-[#1F1A1C]">
+                            Pick {showAllLevelsForCopyClass ? 'any' : levelDisplayCode} class to copy from
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8A1F31] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={showAllLevelsForCopyClass}
+                              onChange={(e) => setShowAllLevelsForCopyClass(e.target.checked)}
+                              className="accent-[#8A1F31]"
+                            />
+                            Show all levels
+                          </label>
+                        </div>
+                        {copyableClasses.length === 0 ? (
+                          <p className="text-xs text-[#1F1A1C]/65">
+                            No existing {levelDisplayCode} classes found. Enable &ldquo;Show all levels&rdquo; or use &ldquo;Copy {levelDisplayCode} level template&rdquo;.
+                          </p>
+                        ) : (
+                          <select
+                            value={sourceClassId}
+                            onChange={(e) => handleSelectSourceClassToCopy(e.target.value)}
+                            className="w-full rounded-xl border border-black/15 bg-white px-3 py-2 text-sm"
+                          >
+                            {copyableClasses.map((cls) => (
+                              <option key={cls.id} value={cls.id}>
+                                {cls.name} ({formatLevelDisplayCode(cls.levelId)} · {cls.scheduleDays?.join('/')} {cls.scheduleTimeMmt})
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
                     )}
 
+                    {/* Green Summary Box + Per-Class Settings when copying template or class */}
                     {contentMode !== 'empty' && (
-                      <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs font-bold text-emerald-800">
-                        Ready to copy: {previewCopyCounts.lessons.length} lesson(s) and{' '}
-                        {previewCopyCounts.quizzes.length} quiz(zes).
+                      <div className="space-y-3">
+                        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-emerald-900 space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs md:text-sm font-bold text-emerald-900">
+                              Ready to copy — {templateSummary.greenSummaryHeadline}
+                            </p>
+                            <span className="rounded-lg bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                              Linked by setId · 0 duplicate questions
+                            </span>
+                          </div>
+                          <p className="text-xs font-semibold text-emerald-800">
+                            {templateSummary.greenSummaryMeta}
+                          </p>
+                        </div>
+
+                        {/* Per-class Template Controls */}
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 rounded-xl border border-black/10 bg-[#FFF2EC]/35 p-3.5">
+                          <label className="md:col-span-3 flex items-start justify-between gap-3 rounded-xl bg-white p-3 border border-black/10 cursor-pointer">
+                            <div>
+                              <p className="text-xs font-bold text-[#1F1A1C]">
+                                Include optional Everyday English (C) and Writing (D) lessons
+                              </p>
+                              <p className="text-[11px] text-[#1F1A1C]/65 mt-0.5">
+                                {includeOptionalLessons
+                                  ? `ON: All ${templateSummary.lessonCount} lessons (A, B, C & D) are scheduled as class days.`
+                                  : `OFF: Only ${templateSummary.coreClassDayCount} core A/B lessons are scheduled as class days; C & D practice sets stay available as extra practice.`}
+                              </p>
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={includeOptionalLessons}
+                              onChange={(e) => setIncludeOptionalLessons(e.target.checked)}
+                              className="mt-0.5 h-5 w-5 accent-[#8A1F31] shrink-0"
+                            />
+                          </label>
+
+                          <div>
+                            <label className="text-xs font-bold text-[#1F1A1C]">
+                              Practice Release Mode
+                            </label>
+                            <select
+                              value={defaultReleaseMode}
+                              onChange={(e) =>
+                                setDefaultReleaseMode(
+                                  e.target.value as 'follow_schedule' | 'open_now' | 'hidden'
+                                )
+                              }
+                              className="mt-1 w-full rounded-xl border border-black/15 bg-white px-3 py-2 text-xs font-semibold"
+                            >
+                              <option value="follow_schedule">
+                                Follow schedule (opens on lesson date)
+                              </option>
+                              <option value="open_now">Open now (all practice unlocked)</option>
+                              <option value="hidden">Hidden (until teacher opens)</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="text-xs font-bold text-[#1F1A1C]">
+                              Speaking Questions Mode
+                            </label>
+                            <select
+                              value={defaultSpeakingMode}
+                              onChange={(e) =>
+                                setDefaultSpeakingMode(e.target.value as SpeakingMode)
+                              }
+                              className="mt-1 w-full rounded-xl border border-black/15 bg-white px-3 py-2 text-xs font-semibold"
+                            >
+                              <option value="optional">Optional (default · can skip)</option>
+                              <option value="required">Required</option>
+                              <option value="hidden">Hidden</option>
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="text-xs font-bold text-[#1F1A1C] flex items-center gap-1">
+                              <Globe className="h-3.5 w-3.5 text-[#8A1F31]" />
+                              Preview Student Time Zone
+                            </label>
+                            <select
+                              value={previewStudentTz}
+                              onChange={(e) => setPreviewStudentTz(e.target.value)}
+                              className="mt-1 w-full rounded-xl border border-black/15 bg-white px-3 py-2 text-xs font-semibold"
+                            >
+                              {STUDENT_PREVIEW_TIMEZONES.map((tzOpt) => (
+                                <option key={tzOpt.tz} value={tzOpt.tz}>
+                                  {tzOpt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Interactive Auto-Schedule Preview Table */}
+                        <div className="rounded-xl border border-black/10 bg-white overflow-hidden">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/10 bg-[#FFF2EC]/60 px-4 py-2.5">
+                            <div>
+                              <h4 className="text-xs font-bold text-[#1F1A1C]">
+                                Auto-Schedule Preview ({scheduledRowsOnly.length} class days · {scheduleDays.join('/')} {startTimeMmt} MMT)
+                              </h4>
+                              <p className="text-[11px] text-[#1F1A1C]/65">
+                                Drag any row to reorder lessons, pick a new date, or click &ldquo;Skip date&rdquo; — all later lessons shift automatically.
+                              </p>
+                            </div>
+                            {(customOrderedLessonCodes.length > 0 || customSkippedDates.length > 0) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCustomOrderedLessonCodes([]);
+                                  setCustomSkippedDates([]);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-black/15 bg-white px-2.5 py-1 text-[11px] font-bold text-[#8A1F31] hover:bg-[#FFF2EC] cursor-pointer"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                Reset schedule order & skipped dates
+                              </button>
+                            )}
+                          </div>
+
+                          {customSkippedDates.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 border-b border-black/10 bg-amber-50/70 px-4 py-2 text-[11px]">
+                              <span className="font-bold text-amber-900">Skipped class dates:</span>
+                              {customSkippedDates.map((d) => (
+                                <span
+                                  key={d}
+                                  className="inline-flex items-center gap-1 rounded-md bg-white border border-amber-300 px-2 py-0.5 font-mono text-[11px] text-amber-900"
+                                >
+                                  {d}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCustomSkippedDates((prev) => prev.filter((x) => x !== d))
+                                    }
+                                    className="text-amber-700 hover:text-red-700 cursor-pointer"
+                                    title="Restore this date"
+                                  >
+                                    ×
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="max-h-72 overflow-y-auto">
+                            <table className="w-full text-left border-collapse text-xs">
+                              <thead className="sticky top-0 bg-white border-b border-black/10 text-[11px] font-bold text-[#1F1A1C]/70 z-10">
+                                <tr>
+                                  <th className="py-2 px-2.5 w-16">Day no</th>
+                                  <th className="py-2 px-2.5">
+                                    Date (School Asia/Yangon &amp; Student TZ)
+                                  </th>
+                                  <th className="py-2 px-2.5">Lesson code</th>
+                                  <th className="py-2 px-2.5">Lesson name</th>
+                                  <th className="py-2 px-2.5">Practice set</th>
+                                  <th className="py-2 px-2.5 text-right">Action</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-black/5">
+                                {autoScheduleResult.rows.map((row) => {
+                                  const schedIdx = scheduledRowsOnly.findIndex(
+                                    (r) => r.lessonCode === row.lessonCode
+                                  );
+                                  const dualTime = row.dateIso
+                                    ? formatSessionLocalTime({
+                                        date: row.dateIso,
+                                        startTimeMmt,
+                                        durationMinutes,
+                                        targetTimeZone: previewStudentTz,
+                                      })
+                                    : null;
+
+                                  return (
+                                    <tr
+                                      key={row.lessonCode}
+                                      draggable
+                                      onDragStart={() => setDraggedLessonCode(row.lessonCode)}
+                                      onDragOver={(e) => e.preventDefault()}
+                                      onDrop={() => {
+                                        if (draggedLessonCode) {
+                                          handleDropLessonOnTarget(draggedLessonCode, row.lessonCode);
+                                          setDraggedLessonCode(null);
+                                        }
+                                      }}
+                                      className={`transition ${
+                                        row.scheduledAsClassDay
+                                          ? 'hover:bg-[#FFF2EC]/40'
+                                          : 'bg-black/[0.02] text-[#1F1A1C]/55'
+                                      }`}
+                                    >
+                                      <td className="py-2 px-2.5 font-bold text-[#8A1F31] whitespace-nowrap">
+                                        <span className="inline-flex items-center gap-1 cursor-grab">
+                                          <GripVertical className="h-3.5 w-3.5 text-[#1F1A1C]/35" />
+                                          {row.scheduledDayNo !== null ? `Day ${row.scheduledDayNo}` : 'Extra'}
+                                        </span>
+                                      </td>
+                                      <td className="py-2 px-2.5 whitespace-nowrap">
+                                        {row.scheduledAsClassDay && row.dateIso ? (
+                                          <div className="space-y-0.5">
+                                            <div className="flex items-center gap-1.5">
+                                              <input
+                                                type="date"
+                                                value={row.dateIso}
+                                                onChange={(e) =>
+                                                  handleChangeRowDate(schedIdx, e.target.value)
+                                                }
+                                                className="rounded-lg border border-black/15 px-1.5 py-0.5 text-[11px] font-semibold"
+                                              />
+                                              <span className="text-[11px] font-semibold text-[#1F1A1C]">
+                                                {dualTime?.schoolTimeShort} MMT
+                                              </span>
+                                            </div>
+                                            {dualTime && (
+                                              <p className="text-[10px] text-[#1F1A1C]/65">
+                                                Student: {dualTime.localDateShort}, {dualTime.localTimeShort} ({dualTime.cityLabel})
+                                              </p>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <span className="inline-flex rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                            Extra practice (not a class day)
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-2.5 font-mono text-[11px] font-bold text-[#1F1A1C] whitespace-nowrap">
+                                        {row.lessonCode}
+                                      </td>
+                                      <td className="py-2 px-2.5">
+                                        <div className="font-semibold text-[#1F1A1C]">
+                                          {row.lessonName}
+                                        </div>
+                                        <div className="text-[10px] text-[#1F1A1C]/60">
+                                          {row.unitNumber === 0 ? 'Unit 0' : `Unit ${row.unitNumber}`} · {row.unitName}
+                                          {row.isOptionalCD ? ' · Optional (C/D)' : ''}
+                                        </div>
+                                      </td>
+                                      <td className="py-2 px-2.5 font-mono text-[11px] text-emerald-800 whitespace-nowrap">
+                                        {row.practiceSetId}
+                                      </td>
+                                      <td className="py-2 px-2.5 text-right whitespace-nowrap">
+                                        {row.scheduledAsClassDay && row.dateIso && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSkipSingleDate(row.dateIso!)}
+                                            className="rounded-lg border border-black/10 bg-white px-2 py-1 text-[10px] font-bold text-[#8A1F31] hover:bg-[#FFF2EC] cursor-pointer"
+                                            title="Skip this date and push this & later lessons to the next class day"
+                                          >
+                                            Skip date
+                                          </button>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
                       </div>
                     )}
                   </div>
 
-                  {/* Topics / Units */}
+                  {/* Real Empower Class Topics / Units */}
                   <div className="rounded-2xl bg-white p-5 border border-black/5 space-y-3">
-                    <h3 className="text-sm font-semibold text-[#1F1A1C]">
-                      Class Topics / Units
-                    </h3>
-                    <p className="text-xs text-[#1F1A1C]/65">
-                      Organise lessons and assignments by topic (e.g. Unit 1, Speaking club, Exam prep).
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-[#1F1A1C]">
+                          Class Topics / Units ({levelDisplayCode} Empower 2nd Edition)
+                        </h3>
+                        <p className="text-xs text-[#1F1A1C]/65">
+                          Automatically populated with the real units of {levelDisplayCode}. Click to add optional extra chips.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {EXTRA_TOPIC_SUGGESTIONS.map((extra) => {
+                          const alreadyIn = topics.includes(extra);
+                          return (
+                            <button
+                              key={extra}
+                              type="button"
+                              disabled={alreadyIn}
+                              onClick={() =>
+                                setTopics((prev) => (prev.includes(extra) ? prev : [...prev, extra]))
+                              }
+                              className="rounded-xl border border-[#8A1F31]/25 bg-[#FFF2EC] px-2.5 py-1 text-[11px] font-bold text-[#8A1F31] disabled:opacity-40 hover:bg-[#8A1F31] hover:text-white transition cursor-pointer"
+                            >
+                              + {extra}
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTopics(getRealUnitTopicsForLevel(levelId, allLessons))
+                          }
+                          className="rounded-xl border border-black/15 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1F1A1C]/70 hover:bg-black/5 cursor-pointer"
+                        >
+                          Reset to {levelDisplayCode} units
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="flex flex-wrap gap-2">
                       {topics.map((t, idx) => (
                         <span
@@ -1318,7 +1949,7 @@ export function ClassWizardModal({
                             setNewTopicText('');
                           }
                         }}
-                        placeholder="Add topic (e.g. Unit 3 or IELTS Speaking)"
+                        placeholder="Add custom topic (e.g. Midterm Review or IELTS Speaking)"
                         className="flex-1 rounded-xl border border-black/15 px-3 py-2 text-xs"
                       />
                       <button
@@ -1343,7 +1974,7 @@ export function ClassWizardModal({
                   <div className="rounded-2xl bg-white p-5 border border-black/5 grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-2">
                       <label className="text-xs font-bold text-[#1F1A1C]">
-                        Class Join Code
+                        Class Join Code ({levelDisplayCode} Level Lock Enabled)
                       </label>
                       <input
                         type="text"
@@ -1352,12 +1983,12 @@ export function ClassWizardModal({
                         className="w-full rounded-xl border border-black/15 px-3.5 py-2.5 font-mono text-base font-semibold tracking-wider text-[#8A1F31]"
                       />
                       <p className="text-[11px] text-[#1F1A1C]/60">
-                        Share this code or invite link with students so they can join directly.
+                        Students joining with this code automatically receive this class&apos;s {levelDisplayCode} lessons and practice sets — locked strictly to {levelDisplayCode}.
                       </p>
                       <button
                         type="button"
                         onClick={() => navigator.clipboard?.writeText(inviteUrl)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFF2EC] px-3 py-2 text-xs font-bold text-[#8A1F31] hover:bg-[#FAF5F4] dark:hover:bg-white/5 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#FFF2EC] px-3 py-2 text-xs font-bold text-[#8A1F31] hover:bg-[#FAF5F4] cursor-pointer"
                       >
                         <Copy className="h-3.5 w-3.5" />
                         Copy invite link
@@ -1379,7 +2010,7 @@ export function ClassWizardModal({
                         ))}
                       </div>
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold text-[#1F1A1C]">Join QR & Code Card</p>
+                        <p className="text-xs font-semibold text-[#1F1A1C]">Join QR &amp; Code Card</p>
                         <p className="mt-0.5 font-mono text-sm font-bold text-[#8A1F31]">
                           {joinCode}
                         </p>
