@@ -800,7 +800,10 @@ export const AdminDashboard: React.FC = () => {
     () => users.filter((u) => u.role === 'teacher' || u.role === 'owner'),
     [users]
   );
-  const studentsList = useMemo(() => users.filter((u) => u.role === 'student'), [users]);
+  const studentsList = useMemo(
+    () => users.filter((u) => u.role === 'student' || u.role === 'pending'),
+    [users]
+  );
 
   const schoolTimeZone = useMemo(
     () => normalizeTimeZone(generalSettings.timezone || DEFAULT_SCHOOL_TIMEZONE),

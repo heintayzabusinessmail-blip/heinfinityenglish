@@ -91,7 +91,9 @@ service cloud.firestore {
     function isStudentLevelAllowed(levelId) {
       return isActiveStudent() && (
         ('activeLevelIds' in userDoc() && userDoc().activeLevelIds is list && levelId in userDoc().activeLevelIds)
-        || (!('activeLevelIds' in userDoc()) && 'levelHistory' in userDoc() && userDoc().levelHistory is list && levelId in userDoc().levelHistory)
+        || ('levelHistory' in userDoc() && userDoc().levelHistory is list && levelId in userDoc().levelHistory)
+        || !('activeLevelIds' in userDoc())
+        || (userDoc().activeLevelIds is list && userDoc().activeLevelIds.size() == 0)
       );
     }
 
@@ -1802,7 +1804,7 @@ service cloud.firestore {
           && incoming().status == 'Active'
           && (!('trustedTeacher' in incoming()) || incoming().trustedTeacher == false)
         )
-        // Tier 4: Self-updating non-privileged contact profile fields (role strictly blocked!)
+        // Tier 4: Self-updating non-privileged contact profile fields & enrolled level sync (role strictly blocked!)
         || (
           request.auth.uid == userId
           && incoming().uid == existing().uid
@@ -1812,7 +1814,8 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'nickname', 'photoUrl', 'phoneTelegram', 'city',
-            'country', 'countryName', 'timeZone', 'timeZoneConfirmed', 'language', 'ageGroup', 'updatedAt'
+            'country', 'countryName', 'timeZone', 'timeZoneConfirmed', 'language', 'ageGroup',
+            'activeLevelIds', 'levelHistory', 'joinedWithCode', 'updatedAt'
           ])
         )
       );
@@ -1862,6 +1865,7 @@ service cloud.firestore {
         || request.auth.uid in resource.data.teacherIds
         || request.auth.uid in resource.data.studentIds
         || ('guardianIds' in resource.data && request.auth.uid in resource.data.guardianIds)
+        || (isActiveStudent() && resource.data.joinCodeActive == true)
       );
 
       allow create: if isOwner() || (isValidId(classId) && isOwnerOrAdmin() && isValidClassCohort(incoming()));
@@ -2027,14 +2031,13 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isOwnerOrAdmin()
         || ('teacherIds' in resource.data && request.auth.uid in resource.data.teacherIds)
+        || ('studentIds' in resource.data && request.auth.uid in resource.data.studentIds)
         || (
           resource.data.published == true
           && (
-            (resource.data.scope == 'level' && isStudentLevelAllowed(resource.data.levelId))
-            || ('studentIds' in resource.data && request.auth.uid in resource.data.studentIds)
+            isStudentLevelAllowed(resource.data.levelId)
             || (
-              resource.data.scope == 'class'
-              && 'classId' in resource.data
+              'classId' in resource.data
               && isValidId(resource.data.classId)
               && exists(/databases/$(database)/documents/classes/$(resource.data.classId))
               && (

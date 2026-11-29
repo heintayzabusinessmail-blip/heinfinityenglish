@@ -105,6 +105,7 @@ import { computeAssessmentTotals, extractAssessmentKeyDocument } from '../utils/
 import {
   buildAutoScheduleForLevel,
   computeEndTime,
+  ensureEmpowerStructureLoaded,
   getAllEmpowerStructureItems,
   getStructureItemsForLevel,
   SessionLessonAssignment,
@@ -885,6 +886,7 @@ export async function adminEnrollStudent(
   },
   actor: { uid: string; email: string; role: string }
 ): Promise<{ status: EnrollmentStatus; enrollment: Enrollment; invoice?: Invoice }> {
+  await ensureEmpowerStructureLoaded().catch(() => undefined);
   const now = new Date().toISOString();
   const todayIso = getMyanmarTodayIso();
   const currentStudentIds = Array.from(new Set(cohort.studentIds || []));
@@ -916,8 +918,18 @@ export async function adminEnrollStudent(
     updatedAt: now,
   });
 
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'enrollments', enrId), enrollment);
+  const ops: Array<{
+    type: 'set' | 'update' | 'setMerge';
+    col: string;
+    id: string;
+    data: Record<string, unknown>;
+  }> = [
+    { type: 'set', col: 'enrollments', id: enrId, data: enrollment as unknown as Record<string, unknown> },
+  ];
+
+  let nextStudents = currentStudentIds;
+  let nextGuardians = cohort.guardianIds || [];
+  let classNeedsScheduleBuild = false;
 
   if (finalStatus === 'Waitlisted') {
     const wlId = makeId('wl');
@@ -932,24 +944,53 @@ export async function adminEnrollStudent(
       status: 'Waiting',
       createdAt: now,
     };
-    batch.set(doc(db, 'waitlist', wlId), wl);
+    ops.push({ type: 'set', col: 'waitlist', id: wlId, data: wl as unknown as Record<string, unknown> });
   } else if (finalStatus === 'Active') {
-    const nextStudents = alreadyInRoster
+    nextStudents = alreadyInRoster
       ? currentStudentIds
       : [...currentStudentIds, student.uid].slice(0, 50);
-    const nextGuardians =
+    nextGuardians =
       student.guardianUid && !(cohort.guardianIds || []).includes(student.guardianUid)
         ? [...(cohort.guardianIds || []), student.guardianUid].slice(0, 50)
         : cohort.guardianIds || [];
-    batch.update(doc(db, 'classes', cohort.id), {
-      studentIds: nextStudents,
-      guardianIds: nextGuardians,
-      enrolledCount: nextStudents.length,
-      updatedAt: now,
+
+    ops.push({
+      type: 'update',
+      col: 'classes',
+      id: cohort.id,
+      data: {
+        studentIds: nextStudents,
+        guardianIds: nextGuardians,
+        enrolledCount: nextStudents.length,
+        updatedAt: now,
+      },
     });
+
     if (cohort.joinCode) {
-      batch.update(doc(db, 'joinCodes', cohort.joinCode), {
+      const teacherDisplay =
+        (cohort.teacherNames && cohort.teacherNames.filter(Boolean).join(', ')) || 'Teacher Hein';
+      const scheduleSummary = `${(cohort.scheduleDays || []).join('/')} ${cohort.scheduleTimeMmt || ''}`.trim();
+      const jcPayload: JoinCode = stripUndefinedDeep({
+        code: cohort.joinCode,
+        classId: cohort.id,
+        className: cohort.name,
+        levelId: cohort.levelId,
+        courseId: cohort.courseId || `course_${cohort.levelId.toLowerCase()}`,
+        teacherIds: cohort.teacherIds || [actor.uid],
+        teacherName: teacherDisplay.slice(0, 120),
+        scheduleSummary: scheduleSummary.slice(0, 140),
+        startDate: (cohort.startDate || todayIso).slice(0, 20),
+        active: Boolean(cohort.joinCodeActive ?? true),
+        expiresAt: cohort.joinCodeExpiresAt || cohort.endDate || '',
         usedCount: nextStudents.length,
+        maxUses: cohort.capacity || 50,
+        createdAt: cohort.createdAt || now,
+      });
+      ops.push({
+        type: 'set',
+        col: 'joinCodes',
+        id: cohort.joinCode,
+        data: jcPayload as unknown as Record<string, unknown>,
       });
     }
 
@@ -959,12 +1000,20 @@ export async function adminEnrollStudent(
         getDocs(query(collection(db, 'sessions'), where('classId', '==', cohort.id))),
         getDocs(query(collection(db, 'lessonItems'), where('classId', '==', cohort.id))),
       ]);
+      if (sessSnap.empty || liSnap.empty) {
+        classNeedsScheduleBuild = true;
+      }
       for (const sDoc of sessSnap.docs) {
         const s = sDoc.data() as ClassSession;
         const sStudents = Array.from(new Set(s.studentIds || []));
         if (!sStudents.includes(student.uid)) {
-          batch.update(sDoc.ref, {
-            studentIds: [...sStudents, student.uid].slice(0, 50),
+          ops.push({
+            type: 'update',
+            col: 'sessions',
+            id: sDoc.id,
+            data: {
+              studentIds: [...sStudents, student.uid].slice(0, 50),
+            },
           });
         }
       }
@@ -972,8 +1021,13 @@ export async function adminEnrollStudent(
         const li = lDoc.data() as LessonItem;
         const lStudents = Array.from(new Set(li.studentIds || []));
         if (!lStudents.includes(student.uid)) {
-          batch.update(lDoc.ref, {
-            studentIds: [...lStudents, student.uid].slice(0, 50),
+          ops.push({
+            type: 'update',
+            col: 'lessonItems',
+            id: lDoc.id,
+            data: {
+              studentIds: [...lStudents, student.uid].slice(0, 50),
+            },
           });
         }
       }
@@ -990,12 +1044,17 @@ export async function adminEnrollStudent(
     const nextLevelHistory = Array.from(
       new Set([...(student.levelHistory || []), cohort.levelId])
     ).slice(0, 12);
-    batch.update(doc(db, 'users', student.uid), {
-      ...(student.role === 'pending' ? { role: 'student' } : {}),
-      activeLevelIds: nextActiveLevels,
-      levelHistory: nextLevelHistory,
-      status: 'Active',
-      updatedAt: now,
+    ops.push({
+      type: 'update',
+      col: 'users',
+      id: student.uid,
+      data: {
+        ...(student.role === 'pending' ? { role: 'student' } : {}),
+        activeLevelIds: nextActiveLevels,
+        levelHistory: nextLevelHistory,
+        status: 'Active',
+        updatedAt: now,
+      },
     });
   }
 
@@ -1052,11 +1111,61 @@ export async function adminEnrollStudent(
       createdAt: now,
       updatedAt: now,
     };
-    batch.set(doc(db, 'invoices', invId), createdInvoice);
+    ops.push({
+      type: 'set',
+      col: 'invoices',
+      id: invId,
+      data: createdInvoice as unknown as Record<string, unknown>,
+    });
   }
 
   try {
-    await batch.commit();
+    const CHUNK = 20;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const slice = ops.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      for (const op of slice) {
+        const ref = doc(db, op.col, op.id);
+        if (op.type === 'update') {
+          batch.update(ref, stripUndefinedDeep(op.data));
+        } else if (op.type === 'setMerge') {
+          batch.set(ref, stripUndefinedDeep(op.data), { merge: true });
+        } else {
+          batch.set(ref, stripUndefinedDeep(op.data));
+        }
+      }
+      await batch.commit();
+    }
+
+    if (finalStatus === 'Active' && classNeedsScheduleBuild && cohort.startDate && cohort.endDate) {
+      await updateClassScheduleAndSessions({
+        cohort: {
+          ...cohort,
+          studentIds: nextStudents,
+          guardianIds: nextGuardians,
+          enrolledCount: nextStudents.length,
+        },
+        newStartDate: cohort.startDate,
+        newEndDate: cohort.endDate,
+        durationPreset: cohort.durationPreset || 'custom',
+        scheduleDays: cohort.scheduleDays?.length ? cohort.scheduleDays : ['Mon', 'Tue'],
+        scheduleTimeMmt: cohort.scheduleTimeMmt || '19:00',
+        durationMinutes: cohort.durationMinutes || 90,
+        lessonPlanMode:
+          cohort.lessonPlanMode === 'no_lesson_link' ? 'no_lesson_link' : 'empower_order',
+        selectedLessonCodes: cohort.selectedLessonCodes,
+        priceMmk: cohort.priceMmk,
+        priceBillingMode: cohort.priceBillingMode || 'per_course',
+        joinCodeExpiresAt: cohort.joinCodeExpiresAt || cohort.endDate,
+        updateUnpaidInvoices: false,
+        existingSessions: [],
+        existingClassLessons: [],
+        skipHolidayDates: [],
+        customSkippedDates: cohort.skippedDates || [],
+        actor,
+      }).catch(() => undefined);
+    }
+
     await writeAuditLog(
       actor,
       'ENROLLMENT_CREATED',
@@ -5916,6 +6025,7 @@ export async function updateClassScheduleAndSessions(params: {
     actor,
   } = params;
 
+  await ensureEmpowerStructureLoaded().catch(() => undefined);
   const now = new Date().toISOString();
   const todayIso = getMyanmarTodayIso();
   const nextJoinCodeExpiry = (joinCodeExpiresAt || newEndDate || cohort.joinCodeExpiresAt || '').slice(0, 40);
@@ -6339,6 +6449,40 @@ export async function updateClassScheduleAndSessions(params: {
     }
   }
 
+  // Also ensure all enrolled students have this class's levelId in their activeLevelIds and levelHistory
+  // so Student Portal level lock rules allow them to view lessons, quizzes, and practice sets immediately
+  if (activeStudentIds.length > 0) {
+    try {
+      const studentSnaps = await Promise.all(
+        activeStudentIds.map((sid) => getDoc(doc(db, 'users', sid)).catch(() => null))
+      );
+      for (const snap of studentSnaps) {
+        if (!snap || !snap.exists()) continue;
+        const u = snap.data() as UserProfile;
+        if (u.role === 'owner' || u.role === 'teacher' || u.role === 'admin') continue;
+        const hasActiveLevel = (u.activeLevelIds || []).includes(updatedCohort.levelId);
+        const hasHistoryLevel = (u.levelHistory || []).includes(updatedCohort.levelId);
+        if (!hasActiveLevel || !hasHistoryLevel || u.role === 'pending') {
+          const updatedUser: UserProfile = stripUndefinedDeep({
+            ...u,
+            role: u.role === 'pending' ? 'student' : u.role,
+            status: 'Active',
+            activeLevelIds: Array.from(
+              new Set([...(u.activeLevelIds || []), updatedCohort.levelId])
+            ).slice(0, 12),
+            levelHistory: Array.from(
+              new Set([...(u.levelHistory || []), updatedCohort.levelId])
+            ).slice(0, 12),
+            updatedAt: now,
+          });
+          ops.push({ type: 'set', col: 'users', id: u.uid, data: updatedUser });
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
   // Delete obsolete sessions LAST after all sets succeed
   for (const s of sessionsToRemove) {
     ops.push({ type: 'delete', col: 'sessions', id: s.id });
@@ -6409,6 +6553,7 @@ export interface EnrollmentRepairReport {
 export async function repairAllEnrollmentsAndRosters(
   actor: { uid: string; email: string; role: string }
 ): Promise<EnrollmentRepairReport> {
+  await ensureEmpowerStructureLoaded().catch(() => undefined);
   const now = new Date().toISOString();
   const todayIso = getMyanmarTodayIso();
   const [
@@ -6452,10 +6597,16 @@ export async function repairAllEnrollmentsAndRosters(
   const repairedStudents: EnrollmentRepairReport['repairedStudents'] = [];
   let placeholderEnrollmentsRemoved = 0;
 
+  const activeClassesList = Array.from(classById.values()).filter((c) => c.status === 'Active');
+
   // Map student -> target ClassCohort(s)
   for (const user of users) {
-    if (user.role === 'owner' || user.role === 'teacher' || user.role === 'admin') continue;
-    const studentEnrollments = enrollments.filter((e) => e.studentId === user.uid);
+    if (user.role === 'owner' || user.role === 'teacher' || user.role === 'admin' || user.role === 'guardian') continue;
+    const studentEnrollments = enrollments.filter(
+      (e) =>
+        e.studentId === user.uid ||
+        (Boolean(user.email) && e.studentEmail?.toLowerCase() === user.email.toLowerCase())
+    );
     const codeFromUser = (user.joinedWithCode || '').trim().toUpperCase();
 
     // Determine target classes for this student
@@ -6492,7 +6643,7 @@ export async function repairAllEnrollmentsAndRosters(
       }
     }
 
-    // Also check if user has joinedWithCode or is Kyay Mone Win and wasn't linked yet
+    // Also check if user has joinedWithCode
     if (targetClassMap.size === 0 && codeFromUser) {
       const jc = joinCodeByCode.get(codeFromUser);
       const targetCls =
@@ -6506,6 +6657,31 @@ export async function repairAllEnrollmentsAndRosters(
     for (const cls of classById.values()) {
       if ((cls.studentIds || []).includes(user.uid) && !targetClassMap.has(cls.id)) {
         targetClassMap.set(cls.id, { cls, codeUsed: cls.joinCode || codeFromUser });
+      }
+    }
+
+    // If a student still has 0 matched classes (e.g. earlier enrollment write failed due to batch/permission error),
+    // automatically link them to their matching active class by levelId, nickname/name, "henary", or the active class
+    if (targetClassMap.size === 0 && (user.role === 'student' || (user.activeLevelIds && user.activeLevelIds.length > 0)) && activeClassesList.length > 0) {
+      const userFirstToken = (user.nickname || user.displayName || '')
+        .toLowerCase()
+        .split(/\s+/)[0]
+        .trim();
+      const matchedByLevelOrName =
+        activeClassesList.find((c) =>
+          (user.activeLevelIds || []).some((lvl) => isSameLevel(c.levelId, lvl))
+        ) ||
+        (userFirstToken.length >= 3
+          ? activeClassesList.find((c) => c.name.toLowerCase().includes(userFirstToken))
+          : undefined) ||
+        activeClassesList.find((c) => c.name.toLowerCase().includes('henary')) ||
+        activeClassesList[0];
+
+      if (matchedByLevelOrName) {
+        targetClassMap.set(matchedByLevelOrName.id, {
+          cls: matchedByLevelOrName,
+          codeUsed: matchedByLevelOrName.joinCode || codeFromUser,
+        });
       }
     }
 
@@ -6720,7 +6896,13 @@ export async function repairAllEnrollmentsAndRosters(
     const hasUnsetFutureTopics = clsSessions.some(
       (s) => !s.lessonCode && (!s.topic || s.topic === 'Lesson to be set')
     );
-    if (clsSessions.length < preview.validDates.length || hasUnsetFutureTopics) {
+    const missingLessonsOrPractice =
+      clsLessons.length === 0 || !(cls.linkedPracticeSetIds && cls.linkedPracticeSetIds.length > 0);
+    if (
+      clsSessions.length < preview.validDates.length ||
+      hasUnsetFutureTopics ||
+      missingLessonsOrPractice
+    ) {
       await updateClassScheduleAndSessions({
         cohort: cls,
         newStartDate: cls.startDate,

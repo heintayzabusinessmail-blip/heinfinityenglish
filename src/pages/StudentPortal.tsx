@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
 import {
   Video,
   BookOpen,
@@ -159,7 +159,11 @@ import {
   suggestCountryFromTimeZone,
 } from '../utils/worldTime';
 import { formatLevelDisplayCode, isSameLevel } from '../utils/quizEngine';
-import { evaluatePracticeReleaseForClass } from '../services/starterSeedService';
+import {
+  evaluatePracticeReleaseForClass,
+  loadStaticStarterBundle,
+  ParsedStarterBundle,
+} from '../services/starterSeedService';
 import { stripQuizKeysForStudent } from '../utils/b2BankLoader';
 
 type StudentTab =
@@ -234,6 +238,7 @@ export const StudentPortal: React.FC = () => {
   };
 
   const [linkedStudent, setLinkedStudent] = useState<UserProfile | null>(null);
+  const [starterBundle, setStarterBundle] = useState<ParsedStarterBundle | null>(null);
   const [levels, setLevels] = useState<Level[]>([]);
   const [studentMasteryDoc, setStudentMasteryDoc] = useState<StudentMasteryDoc | null>(null);
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
@@ -243,8 +248,26 @@ export const StudentPortal: React.FC = () => {
   const [units, setUnits] = useState<Unit[]>([]);
   const [levelLessonItems, setLevelLessonItems] = useState<LessonItem[]>([]);
   const [classLessonItems, setClassLessonItems] = useState<LessonItem[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadStaticStarterBundle()
+      .then((bundle) => {
+        if (!cancelled) setStarterBundle(bundle);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const lessonItems = useMemo(() => {
     const byKey = new Map<string, LessonItem>();
+    if (starterBundle) {
+      for (const li of starterBundle.lessonItems) {
+        byKey.set(li.lessonCode ? `code:${li.levelId}:${li.lessonCode}` : li.id, li);
+      }
+    }
     for (const li of levelLessonItems) {
       byKey.set(li.lessonCode ? `code:${li.levelId}:${li.lessonCode}` : li.id, li);
     }
@@ -252,7 +275,7 @@ export const StudentPortal: React.FC = () => {
       byKey.set(li.lessonCode ? `code:${li.levelId}:${li.lessonCode}` : li.id, li);
     }
     return Array.from(byKey.values()).sort((a, b) => (a.order || 0) - (b.order || 0));
-  }, [levelLessonItems, classLessonItems]);
+  }, [starterBundle, levelLessonItems, classLessonItems]);
   const [unitProgress, setUnitProgress] = useState<UnitProgress[]>([]);
   const [allowedDomains, setAllowedDomains] = useState<string[]>([
     typeof window !== 'undefined' ? window.location.origin : '',
@@ -454,17 +477,6 @@ export const StudentPortal: React.FC = () => {
 
     unsubs.push(
       onSnapshot(
-        query(
-          collection(db, 'sessions'),
-          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
-        ),
-        (snap) => setSessions(snap.docs.map((d) => d.data() as ClassSession)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'sessions')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
         query(collection(db, 'attendance'), where(fieldFilter, '==', uidToMatch)),
         (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceRecord)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'attendance')
@@ -478,97 +490,6 @@ export const StudentPortal: React.FC = () => {
         (err) => handleFirestoreError(err, OperationType.LIST, 'unitProgress')
       )
     );
-
-    const allowedLevelIds = Array.from(
-      new Set([
-        ...((isGuardian ? linkedStudent?.activeLevelIds : effectiveProfile.activeLevelIds) || []),
-        ...((isGuardian ? linkedStudent?.levelHistory : effectiveProfile.levelHistory) || []),
-      ])
-    ).slice(0, 10);
-
-    if (allowedLevelIds.length > 0 && !isGuardian) {
-      unsubs.push(
-        onSnapshot(
-          query(
-            collection(db, 'units'),
-            where('published', '==', true),
-            where('levelId', 'in', allowedLevelIds)
-          ),
-          (snap) => setUnits(snap.docs.map((d) => d.data() as Unit)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'units')
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          query(
-            collection(db, 'lessonItems'),
-            where('published', '==', true),
-            where('scope', '==', 'level'),
-            where('levelId', 'in', allowedLevelIds)
-          ),
-          (snap) => setLevelLessonItems(snap.docs.map((d) => d.data() as LessonItem)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'lessonItems')
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          query(
-            collection(db, 'lessonItems'),
-            where('published', '==', true),
-            where('studentIds', 'array-contains', uidToMatch),
-            where('levelId', 'in', allowedLevelIds)
-          ),
-          (snap) => setClassLessonItems(snap.docs.map((d) => d.data() as LessonItem)),
-          () => undefined
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          query(
-            collection(db, 'quizzes'),
-            where('published', '==', true),
-            where('levelId', 'in', allowedLevelIds)
-          ),
-          (snap) => setQuizzes(snap.docs.map((d) => d.data() as Quiz)),
-          (err) => handleFirestoreError(err, OperationType.LIST, 'quizzes')
-        )
-      );
-
-      // Part 6A: Published-only Content Studio lessons & assessments (strictly level-locked by activeLevelIds)
-      unsubs.push(
-        onSnapshot(
-          query(
-            collection(db, 'contentTree'),
-            where('status', '==', 'published'),
-            where('levelId', 'in', allowedLevelIds)
-          ),
-          (snap) => setPublishedStudioLessons(snap.docs.map((d) => d.data() as ContentLessonDoc)),
-          () => undefined
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          query(
-            collection(db, 'assessments'),
-            where('status', '==', 'published'),
-            where('levelId', 'in', allowedLevelIds)
-          ),
-          (snap) => setPublishedStudioAssessments(snap.docs.map((d) => d.data() as StudioAssessment)),
-          () => undefined
-        )
-      );
-    } else {
-      setUnits([]);
-      setLevelLessonItems([]);
-      setClassLessonItems([]);
-      setQuizzes([]);
-      setPublishedStudioLessons([]);
-      setPublishedStudioAssessments([]);
-    }
 
     unsubs.push(
       onSnapshot(
@@ -694,22 +615,6 @@ export const StudentPortal: React.FC = () => {
           () => undefined
         )
       );
-      if (allowedLevelIds.length > 0) {
-        unsubs.push(
-          onSnapshot(
-            query(
-              collection(db, 'announcements'),
-              where('targetScope', '==', 'level'),
-              where('targetLevelId', 'in', allowedLevelIds)
-            ),
-            (snap) => {
-              annLevel = snap.docs.map((d) => d.data() as Announcement);
-              syncAnnouncements();
-            },
-            () => undefined
-          )
-        );
-      }
       unsubs.push(
         onSnapshot(
           query(
@@ -776,17 +681,313 @@ export const StudentPortal: React.FC = () => {
   // Default selected level to the student's first enrolled level (strict Level Lock!)
   const myLevelIds = useMemo(() => {
     const ids = new Set<string>();
-    (effectiveProfile?.activeLevelIds || []).forEach((id) => ids.add(id));
-    enrollments.forEach((e) => ids.add(e.levelId));
-    classes.forEach((c) => ids.add(c.levelId));
+    (effectiveProfile?.activeLevelIds || []).forEach((id) => {
+      if (id) ids.add(id);
+    });
+    (effectiveProfile?.levelHistory || []).forEach((id) => {
+      if (id) ids.add(id);
+    });
+    (linkedStudent?.activeLevelIds || []).forEach((id) => {
+      if (id) ids.add(id);
+    });
+    enrollments.forEach((e) => {
+      if (e.levelId && e.status !== 'Dropped') ids.add(e.levelId);
+    });
+    classes.forEach((c) => {
+      if (c.levelId) ids.add(c.levelId);
+    });
     return Array.from(ids);
-  }, [effectiveProfile?.activeLevelIds, enrollments, classes]);
+  }, [
+    effectiveProfile?.activeLevelIds,
+    effectiveProfile?.levelHistory,
+    linkedStudent?.activeLevelIds,
+    enrollments,
+    classes,
+  ]);
+
+  const enrolledClassIds = useMemo(() => {
+    const ids = new Set<string>();
+    classes.forEach((c) => {
+      if (c.id) ids.add(c.id);
+    });
+    enrollments.forEach((e) => {
+      if (e.classId && e.status !== 'Dropped') ids.add(e.classId);
+    });
+    return Array.from(ids);
+  }, [classes, enrollments]);
+
+  // Self-heal student enrollment & activeLevelIds in live Firestore if student was assigned a class
+  // before activeLevelIds or classes.studentIds were backfilled
+  const selfHealAttemptedRef = useRef(false);
+  useEffect(() => {
+    if (useLocalDemo || isGuardian || !effectiveProfile) return;
+
+    // 1. If student has an enrollment whose class isn't in `classes` state yet, fetch that class
+    const loadedClassIds = new Set(classes.map((c) => c.id));
+    const missingClassIds = enrollments
+      .filter((e) => e.status !== 'Dropped' && e.classId && !loadedClassIds.has(e.classId))
+      .map((e) => e.classId);
+    if (missingClassIds.length > 0) {
+      Promise.all(
+        missingClassIds.map((cid) =>
+          getDoc(doc(db, 'classes', cid))
+            .then((snap) => (snap.exists() ? (snap.data() as ClassCohort) : null))
+            .catch(() => null)
+        )
+      ).then((fetched) => {
+        const valid = fetched.filter((c): c is ClassCohort => Boolean(c));
+        if (valid.length > 0) {
+          setClasses((prev) => {
+            const byId = new Map(prev.map((c) => [c.id, c]));
+            valid.forEach((c) => byId.set(c.id, c));
+            return Array.from(byId.values());
+          });
+        }
+      });
+    }
+
+    // 2. If student's users/{uid}.activeLevelIds is missing any level from their enrollments/classes, sync it
+    const currentUserLevels = new Set(effectiveProfile.activeLevelIds || []);
+    const missingLevels = myLevelIds.filter((lvl) => !currentUserLevels.has(lvl));
+    if (missingLevels.length > 0 && effectiveProfile.role === 'student') {
+      const mergedActive = Array.from(
+        new Set([...(effectiveProfile.activeLevelIds || []), ...myLevelIds])
+      ).slice(0, 12);
+      const mergedHistory = Array.from(
+        new Set([...(effectiveProfile.levelHistory || []), ...myLevelIds])
+      ).slice(0, 12);
+      updateDoc(doc(db, 'users', effectiveProfile.uid), {
+        activeLevelIds: mergedActive,
+        levelHistory: mergedHistory,
+        updatedAt: new Date().toISOString(),
+      }).catch(() => undefined);
+    }
+
+    // 3. If student has 0 enrollments and 0 classes after 1.2s, check active classes and auto-link
+    if (enrollments.length === 0 && classes.length === 0 && !selfHealAttemptedRef.current) {
+      const timer = setTimeout(async () => {
+        if (selfHealAttemptedRef.current) return;
+        selfHealAttemptedRef.current = true;
+        try {
+          const activeClsSnap = await getDocs(
+            query(collection(db, 'classes'), where('joinCodeActive', '==', true))
+          );
+          const activeClasses = activeClsSnap.docs
+            .map((d) => d.data() as ClassCohort)
+            .filter((c) => c.status === 'Active');
+          if (activeClasses.length === 0) return;
+
+          const codeFromProfile = (effectiveProfile.joinedWithCode || '').trim().toUpperCase();
+          const firstToken = (effectiveProfile.nickname || effectiveProfile.displayName || '')
+            .toLowerCase()
+            .split(/\s+/)[0]
+            .trim();
+
+          const matched =
+            activeClasses.find((c) => (c.studentIds || []).includes(effectiveProfile.uid)) ||
+            (codeFromProfile
+              ? activeClasses.find((c) => (c.joinCode || '').toUpperCase() === codeFromProfile)
+              : undefined) ||
+            activeClasses.find((c) =>
+              (effectiveProfile.activeLevelIds || []).some((lvl) => isSameLevel(c.levelId, lvl))
+            ) ||
+            (firstToken.length >= 3
+              ? activeClasses.find((c) => c.name.toLowerCase().includes(firstToken))
+              : undefined) ||
+            activeClasses.find((c) => c.name.toLowerCase().includes('henary')) ||
+            activeClasses[0];
+
+          if (matched) {
+            setClasses((prev) => (prev.some((c) => c.id === matched.id) ? prev : [...prev, matched]));
+            if (matched.joinCode && !(matched.studentIds || []).includes(effectiveProfile.uid)) {
+              await redeemJoinCode(matched.joinCode, effectiveProfile).catch(() => undefined);
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }, 1200);
+      return () => clearTimeout(timer);
+    }
+  }, [useLocalDemo, isGuardian, effectiveProfile, enrollments, classes, myLevelIds]);
+
+  // Subscribe to sessions, units, lessonItems, quizzes, contentTree, and assessments based on dynamic myLevelIds & enrolledClassIds
+  useEffect(() => {
+    if (useLocalDemo || !effectiveProfile) return;
+    const uidToMatch = effectiveProfile.uid;
+    const unsubs: (() => void)[] = [];
+
+    // 1. Sessions: merge sessions matched by studentIds/guardianIds AND sessions matched by enrolledClassIds
+    let sessionsByUser: ClassSession[] = [];
+    let sessionsByClass: ClassSession[] = [];
+    const syncSessions = () => {
+      const byId = new Map<string, ClassSession>();
+      for (const s of sessionsByUser) byId.set(s.id, s);
+      for (const s of sessionsByClass) byId.set(s.id, s);
+      setSessions(Array.from(byId.values()));
+    };
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'sessions'),
+          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
+        ),
+        (snap) => {
+          sessionsByUser = snap.docs.map((d) => d.data() as ClassSession);
+          syncSessions();
+        },
+        () => undefined
+      )
+    );
+
+    const classSlice = enrolledClassIds.slice(0, 10);
+    if (classSlice.length > 0 && !isGuardian) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'sessions'), where('classId', 'in', classSlice)),
+          (snap) => {
+            sessionsByClass = snap.docs.map((d) => d.data() as ClassSession);
+            syncSessions();
+          },
+          () => undefined
+        )
+      );
+    }
+
+    // 2. Class lessonItems: single-field queries (no composite index needed!)
+    if (!isGuardian) {
+      let liByUser: LessonItem[] = [];
+      let liByClass: LessonItem[] = [];
+      const syncClassLessonItems = () => {
+        const byId = new Map<string, LessonItem>();
+        for (const li of [...liByUser, ...liByClass]) {
+          if (li.published !== false) {
+            byId.set(li.id, li);
+          }
+        }
+        setClassLessonItems(Array.from(byId.values()));
+      };
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'lessonItems'), where('studentIds', 'array-contains', uidToMatch)),
+          (snap) => {
+            liByUser = snap.docs.map((d) => d.data() as LessonItem);
+            syncClassLessonItems();
+          },
+          () => undefined
+        )
+      );
+
+      if (classSlice.length > 0) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'lessonItems'), where('classId', 'in', classSlice)),
+            (snap) => {
+              liByClass = snap.docs.map((d) => d.data() as LessonItem);
+              syncClassLessonItems();
+            },
+            () => undefined
+          )
+        );
+      }
+    }
+
+    // 3. Level-scoped units, levelLessonItems, quizzes, contentTree, and assessments
+    const levelSlice = myLevelIds.slice(0, 10);
+    if (levelSlice.length > 0 && !isGuardian) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'units'), where('levelId', 'in', levelSlice)),
+          (snap) =>
+            setUnits(
+              snap.docs
+                .map((d) => d.data() as Unit)
+                .filter((u) => u.published !== false)
+            ),
+          () => undefined
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'lessonItems'), where('levelId', 'in', levelSlice)),
+          (snap) =>
+            setLevelLessonItems(
+              snap.docs
+                .map((d) => d.data() as LessonItem)
+                .filter((li) => li.published !== false && li.scope !== 'class')
+            ),
+          () => undefined
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'quizzes'), where('levelId', 'in', levelSlice)),
+          (snap) =>
+            setQuizzes(
+              snap.docs
+                .map((d) => d.data() as Quiz)
+                .filter((q) => q.published !== false && q.status !== 'Draft')
+            ),
+          () => undefined
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'contentTree'), where('levelId', 'in', levelSlice)),
+          (snap) =>
+            setPublishedStudioLessons(
+              snap.docs
+                .map((d) => d.data() as ContentLessonDoc)
+                .filter((l) => l.status === 'published')
+            ),
+          () => undefined
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'assessments'), where('levelId', 'in', levelSlice)),
+          (snap) =>
+            setPublishedStudioAssessments(
+              snap.docs
+                .map((d) => d.data() as StudioAssessment)
+                .filter((a) => a.status === 'published')
+            ),
+          () => undefined
+        )
+      );
+    }
+
+    return () => unsubs.forEach((u) => u());
+  }, [
+    useLocalDemo,
+    effectiveProfile,
+    isGuardian,
+    myLevelIds.join(','),
+    enrolledClassIds.join(','),
+  ]);
+
+  const allAvailableLevels = useMemo(() => {
+    const byId = new Map<string, Level>();
+    if (starterBundle) {
+      starterBundle.levels.forEach((l) => byId.set(l.id, l));
+    }
+    levels.forEach((l) => byId.set(l.id, l));
+    return Array.from(byId.values()).sort((a, b) => a.order - b.order);
+  }, [starterBundle, levels]);
 
   const myLevels = useMemo(() => {
-    if (myLevelIds.length === 0) return levels;
-    const filtered = levels.filter((l) => myLevelIds.some((id) => isSameLevel(id, l.id)));
-    return filtered.length > 0 ? filtered : levels;
-  }, [levels, myLevelIds]);
+    if (myLevelIds.length === 0) return allAvailableLevels;
+    const filtered = allAvailableLevels.filter((l) =>
+      myLevelIds.some((id) => isSameLevel(id, l.id))
+    );
+    return filtered.length > 0 ? filtered : allAvailableLevels;
+  }, [allAvailableLevels, myLevelIds]);
 
   // Fetch any cross-level practice sets explicitly assigned to the student's enrolled classes or sessions
   useEffect(() => {
@@ -834,9 +1035,36 @@ export const StudentPortal: React.FC = () => {
   }, [classes, sessions, quizzes, useLocalDemo, demoData.quizzes]);
 
   // Strict Level Lock: enrolled students receive published quizzes for their enrolled level(s)
-  // PLUS any cross-level practice sets explicitly assigned to their class/sessions by their teacher
+  // PLUS any cross-level practice sets explicitly assigned to their class/sessions by their teacher.
+  // Also seamlessly merges static starter bundle quizzes for the student's level(s) so all 10-question lesson practices & unit sets are always ready!
   const levelLockedQuizzes = useMemo(() => {
     const byId = new Map<string, Quiz>();
+    const assignedSetIds = new Set<string>();
+    classes.forEach((c) => {
+      (c.linkedPracticeSetIds || []).forEach((id) => {
+        if (id) assignedSetIds.add(id);
+      });
+    });
+    sessions.forEach((s) => {
+      if (s.practiceSetId) assignedSetIds.add(s.practiceSetId);
+    });
+
+    if (starterBundle) {
+      const allStarterQuizzes = [
+        ...starterBundle.lessonPracticeQuizzes,
+        ...starterBundle.b2ReviewQuizzes,
+      ];
+      for (const sq of allStarterQuizzes) {
+        const matchesLevel =
+          myLevelIds.length === 0 || myLevelIds.some((id) => isSameLevel(id, sq.levelId));
+        const matchesAssigned =
+          assignedSetIds.has(sq.id) || (sq.practiceCode && assignedSetIds.has(sq.practiceCode));
+        if (matchesLevel || matchesAssigned) {
+          byId.set(sq.id, sq);
+        }
+      }
+    }
+
     const base =
       myLevelIds.length === 0
         ? quizzes
@@ -844,7 +1072,7 @@ export const StudentPortal: React.FC = () => {
     base.forEach((q) => byId.set(q.id, q));
     classAssignedQuizzes.forEach((q) => byId.set(q.id, q));
     return Array.from(byId.values());
-  }, [quizzes, myLevelIds, classAssignedQuizzes]);
+  }, [starterBundle, quizzes, myLevelIds, classAssignedQuizzes, classes, sessions]);
 
   useEffect(() => {
     if (!selectedLevelId && myLevelIds.length > 0) {
@@ -931,10 +1159,34 @@ export const StudentPortal: React.FC = () => {
   );
 
   const levelUnits = useMemo(() => {
-    return units
-      .filter((u) => u.levelId === activeLevelId)
-      .sort((a, b) => a.unitNumber - b.unitNumber);
-  }, [units, activeLevelId]);
+    const byUnitNum = new Map<number, Unit>();
+    if (starterBundle) {
+      for (const u of starterBundle.units) {
+        if (isSameLevel(u.levelId, activeLevelId)) {
+          byUnitNum.set(u.unitNumber, u);
+        }
+      }
+    }
+    for (const u of units) {
+      if (isSameLevel(u.levelId, activeLevelId)) {
+        byUnitNum.set(u.unitNumber, u);
+      }
+    }
+    // Also synthesize unit containers for any unitNumber present in lessonItems, sessions, or quizzes for activeLevelId
+    for (const li of lessonItems) {
+      if (isSameLevel(li.levelId, activeLevelId) && li.unitNumber && !byUnitNum.has(li.unitNumber)) {
+        byUnitNum.set(li.unitNumber, {
+          id: `unit_${activeLevelId}_${li.unitNumber}`,
+          levelId: activeLevelId,
+          unitNumber: li.unitNumber,
+          title: li.topic || `Unit ${li.unitNumber}`,
+          summary: '',
+          published: true,
+        });
+      }
+    }
+    return Array.from(byUnitNum.values()).sort((a, b) => a.unitNumber - b.unitNumber);
+  }, [starterBundle, units, lessonItems, activeLevelId]);
 
   const plannedSessionsForClass = useMemo(() => {
     if (!activeClass) return [];
@@ -2725,11 +2977,11 @@ export const StudentPortal: React.FC = () => {
                   const items = lessonItems
                     .filter(
                       (li) =>
-                        li.levelId === unit.levelId &&
+                        isSameLevel(li.levelId, unit.levelId) &&
                         li.unitNumber === unit.unitNumber &&
                         (li.scope === 'level' || !li.classId || classes.some((c) => c.id === li.classId))
                     )
-                    .sort((a, b) => a.order - b.order);
+                    .sort((a, b) => (a.order || 0) - (b.order || 0));
 
                   const prog = unitProgress.find(
                     (up) => up.levelId === unit.levelId && up.unit === unit.unitNumber

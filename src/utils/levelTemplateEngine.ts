@@ -261,6 +261,10 @@ export async function ensureEmpowerStructureLoaded(): Promise<EmpowerLessonStruc
   return structureLoadPromise;
 }
 
+if (typeof window !== 'undefined') {
+  void ensureEmpowerStructureLoaded().catch(() => undefined);
+}
+
 export function getStructureItemsForLevel(
   rawLevelId: string,
   allLessons: LessonItem[] = []
@@ -828,6 +832,51 @@ export function buildAutoScheduleForLevel(params: {
           alreadyInClass: existingCodes.has(matchedStructure.lessonCode),
           lessonItem: li,
         });
+      } else if (assign?.lessonCode || assign?.practiceSetId) {
+        lessonCode = assign.lessonCode;
+        lessonLevelId = assign.lessonLevelId || levelId;
+        lessonTitle =
+          assign.lessonTitle ||
+          assign.topic ||
+          (lessonCode ? `${lessonCode} · Lesson` : `Session ${sIdx + 1}`);
+        practiceSetId =
+          assign.practiceSetId || (lessonCode ? `${lessonCode}-PRAC` : undefined);
+        topic = (assign.topic || lessonTitle).slice(0, 190);
+        if (lessonCode) {
+          lessonScheduleMap[lessonCode] = dateIso;
+        }
+        if (practiceSetId) {
+          linkedPracticeSets.add(practiceSetId);
+        }
+        const unitMatch = (lessonCode || '').match(/-U(\d+)-/i);
+        const inferredUnit = unitMatch ? Math.max(0, Number(unitMatch[1]) || 1) : 1;
+        const deterministicId = classId
+          ? sanitizeId(`li_${classId}_${lessonCode || sIdx + 1}`)
+          : sanitizeId(`li_${lessonCode || sIdx + 1}`);
+        const li: LessonItem = {
+          id: deterministicId,
+          levelId,
+          unitNumber: inferredUnit,
+          ...(classId ? { classId } : {}),
+          scope: 'class',
+          topic: `Unit ${inferredUnit}`,
+          title: lessonTitle.slice(0, 180),
+          type: 'Quiz',
+          url: `/app/practice?set=${practiceSetId || ''}`,
+          instructions: `Complete lesson practice ${practiceSetId || lessonTitle}.`.slice(
+            0,
+            2000
+          ),
+          releaseDate:
+            assign?.practiceReleaseMode === 'open_now' ? startDate : dateIso,
+          order: sIdx + 1,
+          published: assign?.practiceReleaseMode !== 'hidden',
+          ...(lessonCode ? { lessonCode } : {}),
+          countsAsClassDay: true,
+          dayNo: sIdx + 1,
+          ...(practiceSetId ? { practiceSetId } : {}),
+        };
+        lessonItems.push(li);
       } else if (assign?.topic) {
         topic = assign.topic.trim().slice(0, 190);
       }
