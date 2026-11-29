@@ -1071,9 +1071,6 @@ export const Layout: React.FC<{
                     {pageHeader.title}
                   </h1>
                   <p className="text-sm text-[#6E6468] dark:text-[#A99EA2] max-w-2xl">
-                    <span className="font-medium text-[#1F1A1C]/80 dark:text-[#F4EDEF]/80">
-                      {t('common.inShort')}
-                    </span>{' '}
                     {pageHeader.summary.replace(/^In short:\s*/i, '')}
                   </p>
                 </div>

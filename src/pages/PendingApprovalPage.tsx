@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Clock, KeyRound, CheckCircle2, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { redeemJoinCode } from '../services/firestoreService';
+import { formatJoinCodeInput, isJoinCodeComplete } from '../utils/myanmar';
 import { Layout } from '../components/Layout';
 import { StatusChip } from '../components/StatusChip';
 
@@ -76,18 +77,24 @@ export const PendingApprovalPage: React.FC = () => {
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
               <div className="relative flex-1">
-                <KeyRound className="w-4 h-4 text-[#9A8F93] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <KeyRound className="w-4 h-4 text-[#9A8F93] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="pending-join-code"
                   type="text"
                   value={code}
-                  onChange={(e) => setCode(e.target.value.toUpperCase())}
+                  onChange={(e) => setCode(formatJoinCodeInput(e.target.value))}
                   placeholder={t('landing.joinCodePlaceholder')}
                   required
-                  className="hq-input pl-10 font-mono uppercase tracking-wider"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="hq-input hq-input-with-icon font-mono uppercase tracking-wider"
                 />
               </div>
-              <button type="submit" disabled={submitting} className="hq-btn-primary">
+              <button
+                type="submit"
+                disabled={submitting || !isJoinCodeComplete(code)}
+                className="hq-btn-primary w-full sm:w-auto disabled:opacity-45"
+              >
                 {submitting ? t('auth.checking') : t('landing.joinClassBtn')}
               </button>
             </div>

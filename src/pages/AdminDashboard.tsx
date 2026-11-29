@@ -28,6 +28,7 @@ import {
   Wallet,
   Receipt,
   Target,
+  Calendar,
   CalendarDays,
   Megaphone,
   Settings,
@@ -193,6 +194,10 @@ import {
   applyLevelTemplateToExistingClass,
   assignTeachersToClass,
   saveTeacherProfileFields,
+  repairAllEnrollmentsAndRosters,
+  scanDataHealth,
+  removeDataHealthFindings,
+  updateClassScheduleAndSessions,
 } from '../services/firestoreService';
 import {
   computeAttendanceRate,
@@ -235,6 +240,7 @@ import {
   ClassWizardResult,
   formatTeacherOptionLabel,
 } from '../components/ClassWizardModal';
+import { EditClassScheduleAndLessonsModal } from '../components/ClassScheduleLessonsModal';
 import {
   ApplyLevelTemplateModal,
   ApplyLevelTemplateConfirmPayload,
@@ -255,9 +261,11 @@ import {
   StudentsByCountryChart,
 } from '../components/WorldTimeComponents';
 import {
+  computeEndDateForDurationMonths,
   countryCodeToFlag,
   DEFAULT_SCHOOL_TIMEZONE,
   findCountryByCode,
+  formatDurationSummaryLabel,
   formatRecurringScheduleInTimeZone,
   getCityLabelForTimeZone,
   getSchoolTimeZoneLabel,
@@ -726,6 +734,89 @@ export const AdminDashboard: React.FC = () => {
     [effectiveProfile, effectiveRole]
   );
 
+  const [scheduleModalCohort, setScheduleModalCohort] = useState<ClassCohort | null>(null);
+  const [addingStudentClassId, setAddingStudentClassId] = useState<string | null>(null);
+  const [selectedAddStudentUid, setSelectedAddStudentUid] = useState<string>('');
+  const [addingStudentToClass, setAddingStudentToClass] = useState(false);
+
+  // Automatic one-time repair of enrolments/rosters, future attendance cleanup, and 3-month schedule fix for Private class with Henary
+  const autoMaintenanceRanRef = React.useRef(false);
+  useEffect(() => {
+    if (
+      useLocalDemo ||
+      !isOwner ||
+      !effectiveProfile?.uid ||
+      classes.length === 0 ||
+      autoMaintenanceRanRef.current
+    ) {
+      return;
+    }
+    autoMaintenanceRanRef.current = true;
+    void (async () => {
+      try {
+        // 1. Repair enrolments, class studentIds/enrolledCount, and future session studentIds
+        await repairAllEnrollmentsAndRosters(actor);
+
+        // 2. Scan data health and move any impossible future-dated attendance records to Trash
+        const findings = await scanDataHealth();
+        const autoCleanTargets = findings.filter(
+          (f) => f.category === 'future_or_invalid_attendance'
+        );
+        if (autoCleanTargets.length > 0) {
+          await removeDataHealthFindings(autoCleanTargets, actor);
+          try {
+            const raw = localStorage.getItem('heinfinity_data_health_history_v1');
+            const prev = raw ? JSON.parse(raw) : [];
+            const combined = [...autoCleanTargets, ...prev].filter(
+              (item, idx, arr) => arr.findIndex((x) => x.id === item.id) === idx
+            );
+            localStorage.setItem(
+              'heinfinity_data_health_history_v1',
+              JSON.stringify(combined.slice(0, 50))
+            );
+          } catch {
+            // Ignore storage errors
+          }
+        }
+
+        // 3. Fix "Private class with Henary" if it still has the old 48-lesson auto-calculated end date (2027-05-17) -> set to 3 months (24 sessions)
+        const henaryClass = classes.find(
+          (c) =>
+            c.name.toLowerCase().includes('private class with henary') &&
+            c.endDate > '2027-03-31'
+        );
+        if (henaryClass) {
+          const threeMonthEnd = computeEndDateForDurationMonths(henaryClass.startDate, 3);
+          const classSessions = sessions.filter((s) => s.classId === henaryClass.id);
+          const classLessons = lessonItems.filter((li) => li.classId === henaryClass.id);
+          await updateClassScheduleAndSessions({
+            cohort: henaryClass,
+            newStartDate: henaryClass.startDate,
+            newEndDate: threeMonthEnd,
+            durationPreset: '3m',
+            scheduleDays: henaryClass.scheduleDays,
+            scheduleTimeMmt: henaryClass.scheduleTimeMmt,
+            durationMinutes: henaryClass.durationMinutes,
+            lessonPlanMode: henaryClass.lessonPlanMode || 'flexible',
+            selectedLessonCodes: henaryClass.selectedLessonCodes,
+            priceMmk: henaryClass.priceMmk,
+            priceBillingMode: henaryClass.priceBillingMode || 'per_course',
+            joinCodeExpiresAt: threeMonthEnd,
+            skipHolidayDates: (publicSiteConfig.holidays || []).map((h) => h.date),
+            existingSessions: classSessions,
+            existingClassLessons: classLessons,
+            allLessons: lessonItems,
+            allQuizzes: quizzes,
+            updateUnpaidInvoices: false,
+            actor,
+          });
+        }
+      } catch {
+        // Silent maintenance
+      }
+    })();
+  }, [useLocalDemo, isOwner, effectiveProfile?.uid, classes.length]);
+
   // Filter helpers
   const filteredClasses = useMemo(
     () => (levelFilter === 'ALL' ? classes : classes.filter((c) => c.levelId === levelFilter)),
@@ -796,11 +887,19 @@ export const AdminDashboard: React.FC = () => {
     return users.filter((u) => (u.country || 'MM').toUpperCase() === studentCountryFilter);
   }, [users, studentCountryFilter]);
 
-  const overallAttendanceRate = useMemo(() => computeAttendanceRate(attendance), [attendance]);
+  const pastOrTodayAttendance = useMemo(() => {
+    const todayIso = getMyanmarTodayIso();
+    return attendance.filter((rec) => !rec.sessionDate || rec.sessionDate <= todayIso);
+  }, [attendance]);
+
+  const overallAttendanceRate = useMemo(
+    () => computeAttendanceRate(pastOrTodayAttendance),
+    [pastOrTodayAttendance]
+  );
 
   const atRiskStudents = useMemo(() => {
     const map = new Map<string, { name: string; className: string; records: AttendanceRecord[] }>();
-    attendance.forEach((rec) => {
+    pastOrTodayAttendance.forEach((rec) => {
       const entry = map.get(rec.studentId) || {
         name: rec.studentName,
         className: rec.className || rec.classId,
@@ -3351,20 +3450,7 @@ export const AdminDashboard: React.FC = () => {
         return {
           title: t('nav.overview'),
           summary: t('admin.schoolOverview'),
-          primaryAction:
-            !useLocalDemo && isOwner && levels.length === 0 ? (
-              <button
-                type="button"
-                disabled={seeding}
-                onClick={handleSeedDemoData}
-                className="hq-btn-primary"
-              >
-                <Database className="w-4 h-4" />
-                {seeding ? t('common.saving') : 'Seed sample school data'}
-              </button>
-            ) : (
-              newClassBtn
-            ),
+          primaryAction: newClassBtn,
         };
       case 'classes':
         return {
@@ -3458,18 +3544,6 @@ export const AdminDashboard: React.FC = () => {
         return {
           title: t('admin.settingsTitle'),
           summary: t('admin.languagesSub'),
-          primaryAction:
-            !useLocalDemo && isOwner && levels.length > 0 ? (
-              <button
-                type="button"
-                disabled={seeding}
-                onClick={handleSeedDemoData}
-                className="hq-btn-secondary"
-              >
-                <RefreshCw className={`w-4 h-4 ${seeding ? 'animate-spin' : ''}`} />
-                {seeding ? t('common.saving') : 'Sync demo data'}
-              </button>
-            ) : undefined,
         };
       case 'security':
         return {
@@ -5051,6 +5125,29 @@ export const AdminDashboard: React.FC = () => {
                                     {rec.dayShifted ? ' · Day differs from Myanmar' : ''}
                                   </p>
                                 )}
+                                <p className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
+                                  Dates: <strong>{cohort.startDate}</strong> → <strong>{cohort.endDate}</strong> (
+                                  {formatDurationSummaryLabel(
+                                    cohort.startDate,
+                                    cohort.endDate,
+                                    cohort.durationPreset
+                                  )}
+                                  ) ·{' '}
+                                  <strong>
+                                    {
+                                      sessions.filter(
+                                        (s) => s.classId === cohort.id && s.status !== 'Cancelled'
+                                      ).length
+                                    }{' '}
+                                    sessions
+                                  </strong>{' '}
+                                  · Plan:{' '}
+                                  {cohort.lessonPlanMode === 'flexible'
+                                    ? 'Flexible'
+                                    : cohort.lessonPlanMode === 'no_lesson_link'
+                                      ? 'No lesson link'
+                                      : 'Empower order'}
+                                </p>
                               </div>
                             );
                           })()}
@@ -5074,6 +5171,36 @@ export const AdminDashboard: React.FC = () => {
                               {cohort.enrolledCount} / {cohort.capacity}
                             </div>
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => setScheduleModalCohort(cohort)}
+                            className="hq-btn-primary text-xs px-3 min-h-[40px]"
+                            title="Edit start/end dates, extend/shorten, set lessons per session, add extra or make-up sessions"
+                          >
+                            <Calendar className="w-3.5 h-3.5" />
+                            <span>Edit schedule</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (addingStudentClassId === cohort.id) {
+                                setAddingStudentClassId(null);
+                              } else {
+                                setAddingStudentClassId(cohort.id);
+                                const firstUnenrolled = studentsList.find(
+                                  (s) => !(cohort.studentIds || []).includes(s.uid)
+                                );
+                                setSelectedAddStudentUid(
+                                  firstUnenrolled?.uid || studentsList[0]?.uid || ''
+                                );
+                              }
+                            }}
+                            className="hq-btn-secondary text-xs px-3 min-h-[40px]"
+                            title="Add an existing student directly to this class roster and all future sessions"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            <span>Add student</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => setApplyTemplateCohort(cohort)}
@@ -5119,6 +5246,11 @@ export const AdminDashboard: React.FC = () => {
                             label={`Actions for ${cohort.name}`}
                             items={[
                               {
+                                label: 'Edit schedule & lessons',
+                                icon: <Calendar className="w-3.5 h-3.5" />,
+                                onClick: () => setScheduleModalCohort(cohort),
+                              },
+                              {
                                 label: 'Edit in Class Wizard',
                                 icon: <Pencil className="w-3.5 h-3.5" />,
                                 onClick: () => {
@@ -5157,6 +5289,90 @@ export const AdminDashboard: React.FC = () => {
                           />
                         </div>
                       </div>
+
+                      {addingStudentClassId === cohort.id && (
+                        <div className="rounded-xl border border-[#8A1F31]/25 bg-[#FFF7F3] dark:bg-[#231B1F] p-3.5 space-y-3">
+                          <div className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                            Add Student Directly to {cohort.name}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              value={selectedAddStudentUid}
+                              onChange={(e) => setSelectedAddStudentUid(e.target.value)}
+                              className="hq-input text-xs flex-1 min-w-[200px]"
+                            >
+                              {studentsList.length === 0 ? (
+                                <option value="">No student accounts found</option>
+                              ) : (
+                                studentsList.map((stu) => {
+                                  const alreadyIn = (cohort.studentIds || []).includes(stu.uid);
+                                  return (
+                                    <option key={stu.uid} value={stu.uid}>
+                                      {stu.displayName} ({stu.email})
+                                      {alreadyIn ? ' — Already in class' : ''}
+                                    </option>
+                                  );
+                                })
+                              )}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={addingStudentToClass || !selectedAddStudentUid}
+                              onClick={async () => {
+                                const student = studentsList.find(
+                                  (s) => s.uid === selectedAddStudentUid
+                                );
+                                if (!student) return;
+                                setAddingStudentToClass(true);
+                                try {
+                                  if (useLocalDemo) {
+                                    showToast(
+                                      `Added ${student.displayName} to ${cohort.name} (demo mode).`
+                                    );
+                                    setAddingStudentClassId(null);
+                                    return;
+                                  }
+                                  await adminEnrollStudent(
+                                    student,
+                                    cohort,
+                                    {
+                                      pricePlan: cohort.pricePlanId || 'Course fee',
+                                      priceMmk: cohort.priceMmk || 0,
+                                      discountMmk: 0,
+                                      hoursTotal: 0,
+                                      status: 'Active',
+                                      autoCreateInvoice: (cohort.priceMmk || 0) > 0,
+                                      existingInvoices: invoices,
+                                      invoicePrefix: financeSettings.invoicePrefix,
+                                    },
+                                    actor
+                                  );
+                                  showToast(
+                                    `Enrolled ${student.displayName} into ${cohort.name} and synced all future sessions!`
+                                  );
+                                  setAddingStudentClassId(null);
+                                } catch (err) {
+                                  showToast(
+                                    err instanceof Error ? err.message : 'Failed to add student.'
+                                  );
+                                } finally {
+                                  setAddingStudentToClass(false);
+                                }
+                              }}
+                              className="hq-btn-primary text-xs px-4 py-2"
+                            >
+                              {addingStudentToClass ? 'Adding…' : 'Confirm add student'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAddingStudentClassId(null)}
+                              className="hq-btn-ghost text-xs px-3 py-2"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {editingTeachersClassId === cohort.id && (
                         <div className="rounded-xl border border-[#8A1F31]/25 bg-[#FFF7F3] dark:bg-[#231B1F] p-3.5 space-y-3">
@@ -6871,6 +7087,43 @@ export const AdminDashboard: React.FC = () => {
         holidays={publicSiteConfig.holidays || []}
         onClose={() => setApplyTemplateCohort(null)}
         onConfirm={handleApplyLevelTemplateConfirm}
+      />
+
+      <EditClassScheduleAndLessonsModal
+        open={Boolean(scheduleModalCohort)}
+        cohort={
+          scheduleModalCohort
+            ? classes.find((c) => c.id === scheduleModalCohort.id) || scheduleModalCohort
+            : null
+        }
+        existingSessions={
+          scheduleModalCohort
+            ? sessions.filter((s) => s.classId === scheduleModalCohort.id)
+            : []
+        }
+        existingClassLessons={
+          scheduleModalCohort
+            ? sortedLessonItems.filter((li) => li.classId === scheduleModalCohort.id)
+            : []
+        }
+        allLessons={sortedLessonItems}
+        allQuizzes={quizzes}
+        contentStudioLessons={contentLessons}
+        holidays={publicSiteConfig.holidays || []}
+        unpaidInvoices={
+          scheduleModalCohort
+            ? invoices.filter(
+                (inv) =>
+                  inv.classId === scheduleModalCohort.id &&
+                  inv.status !== 'Paid' &&
+                  inv.status !== 'Cancelled' &&
+                  inv.status !== 'Refunded'
+              )
+            : []
+        }
+        actor={actor}
+        onClose={() => setScheduleModalCohort(null)}
+        onUpdated={() => showToast('Class schedule and lessons updated!')}
       />
 
       <StudentPreviewModal

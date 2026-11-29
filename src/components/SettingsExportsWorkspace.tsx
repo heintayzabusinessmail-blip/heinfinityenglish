@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  CheckCircle2,
   Code2,
   Database,
   Download,
@@ -15,6 +16,7 @@ import {
   LayoutTemplate,
   MessageSquare,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
@@ -22,6 +24,7 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  Wrench,
 } from 'lucide-react';
 import {
   AuditLogEntry,
@@ -34,11 +37,15 @@ import {
 } from '../types/hq';
 import { DEFAULT_LANDING_CONFIG } from '../data/placementBank';
 import {
+  DataHealthFinding,
   deleteMessageTemplate,
+  removeDataHealthFindings,
+  repairAllEnrollmentsAndRosters,
   saveGeneralSettings,
   saveMessageTemplate,
   savePublicSiteConfig,
   saveTranslationsSettings,
+  scanDataHealth,
 } from '../services/firestoreService';
 import {
   DEFAULT_SCHOOL_TIMEZONE,
@@ -537,6 +544,121 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
     );
   };
 
+  // Developer › Data health check & Repair enrolments state
+  const [healthScanning, setHealthScanning] = useState(false);
+  const [healthFindings, setHealthFindings] = useState<DataHealthFinding[] | null>(null);
+  const [cleanedFindingsHistory, setCleanedFindingsHistory] = useState<DataHealthFinding[]>(() => {
+    try {
+      const raw = localStorage.getItem('heinfinity_data_health_history_v1');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [repairingRosters, setRepairingRosters] = useState(false);
+  const [repairReport, setRepairReport] = useState<{
+    repairedCount: number;
+    details: string[];
+  } | null>(null);
+
+  const handleRunDataHealthCheck = async () => {
+    if (isDemoSandbox) {
+      onToast('Exit demo mode first to scan real Firestore data.');
+      return;
+    }
+    setHealthScanning(true);
+    try {
+      const findings = await scanDataHealth();
+      setHealthFindings(findings);
+      onToast(
+        findings.length === 0
+          ? 'Data health check passed: 0 impossible or demo records found!'
+          : `Data health check found ${findings.length} record(s) to review.`
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Data health scan failed.');
+    } finally {
+      setHealthScanning(false);
+    }
+  };
+
+  const handleRemoveHealthFindings = async (items: DataHealthFinding[]) => {
+    if (!items.length || isDemoSandbox) return;
+    setHealthScanning(true);
+    try {
+      const count = await removeDataHealthFindings(items, actor);
+      const nextHistory = [...items, ...cleanedFindingsHistory].slice(0, 50);
+      setCleanedFindingsHistory(nextHistory);
+      try {
+        localStorage.setItem('heinfinity_data_health_history_v1', JSON.stringify(nextHistory));
+      } catch {
+        // Ignore storage error
+      }
+      const remaining = (healthFindings || []).filter(
+        (f) => !items.some((rem) => rem.id === f.id)
+      );
+      setHealthFindings(remaining);
+      onToast(`Moved ${count} record(s) to Trash (restorable for 30 days).`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to move records to Trash.');
+    } finally {
+      setHealthScanning(false);
+    }
+  };
+
+  const handleRunRepairEnrolments = async () => {
+    if (isDemoSandbox) {
+      onToast('Exit demo mode first to repair real enrolments.');
+      return;
+    }
+    setRepairingRosters(true);
+    try {
+      const res = await repairAllEnrollmentsAndRosters(actor);
+      const details: string[] = [
+        ...res.repairedStudents.map(
+          (s) =>
+            `${s.studentName} (${s.studentEmail}) → ${s.className}: ${s.details} (${s.sessionsUpdated} sessions synced)`
+        ),
+        ...(res.sessionsUpgradedToTimestamp > 0
+          ? [`Upgraded ${res.sessionsUpgradedToTimestamp} session(s) to Firestore Timestamp startAtUtc.`]
+          : []),
+        ...(res.joinCodesSynced > 0
+          ? [`Synced ${res.joinCodesSynced} joinCode lookup doc(s).`]
+          : []),
+        ...(res.placeholderEnrollmentsRemoved > 0
+          ? [`Removed ${res.placeholderEnrollmentsRemoved} duplicate placeholder enrolment(s).`]
+          : []),
+      ];
+      const repairedCount =
+        res.repairedStudents.length +
+        res.sessionsUpgradedToTimestamp +
+        res.joinCodesSynced +
+        res.placeholderEnrollmentsRemoved;
+      setRepairReport({ repairedCount, details });
+      onToast(
+        repairedCount > 0
+          ? `Repaired ${repairedCount} enrolment/roster item(s).`
+          : 'All enrolments, class rosters, and future session studentIds are already in sync!'
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Repair enrolments failed.');
+    } finally {
+      setRepairingRosters(false);
+    }
+  };
+
+  useEffect(() => {
+    if (section === 'developer' && isRealOwner && !isDemoSandbox && healthFindings === null) {
+      void handleRunDataHealthCheck();
+      try {
+        const raw = localStorage.getItem('heinfinity_data_health_history_v1');
+        if (raw) setCleanedFindingsHistory(JSON.parse(raw));
+      } catch {
+        // Ignore
+      }
+    }
+  }, [section, isRealOwner, isDemoSandbox]);
+
   return (
     <div className="space-y-5">
       {/* Sub-navigation */}
@@ -825,80 +947,243 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
         </div>
       )}
 
-      {/* 1A2. DEVELOPER › DEMO WORKSPACE (OWNER ONLY, DEFAULT OFF) */}
+      {/* 1A2. DEVELOPER › DEMO WORKSPACE, DATA HEALTH CHECK & REPAIR ENROLMENTS (OWNER ONLY) */}
       {section === 'developer' && isRealOwner && (
-        <div className="hq-card p-6 space-y-5 text-xs">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#EFE5E3] dark:border-[#2E272B]">
-            <div>
-              <h3 className="font-heading text-lg flex items-center gap-2">
-                <Code2 className="w-5 h-5 text-[#8A1F31]" />
-                {t('admin.demoWorkspaceTitle')}
-              </h3>
-              <p className="text-xs text-[#6E6468] dark:text-[#A99EA2] mt-0.5 max-w-2xl">
-                {t('admin.demoWorkspaceDesc')}
-              </p>
-            </div>
-            <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] cursor-pointer shrink-0">
-              <input
-                type="checkbox"
-                checked={devDemoDraft}
-                disabled={busy}
-                onChange={(e) => void handleToggleDeveloperDemo(e.target.checked)}
-                className="w-4 h-4 accent-[#8A1F31]"
-              />
-              <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                {devDemoDraft ? 'ON (Owner only)' : 'OFF (Default)'}
-              </span>
-            </label>
-          </div>
-
-          <div className="p-4 rounded-2xl bg-[#FFF6E0] dark:bg-[#B7791F]/15 border border-[#EFE5E3] dark:border-[#2E272B] text-xs text-[#5C5256] dark:text-[#E6D9DC]">
-            <strong>Safety guarantee:</strong> Public demo links are completely removed from the landing page and <code className="font-mono">/demo</code> URLs always redirect to <code className="font-mono">/</code>. Demo mode uses isolated in-memory sample data and <strong>never writes to Firestore</strong>.
-          </div>
-
-          {devDemoDraft ? (
-            <div className="space-y-3">
-              <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
-                {t('admin.launchDemoAs')}
+        <div className="space-y-5">
+          {/* Card 1: Data Health Check */}
+          <div className="hq-card p-6 space-y-4 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#EFE5E3] dark:border-[#2E272B]">
+              <div>
+                <h3 className="font-heading text-lg flex items-center gap-2">
+                  <Shield className="w-5 h-5 text-[#8A1F31]" />
+                  Data health check (Audit &amp; clean real data)
+                </h3>
+                <p className="text-xs text-[#6E6468] dark:text-[#A99EA2] mt-0.5 max-w-2xl">
+                  Scans every real account and collection for impossible or fake records: future-dated attendance, results for missing students/classes, placeholder enrolments, orphan sessions, or demo/seed records. Removed records are moved to Trash (restorable for 30 days).
+                </p>
               </div>
-              <div className="flex flex-wrap gap-2.5">
-                {(
-                  [
-                    ['owner', '/admin', t('roles.owner')],
-                    ['teacher', '/teach', t('roles.teacher')],
-                    ['student', '/app', t('roles.student')],
-                    ['guardian', '/app', t('roles.guardian')],
-                  ] as const
-                ).map(([role, path, label]) => (
-                  <button
-                    key={role}
-                    type="button"
-                    onClick={() => {
-                      enterDemoSandbox(role);
-                      navigate(path);
-                    }}
-                    className="hq-btn-secondary text-xs"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    {label} demo
-                  </button>
-                ))}
-                {isDemoSandbox && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={healthScanning}
+                  onClick={() => void handleRunDataHealthCheck()}
+                  className="hq-btn-secondary text-xs"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${healthScanning ? 'animate-spin' : ''}`} />
+                  {healthScanning ? 'Scanning…' : 'Scan all collections'}
+                </button>
+                {healthFindings && healthFindings.length > 0 && (
                   <button
                     type="button"
-                    onClick={exitDemoSandbox}
+                    disabled={healthScanning}
+                    onClick={() => void handleRemoveHealthFindings(healthFindings)}
                     className="hq-btn-danger text-xs"
                   >
-                    {t('common.exitDemo')}
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove all ({healthFindings.length}) to Trash
                   </button>
                 )}
               </div>
             </div>
-          ) : (
-            <div className="p-4 rounded-2xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] text-xs text-[#6E6468] dark:text-[#A99EA2]">
-              Demo workspace is currently <strong>OFF</strong>. Switch it ON above whenever you want to inspect the sample workspace as Owner.
+
+            {healthFindings && healthFindings.length === 0 && (
+              <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 flex items-center gap-3 text-emerald-900 dark:text-emerald-200">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                <div>
+                  <div className="font-semibold text-sm">
+                    0 impossible, future-dated, placeholder, or demo records in live collections
+                  </div>
+                  <div className="text-xs opacity-80">
+                    All attendance records, enrolments, sessions, and results in Firestore are verified real data.
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {healthFindings && healthFindings.length > 0 && (
+              <div className="space-y-2.5">
+                <div className="font-semibold text-sm text-[#8A1F31]">
+                  Active findings requiring cleanup ({healthFindings.length})
+                </div>
+                <div className="divide-y divide-[#EFE5E3] dark:divide-[#2E272B] rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] overflow-hidden">
+                  {healthFindings.map((f) => (
+                    <div
+                      key={f.id}
+                      className="p-3.5 bg-white dark:bg-[#1C1C22] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-[#8A1F31]/10 text-[#8A1F31] font-mono text-[11px] font-bold">
+                            {f.collectionName}/{f.docId}
+                          </span>
+                          <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                            {f.title}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#6E6468] dark:text-[#A99EA2]">{f.reason}</p>
+                        <div className="text-[11px] font-mono text-[#6E6468] dark:text-[#A99EA2]">
+                          createdAt: {f.createdAt || '—'} · createdBy: {f.createdBy || '—'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={healthScanning}
+                        onClick={() => void handleRemoveHealthFindings([f])}
+                        className="hq-btn-danger text-xs shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Move to Trash
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {cleanedFindingsHistory.length > 0 && (
+              <div className="space-y-2 pt-2">
+                <div className="font-semibold text-xs text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Audit log of records found &amp; moved to Trash (30-day restore)
+                </div>
+                <div className="divide-y divide-[#EFE5E3] dark:divide-[#2E272B] rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] overflow-hidden">
+                  {cleanedFindingsHistory.map((f, idx) => (
+                    <div key={`${f.id}_${idx}`} className="p-3 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-semibold text-[10px]">
+                            Moved to Trash ✓
+                          </span>
+                          <span className="font-mono text-[11px] font-bold text-[#8A1F31]">
+                            {f.collectionName}/{f.docId}
+                          </span>
+                          <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                            {f.title}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[11px] text-[#6E6468]">
+                          createdAt: {f.createdAt || '—'} · creator: {f.createdBy || '—'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#6E6468] dark:text-[#A99EA2]">{f.reason}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Card 2: Repair Enrolments & Rosters */}
+          <div className="hq-card p-6 space-y-4 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-heading text-lg flex items-center gap-2">
+                  <Wrench className="w-5 h-5 text-[#8A1F31]" />
+                  Repair enrolments &amp; class rosters
+                </h3>
+                <p className="text-xs text-[#6E6468] dark:text-[#A99EA2] mt-0.5 max-w-2xl">
+                  Re-links any placeholder &ldquo;Join Code Enrollment&rdquo; records to their real class, syncs <code className="font-mono">classes.studentIds</code> and <code className="font-mono">enrolledCount</code>, adds enrolled students to all future <code className="font-mono">sessions.studentIds</code>, and sets <code className="font-mono">users.activeLevelIds</code>.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={repairingRosters}
+                onClick={() => void handleRunRepairEnrolments()}
+                className="hq-btn-primary text-xs shrink-0"
+              >
+                <Wrench className={`w-3.5 h-3.5 ${repairingRosters ? 'animate-spin' : ''}`} />
+                {repairingRosters ? 'Repairing…' : 'Repair enrolments'}
+              </button>
             </div>
-          )}
+            {repairReport && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 text-emerald-900 dark:text-emerald-200 space-y-1">
+                <div className="font-semibold">
+                  Repair completed ({repairReport.repairedCount} item(s) updated)
+                </div>
+                {repairReport.details.length > 0 && (
+                  <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
+                    {repairReport.details.map((d, i) => (
+                      <li key={i}>{d}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Card 3: Demo Workspace Toggle */}
+          <div className="hq-card p-6 space-y-5 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#EFE5E3] dark:border-[#2E272B]">
+              <div>
+                <h3 className="font-heading text-lg flex items-center gap-2">
+                  <Code2 className="w-5 h-5 text-[#8A1F31]" />
+                  {t('admin.demoWorkspaceTitle')}
+                </h3>
+                <p className="text-xs text-[#6E6468] dark:text-[#A99EA2] mt-0.5 max-w-2xl">
+                  {t('admin.demoWorkspaceDesc')}
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={devDemoDraft}
+                  disabled={busy}
+                  onChange={(e) => void handleToggleDeveloperDemo(e.target.checked)}
+                  className="w-4 h-4 accent-[#8A1F31]"
+                />
+                <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  {devDemoDraft ? 'ON (Owner only)' : 'OFF (Default)'}
+                </span>
+              </label>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[#FFF6E0] dark:bg-[#B7791F]/15 border border-[#EFE5E3] dark:border-[#2E272B] text-xs text-[#5C5256] dark:text-[#E6D9DC]">
+              <strong>Safety guarantee:</strong> Public demo links are completely removed from the landing page and <code className="font-mono">/demo</code> URLs always redirect to <code className="font-mono">/</code>. Demo mode uses isolated in-memory sample data and <strong>never writes to Firestore</strong>.
+            </div>
+
+            {devDemoDraft ? (
+              <div className="space-y-3">
+                <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  {t('admin.launchDemoAs')}
+                </div>
+                <div className="flex flex-wrap gap-2.5">
+                  {(
+                    [
+                      ['owner', '/admin', t('roles.owner')],
+                      ['teacher', '/teach', t('roles.teacher')],
+                      ['student', '/app', t('roles.student')],
+                      ['guardian', '/app', t('roles.guardian')],
+                    ] as const
+                  ).map(([role, path, label]) => (
+                    <button
+                      key={role}
+                      type="button"
+                      onClick={() => {
+                        enterDemoSandbox(role);
+                        navigate(path);
+                      }}
+                      className="hq-btn-secondary text-xs"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      {label} demo
+                    </button>
+                  ))}
+                  {isDemoSandbox && (
+                    <button
+                      type="button"
+                      onClick={exitDemoSandbox}
+                      className="hq-btn-danger text-xs"
+                    >
+                      {t('common.exitDemo')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="p-4 rounded-2xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] text-xs text-[#6E6468] dark:text-[#A99EA2]">
+                Demo workspace is currently <strong>OFF</strong>. Switch it ON above whenever you want to inspect the sample workspace as Owner.
+              </div>
+            )}
+          </div>
         </div>
       )}
 

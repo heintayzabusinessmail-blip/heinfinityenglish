@@ -169,15 +169,56 @@ export function evaluateJoinAttendanceStatus(
   return 'Present';
 }
 
-export function generateJoinCode(levelCode: string, label: string): string {
-  const cleanLevel = levelCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 3) || 'CLS';
-  const cleanLabel = label.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 3) || 'HQ';
+export function generateJoinCode(levelCode: string, _label?: string): string {
+  const raw = levelCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  const cleanLevel =
+    raw === 'B1P' || levelCode.toUpperCase().includes('B1+')
+      ? 'B1P'
+      : raw.slice(0, 2) || 'B2';
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let suffix = '';
-  for (let i = 0; i < 6; i++) {
-    suffix += chars[Math.floor(Math.random() * chars.length)];
+  let part1 = '';
+  let part2 = '';
+  for (let i = 0; i < 3; i++) {
+    part1 += chars[Math.floor(Math.random() * chars.length)];
   }
-  return `${cleanLevel}-${cleanLabel}-${suffix}`;
+  for (let i = 0; i < 4; i++) {
+    part2 += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `${cleanLevel}-${part1}-${part2}`;
+}
+
+/**
+ * Formats user typing in the Class Join Code input:
+ * - Uppercases and removes spaces
+ * - Preserves manual dashes if user typed them, or auto-formats 9-char alphanumeric as XX-XXX-XXXX (10-char B1P as B1P-XXX-XXXX)
+ */
+export function formatJoinCodeInput(raw: string): string {
+  const upper = (raw || '').toUpperCase().replace(/\s+/g, '');
+  if (!upper) return '';
+  if (upper.includes('-')) {
+    return upper.replace(/[^A-Z0-9-]/g, '').slice(0, 24);
+  }
+  const alnum = upper.replace(/[^A-Z0-9]/g, '');
+  if (alnum.startsWith('B1P')) {
+    const p1 = alnum.slice(0, 3);
+    const p2 = alnum.slice(3, 6);
+    const p3 = alnum.slice(6, 10);
+    if (alnum.length <= 3) return p1;
+    if (alnum.length <= 6) return `${p1}-${p2}`;
+    return `${p1}-${p2}-${p3}`;
+  }
+  const p1 = alnum.slice(0, 2);
+  const p2 = alnum.slice(2, 5);
+  const p3 = alnum.slice(5, 9);
+  if (alnum.length <= 2) return p1;
+  if (alnum.length <= 5) return `${p1}-${p2}`;
+  if (alnum.length <= 9) return `${p1}-${p2}-${p3}`;
+  return alnum.slice(0, 20);
+}
+
+export function isJoinCodeComplete(code: string): boolean {
+  const alnum = (code || '').replace(/[^A-Z0-9]/g, '');
+  return alnum.length >= 6;
 }
 
 export function generateReferralCode(name: string): string {
@@ -217,10 +258,30 @@ export async function sha256Hex(input: string): Promise<string> {
   return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function computeAttendanceRate(records: { status: string }[]): number {
-  if (records.length === 0) return 100;
-  const attended = records.filter((r) => r.status === 'Present' || r.status === 'Late').length;
-  return Math.round((attended / records.length) * 100);
+/**
+ * Honest attendance rate calculation:
+ * - Only considers past/today attendance records (sessionDate <= todayIso).
+ * - Divides (Present + Late) by max(pastRecords.length, enrolledPastSessionsCount || 0).
+ * - Returns null when there are 0 past records/sessions so the UI displays "—" instead of a fake 100% or 0%.
+ */
+export function computeHonestAttendanceRate(
+  records: { status: string; sessionDate?: string }[],
+  enrolledPastSessionsCount = 0
+): number | null {
+  const todayIso = getMyanmarTodayIso();
+  const pastRecords = records.filter((r) => !r.sessionDate || r.sessionDate <= todayIso);
+  const denominator = Math.max(pastRecords.length, enrolledPastSessionsCount);
+  if (denominator <= 0) return null;
+  const attended = pastRecords.filter((r) => r.status === 'Present' || r.status === 'Late').length;
+  return Math.round((attended / denominator) * 100);
+}
+
+export function computeAttendanceRate(
+  records: { status: string; sessionDate?: string }[],
+  enrolledPastSessionsCount = 0
+): number {
+  const honest = computeHonestAttendanceRate(records, enrolledPastSessionsCount);
+  return honest ?? 0;
 }
 
 /**
@@ -229,7 +290,10 @@ export function computeAttendanceRate(records: { status: string }[]): number {
 export function hasTwoConsecutiveAbsences(
   records: { sessionDate: string; status: string }[]
 ): boolean {
-  const sorted = [...records].sort((a, b) => a.sessionDate.localeCompare(b.sessionDate));
+  const todayIso = getMyanmarTodayIso();
+  const sorted = [...records]
+    .filter((r) => !r.sessionDate || r.sessionDate <= todayIso)
+    .sort((a, b) => a.sessionDate.localeCompare(b.sessionDate));
   let streak = 0;
   for (const r of sorted) {
     if (r.status === 'Absent') {

@@ -14,6 +14,7 @@ import {
   Clock,
   GraduationCap,
   KeyRound,
+  Loader2,
   Menu,
   MessageCircle,
   Moon,
@@ -46,8 +47,18 @@ import {
   PublicSiteConfig,
   TestimonialItem,
 } from '../types/hq';
-import { submitPublicLead } from '../services/firestoreService';
-import { formatMmk, TEACHER_HEIN_AVATAR } from '../utils/myanmar';
+import {
+  checkJoinCodeDetails,
+  JoinCodeCheckResult,
+  redeemJoinCode,
+  submitPublicLead,
+} from '../services/firestoreService';
+import {
+  formatJoinCodeInput,
+  formatMmk,
+  isJoinCodeComplete,
+  TEACHER_HEIN_AVATAR,
+} from '../utils/myanmar';
 import {
   DEFAULT_SCHOOL_TIMEZONE,
   detectBrowserTimeZone,
@@ -180,8 +191,10 @@ function mergeLandingConfig(partial?: Partial<LandingPageConfig>): LandingPageCo
 export const LandingPage: React.FC = () => {
   const {
     firebaseUser,
+    profile,
     effectiveProfile,
     effectiveRole,
+    isDemoSandbox,
     ownerViewMode,
     loading,
     authError,
@@ -193,15 +206,28 @@ export const LandingPage: React.FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const initialJoin = searchParams.get('join') || '';
+  const initialJoin = searchParams.get('code') || searchParams.get('join') || '';
 
   // Navigation & modals
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [signInPanelOpen, setSignInPanelOpen] = useState(Boolean(initialJoin));
   const [legalModal, setLegalModal] = useState<'privacy' | 'terms' | null>(null);
 
-  // Returning user join code
-  const [joinCodeInput, setJoinCodeInput] = useState(initialJoin);
+  // Returning user join code (preserved across Google sign-in cancel/close)
+  const [joinCodeInput, setJoinCodeInput] = useState(() => {
+    const fromStorage = (() => {
+      try {
+        return sessionStorage.getItem('heinfinity_pending_join_code') || '';
+      } catch {
+        return '';
+      }
+    })();
+    return formatJoinCodeInput(initialJoin || fromStorage);
+  });
+  const [joinCodeChecking, setJoinCodeChecking] = useState(false);
+  const [joinCodeResult, setJoinCodeResult] = useState<JoinCodeCheckResult | null>(null);
+  const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
+  const [joiningNow, setJoiningNow] = useState(false);
 
   // Public Firestore content (editable in Settings > Website)
   const [levels, setLevels] = useState<Level[]>([]);
@@ -369,10 +395,66 @@ export const LandingPage: React.FC = () => {
     }
   }, [loading, effectiveProfile, effectiveRole, dashboardPath, navigate]);
 
-  const handleJoinAndSignIn = async (e: React.FormEvent) => {
+  const handleCheckJoinCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (joinCodeInput.trim()) {
-      sessionStorage.setItem('heinfinity_pending_join_code', joinCodeInput.trim().toUpperCase());
+    const formatted = formatJoinCodeInput(joinCodeInput);
+    setJoinCodeInput(formatted);
+    if (!isJoinCodeComplete(formatted)) return;
+    setJoinCodeChecking(true);
+    setJoinCodeError(null);
+    setJoinCodeResult(null);
+    try {
+      const res = await checkJoinCodeDetails(formatted);
+      if (res.status === 'invalid') {
+        setJoinCodeError(t('landing.joinCodeInvalid'));
+        return;
+      }
+      if (res.status === 'expired') {
+        setJoinCodeError(t('landing.joinCodeExpired'));
+        return;
+      }
+      if (res.status === 'full') {
+        setJoinCodeError(t('landing.joinCodeFull'));
+        return;
+      }
+      setJoinCodeResult(res);
+      try {
+        sessionStorage.setItem('heinfinity_pending_join_code', formatted);
+      } catch {
+        // Ignore storage error
+      }
+      // If already signed in as a real user, join immediately and open student dashboard
+      if (profile && !isDemoSandbox) {
+        setJoiningNow(true);
+        try {
+          await redeemJoinCode(formatted, profile);
+          try {
+            sessionStorage.removeItem('heinfinity_pending_join_code');
+          } catch {
+            // Ignore
+          }
+          navigate('/app', { replace: true });
+        } catch (err) {
+          setJoinCodeError(err instanceof Error ? err.message : t('landing.joinCodeInvalid'));
+        } finally {
+          setJoiningNow(false);
+        }
+      }
+    } catch {
+      setJoinCodeError(t('landing.joinCodeInvalid'));
+    } finally {
+      setJoinCodeChecking(false);
+    }
+  };
+
+  const handleJoinAndSignIn = async () => {
+    const formatted = formatJoinCodeInput(joinCodeInput);
+    if (formatted) {
+      try {
+        sessionStorage.setItem('heinfinity_pending_join_code', formatted);
+      } catch {
+        // Ignore
+      }
     }
     await signInWithGoogle();
   };
@@ -679,10 +761,10 @@ export const LandingPage: React.FC = () => {
                   </div>
                 )}
 
-                {!isSignedIn && signInPanelOpen && (
+                {signInPanelOpen && (
                   <form
-                    onSubmit={handleJoinAndSignIn}
-                    className="pt-3 border-t border-[#EFE5E3] dark:border-[#2E272B] space-y-2"
+                    onSubmit={handleCheckJoinCode}
+                    className="pt-3 border-t border-[#EFE5E3] dark:border-[#2E272B] space-y-2.5"
                   >
                     <label
                       htmlFor="landing-join-code"
@@ -692,20 +774,70 @@ export const LandingPage: React.FC = () => {
                     </label>
                     <div className="flex flex-col sm:flex-row gap-2">
                       <div className="relative flex-1">
-                        <KeyRound className="w-4 h-4 text-[#9A8F93] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <KeyRound className="w-4 h-4 text-[#9A8F93] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
                           id="landing-join-code"
                           type="text"
                           value={joinCodeInput}
-                          onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                          onChange={(e) => {
+                            const next = formatJoinCodeInput(e.target.value);
+                            setJoinCodeInput(next);
+                            setJoinCodeResult(null);
+                            setJoinCodeError(null);
+                          }}
                           placeholder={t('landing.joinCodePlaceholder')}
-                          className="hq-input pl-10 font-mono uppercase tracking-wider text-xs"
+                          autoComplete="off"
+                          spellCheck={false}
+                          className="hq-input hq-input-with-icon font-mono uppercase tracking-wider text-xs sm:text-sm"
                         />
                       </div>
-                      <button type="submit" className="hq-btn-secondary text-xs">
-                        {t('landing.joinClassBtn')}
+                      <button
+                        type="submit"
+                        disabled={!isJoinCodeComplete(joinCodeInput) || joinCodeChecking || joiningNow}
+                        className="hq-btn-secondary w-full sm:w-auto text-xs sm:text-sm min-h-[44px] disabled:opacity-45 disabled:cursor-not-allowed"
+                      >
+                        {(joinCodeChecking || joiningNow) && (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        )}
+                        {joiningNow
+                          ? t('landing.joiningClass')
+                          : joinCodeChecking
+                            ? t('landing.checkingCode')
+                            : t('landing.joinClassBtn')}
                       </button>
                     </div>
+
+                    {joinCodeError && (
+                      <div className="text-xs font-medium text-[#A42620] dark:text-[#F48A84] bg-[#FCEBEA] dark:bg-[#C4342D]/15 border border-[#C4342D]/25 rounded-xl px-3.5 py-2.5">
+                        {joinCodeError}
+                      </div>
+                    )}
+
+                    {joinCodeResult && joinCodeResult.status === 'valid' && (
+                      <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/50 bg-emerald-50 dark:bg-emerald-950/30 p-3.5 space-y-2.5">
+                        <div className="text-xs sm:text-sm font-semibold text-emerald-900 dark:text-emerald-200">
+                          ✓ {joinCodeResult.levelId || 'Class'} ·{' '}
+                          {joinCodeResult.className || joinCodeResult.code}
+                          {joinCodeResult.scheduleDisplay
+                            ? ` · ${joinCodeResult.scheduleDisplay}`
+                            : ''}
+                          {joinCodeResult.teacherDisplay
+                            ? ` — ${joinCodeResult.teacherDisplay}`
+                            : ''}
+                        </div>
+                        {!isSignedIn && (
+                          <button
+                            type="button"
+                            onClick={() => void handleJoinAndSignIn()}
+                            className="hq-btn-primary w-full sm:w-auto text-xs py-2 px-4"
+                          >
+                            <GraduationCap className="w-4 h-4 shrink-0" />
+                            {t('landing.signInToJoin')}
+                            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </form>
                 )}
               </div>

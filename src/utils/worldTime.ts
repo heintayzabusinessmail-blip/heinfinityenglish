@@ -525,9 +525,132 @@ export interface FormattedSessionTime {
   endAtUtc: string;
 }
 
+export function normalizeUtcIsoString(val: unknown): string {
+  if (!val) return '';
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'object' && val !== null) {
+    if ('toDate' in val && typeof (val as { toDate?: unknown }).toDate === 'function') {
+      try {
+        return (val as { toDate: () => Date }).toDate().toISOString();
+      } catch {
+        return '';
+      }
+    }
+    if ('seconds' in val && typeof (val as { seconds?: unknown }).seconds === 'number') {
+      try {
+        return new Date((val as { seconds: number }).seconds * 1000).toISOString();
+      } catch {
+        return '';
+      }
+    }
+  }
+  return '';
+}
+
+export function computeEndDateForDurationMonths(
+  startDate: string,
+  months: 1 | 2 | 3 | 6
+): string {
+  const dt = DateTime.fromISO(startDate, { zone: 'utc' });
+  if (!dt.isValid) return startDate;
+  return dt.plus({ months }).minus({ days: 1 }).toFormat('yyyy-MM-dd');
+}
+
+export function detectDurationPreset(
+  startDate: string,
+  endDate: string
+): '1m' | '2m' | '3m' | '6m' | 'custom' {
+  if (!startDate || !endDate) return '3m';
+  if (endDate === computeEndDateForDurationMonths(startDate, 1)) return '1m';
+  if (endDate === computeEndDateForDurationMonths(startDate, 2)) return '2m';
+  if (endDate === computeEndDateForDurationMonths(startDate, 3)) return '3m';
+  if (endDate === computeEndDateForDurationMonths(startDate, 6)) return '6m';
+  return 'custom';
+}
+
+export function formatDurationSummaryLabel(
+  startDate: string,
+  endDate: string,
+  preset?: '1m' | '2m' | '3m' | '6m' | 'custom'
+): string {
+  const isMy = getActiveLanguage() === 'my';
+  const effectivePreset = preset || detectDurationPreset(startDate, endDate);
+  if (effectivePreset === '1m') return isMy ? `${toMyanmarDigits('1')} လ` : '1 month';
+  if (effectivePreset === '2m') return isMy ? `${toMyanmarDigits('2')} လ` : '2 months';
+  if (effectivePreset === '3m') return isMy ? `${toMyanmarDigits('3')} လ` : '3 months';
+  if (effectivePreset === '6m') return isMy ? `${toMyanmarDigits('6')} လ` : '6 months';
+
+  const s = DateTime.fromISO(startDate, { zone: 'utc' });
+  const e = DateTime.fromISO(endDate, { zone: 'utc' });
+  if (!s.isValid || !e.isValid || e < s) return isMy ? 'စိတ်ကြိုက်ကာလ' : 'custom dates';
+  const days = Math.round(e.diff(s, 'days').days) + 1;
+  if (days >= 27 && days <= 32) return isMy ? `${toMyanmarDigits('1')} လ` : '1 month';
+  if (days >= 57 && days <= 63) return isMy ? `${toMyanmarDigits('2')} လ` : '2 months';
+  if (days >= 87 && days <= 93) return isMy ? `${toMyanmarDigits('3')} လ` : '3 months';
+  if (days >= 178 && days <= 186) return isMy ? `${toMyanmarDigits('6')} လ` : '6 months';
+  const weeks = Math.max(1, Math.round(days / 7));
+  return isMy
+    ? `${toMyanmarDigits(String(weeks))} ပတ်`
+    : `${weeks} week${weeks === 1 ? '' : 's'}`;
+}
+
+export interface SessionAttendanceWindowInfo {
+  state: 'future' | 'open' | 'past_locked';
+  startMs: number;
+  opensAtMs: number;
+  closesAtMs: number;
+  startIsoUtc: string;
+  endIsoUtc: string;
+}
+
+export function getSessionAttendanceWindowState(
+  session: {
+    date: string;
+    startTimeMmt: string;
+    endTimeMmt?: string;
+    durationHours?: number;
+    startAtUtc?: unknown;
+    endAtUtc?: unknown;
+    createdInTimeZone?: string;
+  },
+  nowMs = Date.now(),
+  schoolTimeZone = DEFAULT_SCHOOL_TIMEZONE
+): SessionAttendanceWindowInfo {
+  const durationMinutes = Math.max(15, Math.round((session.durationHours || 1.5) * 60));
+  const computed = computeSessionUtcRange(
+    session.date,
+    session.startTimeMmt || '19:00',
+    session.endTimeMmt,
+    durationMinutes,
+    session.createdInTimeZone || schoolTimeZone
+  );
+  const startIso = normalizeUtcIsoString(session.startAtUtc) || computed.startAtUtc;
+  const endIso = normalizeUtcIsoString(session.endAtUtc) || computed.endAtUtc;
+  const parsedStart = Date.parse(startIso);
+  const startMs = Number.isFinite(parsedStart) ? parsedStart : Date.parse(computed.startAtUtc);
+  const opensAtMs = startMs - 15 * 60 * 1000; // 15 minutes before start
+  const closesAtMs = startMs + 7 * 24 * 60 * 60 * 1000; // 7 days after start
+
+  let state: 'future' | 'open' | 'past_locked' = 'open';
+  if (nowMs < opensAtMs) {
+    state = 'future';
+  } else if (nowMs > closesAtMs) {
+    state = 'past_locked';
+  }
+
+  return {
+    state,
+    startMs,
+    opensAtMs,
+    closesAtMs,
+    startIsoUtc: startIso,
+    endIsoUtc: endIso,
+  };
+}
+
 export function formatSessionLocalTime(params: {
-  startAtUtc?: string;
-  endAtUtc?: string;
+  startAtUtc?: string | unknown;
+  endAtUtc?: string | unknown;
   date?: string;
   startTimeMmt?: string;
   endTimeMmt?: string;
@@ -545,10 +668,13 @@ export function formatSessionLocalTime(params: {
   let startUtcDt: DateTime;
   let endUtcDt: DateTime;
 
-  if (params.startAtUtc) {
-    startUtcDt = DateTime.fromISO(params.startAtUtc, { zone: 'utc' });
-    endUtcDt = params.endAtUtc
-      ? DateTime.fromISO(params.endAtUtc, { zone: 'utc' })
+  const startIso = normalizeUtcIsoString(params.startAtUtc);
+  const endIso = normalizeUtcIsoString(params.endAtUtc);
+
+  if (startIso) {
+    startUtcDt = DateTime.fromISO(startIso, { zone: 'utc' });
+    endUtcDt = endIso
+      ? DateTime.fromISO(endIso, { zone: 'utc' })
       : startUtcDt.plus({ minutes: params.durationMinutes || 60 });
   } else {
     const computed = computeSessionUtcRange(

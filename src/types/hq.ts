@@ -80,6 +80,18 @@ export interface Course {
   published: boolean;
 }
 
+export type ClassDurationPreset = '1m' | '2m' | '3m' | '6m' | 'custom';
+export type LessonPlanMode = 'empower_order' | 'flexible' | 'no_lesson_link';
+export type ClassPriceBillingMode = 'per_course' | 'monthly' | 'per_session';
+export type SessionKind =
+  | 'lesson'
+  | 'studio_lesson'
+  | 'custom_topic'
+  | 'review_conversation'
+  | 'review'
+  | 'makeup'
+  | 'extra';
+
 export interface ClassCohort {
   id: string;
   name: string;
@@ -96,6 +108,7 @@ export interface ClassCohort {
   coverColor?: string;
   pricePlanId?: string;
   priceMmk?: number;
+  priceBillingMode?: ClassPriceBillingMode;
   discountLabel?: string;
   topics?: string[];
   customFields?: Record<string, string | number | boolean>;
@@ -105,6 +118,9 @@ export interface ClassCohort {
   durationMinutes: number;
   startDate: string;
   endDate: string;
+  durationPreset?: ClassDurationPreset;
+  lessonPlanMode?: LessonPlanMode;
+  selectedLessonCodes?: string[];
   meetingUrl?: string;
   joinCode: string;
   joinCodeActive: boolean;
@@ -131,6 +147,9 @@ export interface JoinCode {
   levelId: string;
   courseId: string;
   teacherIds: string[];
+  teacherName?: string;
+  scheduleSummary?: string;
+  startDate?: string;
   active: boolean;
   expiresAt?: string;
   usedCount: number;
@@ -273,11 +292,21 @@ export interface ClassSession {
   date: string; // YYYY-MM-DD in school time zone
   startTimeMmt: string; // HH:mm
   endTimeMmt: string; // HH:mm
-  startAtUtc?: string; // Exact ISO UTC timestamp
-  endAtUtc?: string; // Exact ISO UTC timestamp
+  startAtUtc?: string | unknown; // Firestore Timestamp in DB or ISO UTC string in memory
+  endAtUtc?: string | unknown; // Firestore Timestamp in DB or ISO UTC string in memory
   createdInTimeZone?: string; // IANA timezone when created
   durationHours: number;
   topic: string;
+  lessonCode?: string;
+  lessonLevelId?: string;
+  lessonTitle?: string;
+  unitNumber?: number;
+  practiceSetId?: string;
+  studioLessonId?: string;
+  sessionKind?: SessionKind;
+  isMakeup?: boolean;
+  isExtraOrMakeup?: boolean;
+  practiceReleaseMode?: 'follow_schedule' | 'follow_session_date' | 'open_now' | 'hidden';
   meetingUrl?: string;
   lessonNotes?: string;
   attendanceConfirmed?: boolean;
@@ -301,6 +330,7 @@ export interface AttendanceRecord {
   joinedAt?: string;
   confirmedByTeacher: boolean;
   hoursDeducted?: boolean;
+  overrideReason?: string;
   updatedAt: string;
 }
 

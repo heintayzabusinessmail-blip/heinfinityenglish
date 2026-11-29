@@ -591,8 +591,8 @@ export const AddToCalendarButtons: React.FC<AddToCalendarButtonsProps> = ({
 // ==========================================
 
 interface SessionLocalTimeDisplayProps {
-  startAtUtc?: string;
-  endAtUtc?: string;
+  startAtUtc?: string | unknown;
+  endAtUtc?: string | unknown;
   date?: string;
   startTimeMmt?: string;
   endTimeMmt?: string;

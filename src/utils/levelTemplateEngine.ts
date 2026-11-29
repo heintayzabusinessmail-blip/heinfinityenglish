@@ -3,7 +3,9 @@ import {
   ClassCohort,
   ClassSession,
   LessonItem,
+  LessonPlanMode,
   Quiz,
+  SessionKind,
   SpeakingMode,
 } from '../types/hq';
 import { EmpowerStructureRow, SEED_CSV_PATHS } from '../services/starterSeedService';
@@ -13,6 +15,17 @@ import { sanitizeId } from './myanmar';
 export { formatLevelDisplayCode, isSameLevel, normalizeLevelId };
 
 export type ClassReleaseMode = 'follow_schedule' | 'open_now' | 'hidden';
+
+export interface SessionLessonAssignment {
+  kind: SessionKind;
+  lessonCode?: string;
+  lessonLevelId?: string;
+  lessonTitle?: string;
+  practiceSetId?: string;
+  studioLessonId?: string;
+  topic?: string;
+  practiceReleaseMode?: 'follow_schedule' | 'follow_session_date' | 'open_now' | 'hidden';
+}
 
 export interface LevelTemplateCounts {
   levelNumber: number;
@@ -408,6 +421,75 @@ export function getMasterPracticeSetIdsForLevel(
   return Array.from(setIds);
 }
 
+export function getAllEmpowerStructureItems(
+  allLessons: LessonItem[] = []
+): EmpowerLessonStructureItem[] {
+  if (cachedStructureItems && cachedStructureItems.length > 0) {
+    return cachedStructureItems;
+  }
+  const levels = ['A1', 'A2', 'B1', 'B1P', 'B2', 'C1'];
+  const all: EmpowerLessonStructureItem[] = [];
+  for (const lvl of levels) {
+    all.push(...getStructureItemsForLevel(lvl, allLessons));
+  }
+  return all;
+}
+
+/**
+ * Generates all valid class dates strictly between `startDate` and `endDate` (inclusive),
+ * matching `scheduleDays` (e.g. ['Mon', 'Tue']) and skipping `skipHolidayDates` and `customSkippedDates`.
+ */
+export function generateValidClassDatesInRange(params: {
+  startDate: string;
+  endDate: string;
+  scheduleDays: string[];
+  skipHolidayDates: string[];
+  customSkippedDates?: string[];
+  maxDates?: number;
+}): string[] {
+  const {
+    startDate,
+    endDate,
+    scheduleDays,
+    skipHolidayDates,
+    customSkippedDates = [],
+    maxDates = 365,
+  } = params;
+
+  if (!startDate || !endDate || endDate < startDate) return [];
+  const activeDays = scheduleDays.length > 0 ? scheduleDays : ['Mon', 'Wed'];
+  const start = new Date(`${startDate}T00:00:00Z`);
+  const end = new Date(`${endDate}T00:00:00Z`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return [];
+
+  const dayMap: Record<number, string> = {
+    0: 'Sun',
+    1: 'Mon',
+    2: 'Tue',
+    3: 'Wed',
+    4: 'Thu',
+    5: 'Fri',
+    6: 'Sat',
+  };
+
+  const skipSet = new Set<string>([...skipHolidayDates, ...customSkippedDates]);
+  const dates: string[] = [];
+  const cursor = new Date(start);
+  let safety = 0;
+
+  while (cursor <= end && dates.length < maxDates && safety < 1100) {
+    safety++;
+    const iso = cursor.toISOString().slice(0, 10);
+    const dayName = dayMap[cursor.getUTCDay()];
+    if (activeDays.includes(dayName) && !skipSet.has(iso)) {
+      dates.push(iso);
+    }
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+
+  return dates;
+}
+
 /**
  * Generates at least `neededCount` valid class dates starting on or after `startDate`,
  * matching `scheduleDays` (e.g. ['Tue', 'Thu']) and skipping both `skipHolidayDates` and `customSkippedDates`.
@@ -505,7 +587,7 @@ export function computeSkippedDatesToShiftLesson(params: {
   return toSkip;
 }
 
-function computeEndTime(startTime: string, durationMinutes: number): string {
+export function computeEndTime(startTime: string, durationMinutes: number): string {
   const [hStr, mStr] = (startTime || '19:30').split(':');
   const startTotal = (Number(hStr) || 19) * 60 + (Number(mStr) || 0);
   const endTotal = (startTotal + (Number(durationMinutes) || 60)) % (24 * 60);
@@ -522,6 +604,10 @@ export function buildAutoScheduleForLevel(params: {
   startTimeMmt: string;
   durationMinutes: number;
   startDate: string;
+  endDate?: string;
+  lessonPlanMode?: LessonPlanMode;
+  selectedLessonCodes?: string[];
+  sessionAssignments?: Record<string, SessionLessonAssignment>;
   meetingUrl?: string;
   skipHolidayDates: string[];
   customSkippedDates?: string[];
@@ -537,6 +623,10 @@ export function buildAutoScheduleForLevel(params: {
   lessonScheduleMap: Record<string, string>;
   linkedPracticeSetIds: string[];
   computedEndDate: string;
+  validDates: string[];
+  fitCount: number;
+  totalCandidateLessons: number;
+  candidateLessons: EmpowerLessonStructureItem[];
 } {
   const {
     levelId,
@@ -546,6 +636,10 @@ export function buildAutoScheduleForLevel(params: {
     startTimeMmt,
     durationMinutes,
     startDate,
+    endDate,
+    lessonPlanMode = 'empower_order',
+    selectedLessonCodes,
+    sessionAssignments = {},
     meetingUrl = '',
     skipHolidayDates,
     customSkippedDates = [],
@@ -557,6 +651,11 @@ export function buildAutoScheduleForLevel(params: {
   } = params;
 
   const rawItems = getStructureItemsForLevel(levelId, allLessons);
+  const allStructureItems = getAllEmpowerStructureItems(allLessons);
+  const structureByCode = new Map<string, EmpowerLessonStructureItem>();
+  for (const item of allStructureItems) {
+    structureByCode.set(item.lessonCode, item);
+  }
 
   // Apply custom lesson order if teacher dragged lessons to reorder
   const orderedItems = [...rawItems];
@@ -570,17 +669,27 @@ export function buildAutoScheduleForLevel(params: {
     });
   }
 
-  const scheduledCount = orderedItems.filter(
+  const candidateLessons = orderedItems.filter(
     (item) => item.countsAsClassDay || includeOptionalLessons
-  ).length;
+  );
 
-  const validDates = generateValidClassDates({
-    startDate,
-    scheduleDays,
-    skipHolidayDates,
-    customSkippedDates,
-    neededCount: scheduledCount,
-  });
+  // Determine valid class dates strictly from startDate..endDate when endDate is given
+  const validDates =
+    endDate && endDate >= startDate
+      ? generateValidClassDatesInRange({
+          startDate,
+          endDate,
+          scheduleDays,
+          skipHolidayDates,
+          customSkippedDates,
+        })
+      : generateValidClassDates({
+          startDate,
+          scheduleDays,
+          skipHolidayDates,
+          customSkippedDates,
+          neededCount: candidateLessons.length,
+        });
 
   const existingCodes = new Set(
     existingClassLessons
@@ -588,19 +697,202 @@ export function buildAutoScheduleForLevel(params: {
       .filter(Boolean)
   );
 
+  const selectedSet =
+    selectedLessonCodes && selectedLessonCodes.length > 0
+      ? new Set(selectedLessonCodes)
+      : null;
+
+  const activeEmpowerLessons = selectedSet
+    ? candidateLessons.filter((item) => selectedSet.has(item.lessonCode))
+    : candidateLessons;
+
   let dateCursor = 0;
   const lessonScheduleMap: Record<string, string> = {};
   const unitFirstDateMap = new Map<number, string>();
+  const endTimeMmt = computeEndTime(startTimeMmt, durationMinutes);
+
+  if (lessonPlanMode === 'flexible' || lessonPlanMode === 'no_lesson_link') {
+    const sessions: ClassSession[] = [];
+    const lessonItems: LessonItem[] = [];
+    const linkedPracticeSets = new Set<string>();
+    const rows: ScheduledLessonPreviewRow[] = [];
+
+    validDates.forEach((dateIso, sIdx) => {
+      const assign =
+        sessionAssignments[dateIso] ||
+        sessionAssignments[String(sIdx)] ||
+        undefined;
+
+      const matchedStructure =
+        assign?.lessonCode ? structureByCode.get(assign.lessonCode) : undefined;
+
+      const effectiveKind: SessionKind =
+        assign?.kind ||
+        (lessonPlanMode === 'no_lesson_link' ? 'custom_topic' : 'lesson');
+
+      let topic =
+        lessonPlanMode === 'no_lesson_link'
+          ? assign?.topic?.trim() || `Session ${sIdx + 1}`
+          : 'Lesson to be set';
+      let lessonCode: string | undefined;
+      let lessonLevelId: string | undefined;
+      let lessonTitle: string | undefined;
+      let practiceSetId: string | undefined;
+      let studioLessonId: string | undefined;
+
+      if (effectiveKind === 'review') {
+        topic = assign?.topic?.trim() || 'Review / Free conversation';
+      } else if (effectiveKind === 'custom_topic') {
+        topic = assign?.topic?.trim() || `Session ${sIdx + 1}`;
+      } else if (effectiveKind === 'studio_lesson' && assign?.studioLessonId) {
+        studioLessonId = assign.studioLessonId;
+        lessonTitle = assign.lessonTitle || assign.topic || 'Content Studio Lesson';
+        topic = lessonTitle;
+      } else if (matchedStructure) {
+        lessonCode = matchedStructure.lessonCode;
+        lessonLevelId = matchedStructure.levelId;
+        lessonTitle = `${matchedStructure.lessonCode} · ${matchedStructure.lessonName}`;
+        practiceSetId = matchedStructure.practiceSetId;
+        topic = lessonTitle.slice(0, 190);
+        lessonScheduleMap[lessonCode] = dateIso;
+        linkedPracticeSets.add(practiceSetId);
+
+        const deterministicId = classId
+          ? sanitizeId(`li_${classId}_${matchedStructure.lessonCode}`)
+          : sanitizeId(`li_${matchedStructure.lessonCode}`);
+
+        const li: LessonItem = {
+          id: deterministicId,
+          levelId, // Keep class levelId so level lock works even for cross-level assigned lessons
+          unitNumber: matchedStructure.unitNumber,
+          ...(classId ? { classId } : {}),
+          scope: 'class',
+          topic: matchedStructure.unitTopicLabel.slice(0, 120),
+          title: lessonTitle.slice(0, 180),
+          type: 'Quiz',
+          url: `/app/practice?set=${matchedStructure.practiceSetId}`,
+          instructions: (
+            matchedStructure.objective ||
+            `Complete lesson practice ${matchedStructure.practiceSetId}.`
+          ).slice(0, 2000),
+          releaseDate:
+            assign?.practiceReleaseMode === 'open_now'
+              ? startDate
+              : dateIso,
+          order: sIdx + 1,
+          published: assign?.practiceReleaseMode !== 'hidden',
+          lessonCode: matchedStructure.lessonCode,
+          shortLessonCode: matchedStructure.shortLessonCode,
+          lessonType: matchedStructure.lessonType,
+          countsAsClassDay: true,
+          dayNo: sIdx + 1,
+          ...(matchedStructure.objective
+            ? { objective: matchedStructure.objective.slice(0, 400) }
+            : {}),
+          ...(matchedStructure.grammar
+            ? { grammar: matchedStructure.grammar.slice(0, 400) }
+            : {}),
+          ...(matchedStructure.vocabulary
+            ? { vocabulary: matchedStructure.vocabulary.slice(0, 400) }
+            : {}),
+          ...(matchedStructure.pronunciation
+            ? { pronunciation: matchedStructure.pronunciation.slice(0, 400) }
+            : {}),
+          ...(matchedStructure.everydayEnglishOrWriting
+            ? {
+                everydayEnglishOrWriting:
+                  matchedStructure.everydayEnglishOrWriting.slice(0, 400),
+              }
+            : {}),
+          ...(matchedStructure.framework
+            ? { framework: matchedStructure.framework.slice(0, 80) }
+            : {}),
+          practiceSetId: matchedStructure.practiceSetId,
+        };
+        lessonItems.push(li);
+        rows.push({
+          scheduledDayNo: sIdx + 1,
+          structureCoreDayNo: matchedStructure.coreDayNo,
+          isOptionalCD: !matchedStructure.countsAsClassDay,
+          scheduledAsClassDay: true,
+          dateIso,
+          effectivePracticeReleaseDateIso: li.releaseDate || dateIso,
+          lessonCode: matchedStructure.lessonCode,
+          shortLessonCode: matchedStructure.shortLessonCode,
+          unitNumber: matchedStructure.unitNumber,
+          unitName: matchedStructure.unitName,
+          unitTopicLabel: matchedStructure.unitTopicLabel,
+          lessonName: matchedStructure.lessonName,
+          lessonType: matchedStructure.lessonType,
+          practiceSetId: matchedStructure.practiceSetId,
+          alreadyInClass: existingCodes.has(matchedStructure.lessonCode),
+          lessonItem: li,
+        });
+      } else if (assign?.topic) {
+        topic = assign.topic.trim().slice(0, 190);
+      }
+
+      const sessId = classId
+        ? sanitizeId(`${classId}_sess_${dateIso}_${sIdx + 1}`)
+        : sanitizeId(`wiz_sess_${dateIso}_${sIdx + 1}`);
+
+      sessions.push({
+        id: sessId,
+        classId,
+        className: className || 'New Class',
+        levelId,
+        teacherIds: [],
+        studentIds: [],
+        guardianIds: [],
+        date: dateIso,
+        startTimeMmt,
+        endTimeMmt,
+        durationHours: Number((durationMinutes / 60).toFixed(2)),
+        topic,
+        ...(lessonCode ? { lessonCode } : {}),
+        ...(lessonLevelId ? { lessonLevelId } : {}),
+        ...(lessonTitle ? { lessonTitle } : {}),
+        ...(practiceSetId ? { practiceSetId } : {}),
+        ...(studioLessonId ? { studioLessonId } : {}),
+        sessionKind: effectiveKind,
+        practiceReleaseMode: assign?.practiceReleaseMode || 'follow_session_date',
+        meetingUrl,
+        attendanceConfirmed: false,
+        status: 'Scheduled',
+      });
+    });
+
+    const computedEndDate =
+      endDate || (validDates.length > 0 ? validDates[validDates.length - 1] : startDate);
+
+    return {
+      rows,
+      sessions,
+      lessonItems,
+      lessonScheduleMap,
+      linkedPracticeSetIds: Array.from(linkedPracticeSets),
+      computedEndDate,
+      validDates,
+      fitCount: validDates.length,
+      totalCandidateLessons: candidateLessons.length,
+      candidateLessons,
+    };
+  }
+
+  // 'empower_order' mode: fill validDates in Empower order up to validDates.length
+  const activeLessonCodeSet = new Set(
+    activeEmpowerLessons.slice(0, validDates.length).map((i) => i.lessonCode)
+  );
 
   const preliminaryRows = orderedItems.map((item, idx) => {
     const isOptionalCD = !item.countsAsClassDay;
-    const scheduledAsClassDay = item.countsAsClassDay || includeOptionalLessons;
+    const isChosenForClassDay = activeLessonCodeSet.has(item.lessonCode);
     let scheduledDayNo: number | null = null;
     let dateIso: string | null = null;
 
-    if (scheduledAsClassDay) {
+    if (isChosenForClassDay && dateCursor < validDates.length) {
       scheduledDayNo = dateCursor + 1;
-      dateIso = validDates[dateCursor] || startDate;
+      dateIso = validDates[dateCursor];
       dateCursor++;
       lessonScheduleMap[item.lessonCode] = dateIso;
       if (!unitFirstDateMap.has(item.unitNumber)) {
@@ -612,7 +904,7 @@ export function buildAutoScheduleForLevel(params: {
       item,
       idx,
       isOptionalCD,
-      scheduledAsClassDay,
+      scheduledAsClassDay: Boolean(dateIso),
       scheduledDayNo,
       dateIso,
     };
@@ -641,7 +933,7 @@ export function buildAutoScheduleForLevel(params: {
         instructions: (item.objective || `Complete lesson practice ${item.practiceSetId}.`).slice(0, 2000),
         ...(effectivePracticeReleaseDateIso ? { releaseDate: effectivePracticeReleaseDateIso } : {}),
         order: idx + 1,
-        published: true,
+        published: scheduledAsClassDay,
         lessonCode: item.lessonCode,
         shortLessonCode: item.shortLessonCode,
         lessonType: item.lessonType,
@@ -679,40 +971,85 @@ export function buildAutoScheduleForLevel(params: {
     }
   );
 
-  const endTimeMmt = computeEndTime(startTimeMmt, durationMinutes);
-  const sessions: ClassSession[] = rows
-    .filter((r) => r.scheduledAsClassDay && r.dateIso)
-    .map((r, sIdx) => ({
+  const scheduledRows = rows.filter((r) => r.scheduledAsClassDay && r.dateIso);
+  const rowByDate = new Map<string, ScheduledLessonPreviewRow>();
+  for (const r of scheduledRows) {
+    if (r.dateIso) rowByDate.set(r.dateIso, r);
+  }
+
+  const sessions: ClassSession[] = validDates.map((dateIso, sIdx) => {
+    const r = rowByDate.get(dateIso);
+    if (r) {
+      return {
+        id: classId
+          ? sanitizeId(`${classId}_sess_${r.lessonCode}`)
+          : sanitizeId(`wiz_sess_${dateIso}_${sIdx + 1}`),
+        classId,
+        className: className || 'New Class',
+        levelId,
+        teacherIds: [],
+        studentIds: [],
+        guardianIds: [],
+        date: dateIso,
+        startTimeMmt,
+        endTimeMmt,
+        durationHours: Number((durationMinutes / 60).toFixed(2)),
+        topic: `${r.lessonCode} · ${r.lessonName}`.slice(0, 190),
+        lessonCode: r.lessonCode,
+        lessonLevelId: levelId,
+        lessonTitle: `${r.lessonCode} · ${r.lessonName}`.slice(0, 190),
+        practiceSetId: r.practiceSetId,
+        sessionKind: 'lesson',
+        practiceReleaseMode: 'follow_session_date',
+        meetingUrl,
+        attendanceConfirmed: false,
+        status: 'Scheduled',
+      };
+    }
+    return {
       id: classId
-        ? sanitizeId(`${classId}_sess_${r.lessonCode}`)
-        : sanitizeId(`wiz_sess_${r.dateIso}_${sIdx + 1}`),
+        ? sanitizeId(`${classId}_sess_${dateIso}_${sIdx + 1}`)
+        : sanitizeId(`wiz_sess_${dateIso}_${sIdx + 1}`),
       classId,
       className: className || 'New Class',
       levelId,
       teacherIds: [],
       studentIds: [],
       guardianIds: [],
-      date: r.dateIso!,
+      date: dateIso,
       startTimeMmt,
       endTimeMmt,
       durationHours: Number((durationMinutes / 60).toFixed(2)),
-      topic: `${r.lessonCode} · ${r.lessonName}`.slice(0, 190),
+      topic: 'Review / Free conversation',
+      sessionKind: 'review',
+      practiceReleaseMode: 'follow_session_date',
       meetingUrl,
       attendanceConfirmed: false,
       status: 'Scheduled',
-    }));
+    };
+  });
 
-  const linkedPracticeSetIds = getMasterPracticeSetIdsForLevel(levelId, allLessons, allQuizzes);
+  // Only include lessonItems and practiceSetIds for lessons assigned to this class (or all level sets if full level fits)
+  const plannedRows = scheduledRows.length > 0 ? scheduledRows : rows;
+  const linkedPracticeSetIds =
+    scheduledRows.length > 0 && scheduledRows.length < candidateLessons.length
+      ? Array.from(new Set(scheduledRows.map((r) => r.practiceSetId).filter(Boolean)))
+      : getMasterPracticeSetIdsForLevel(levelId, allLessons, allQuizzes);
+
   const computedEndDate =
-    validDates.length > 0 ? validDates[validDates.length - 1] : startDate;
+    endDate || (validDates.length > 0 ? validDates[validDates.length - 1] : startDate);
 
   return {
     rows,
     sessions,
-    lessonItems: rows.map((r) => r.lessonItem),
+    lessonItems: plannedRows.map((r) => r.lessonItem),
     lessonScheduleMap,
     linkedPracticeSetIds,
     computedEndDate,
+    validDates,
+    fitCount: validDates.length,
+    totalCandidateLessons: candidateLessons.length,
+    candidateLessons,
   };
 }
 

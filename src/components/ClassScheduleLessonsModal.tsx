@@ -1,0 +1,1387 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Calendar,
+  Check,
+  Clock,
+  GripVertical,
+  Plus,
+  RotateCcw,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import {
+  ClassCohort,
+  ClassDurationPreset,
+  ClassPriceBillingMode,
+  ClassSession,
+  ContentLessonDoc,
+  Invoice,
+  LessonItem,
+  LessonPlanMode,
+  MyanmarHoliday,
+  Quiz,
+  SessionKind,
+} from '../types/hq';
+import {
+  buildAutoScheduleForLevel,
+  EmpowerLessonStructureItem,
+  ensureEmpowerStructureLoaded,
+  formatLevelDisplayCode,
+  getAllEmpowerStructureItems,
+  getStructureItemsForLevel,
+  isSameLevel,
+  SessionLessonAssignment,
+} from '../utils/levelTemplateEngine';
+import {
+  computeEndDateForDurationMonths,
+  detectDurationPreset,
+  formatDurationSummaryLabel,
+  formatSessionLocalTime,
+} from '../utils/worldTime';
+import {
+  addExtraOrMakeupSession,
+  assignLessonOrTopicToSession,
+  rescheduleOrCancelSingleSession,
+  swapSessionLessons,
+  updateClassScheduleAndSessions,
+} from '../services/firestoreService';
+import { getMyanmarTodayIso } from '../utils/myanmar';
+
+const DAYS_OF_WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+export const DURATION_PRESET_OPTIONS: Array<{
+  id: ClassDurationPreset;
+  label: string;
+  months: 1 | 2 | 3 | 6 | null;
+}> = [
+  { id: '1m', label: '1 month', months: 1 },
+  { id: '2m', label: '2 months', months: 2 },
+  { id: '3m', label: '3 months', months: 3 },
+  { id: '6m', label: '6 months', months: 6 },
+  { id: 'custom', label: 'Custom', months: null },
+];
+
+export function SessionSetLessonModal({
+  open,
+  sessionLabel,
+  defaultLevelId,
+  initialAssignment,
+  allLessons = [],
+  contentStudioLessons = [],
+  onClose,
+  onSelect,
+}: {
+  open: boolean;
+  sessionLabel: string;
+  defaultLevelId: string;
+  initialAssignment?: SessionLessonAssignment;
+  allLessons?: LessonItem[];
+  contentStudioLessons?: ContentLessonDoc[];
+  onClose: () => void;
+  onSelect: (assignment: SessionLessonAssignment) => void;
+}) {
+  const [kind, setKind] = useState<SessionKind>(initialAssignment?.kind || 'lesson');
+  const [levelFilter, setLevelFilter] = useState<string>(
+    initialAssignment?.lessonLevelId || defaultLevelId || 'ALL'
+  );
+  const [unitFilter, setUnitFilter] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedLessonCode, setSelectedLessonCode] = useState<string>(
+    initialAssignment?.lessonCode || ''
+  );
+  const [customTopic, setCustomTopic] = useState<string>(
+    initialAssignment?.topic && initialAssignment.topic !== 'Lesson to be set'
+      ? initialAssignment.topic
+      : ''
+  );
+  const [selectedStudioId, setSelectedStudioId] = useState<string>(
+    initialAssignment?.studioLessonId || contentStudioLessons[0]?.id || ''
+  );
+  const [practiceReleaseMode, setPracticeReleaseMode] = useState<
+    'follow_session_date' | 'open_now' | 'hidden'
+  >(
+    initialAssignment?.practiceReleaseMode === 'open_now' ||
+      initialAssignment?.practiceReleaseMode === 'hidden'
+      ? initialAssignment.practiceReleaseMode
+      : 'follow_session_date'
+  );
+  const [structureTick, setStructureTick] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    ensureEmpowerStructureLoaded().then(() => setStructureTick((t) => t + 1));
+  }, [open]);
+
+  const allEmpowerItems = useMemo(
+    () => getAllEmpowerStructureItems(allLessons),
+    [allLessons, structureTick]
+  );
+
+  const filteredEmpowerItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allEmpowerItems.filter((item) => {
+      if (levelFilter !== 'ALL' && !isSameLevel(item.levelId, levelFilter)) return false;
+      if (unitFilter !== 'ALL' && String(item.unitNumber) !== unitFilter) return false;
+      if (!q) return true;
+      return (
+        item.lessonCode.toLowerCase().includes(q) ||
+        item.shortLessonCode.toLowerCase().includes(q) ||
+        item.lessonName.toLowerCase().includes(q) ||
+        item.unitName.toLowerCase().includes(q) ||
+        item.grammar.toLowerCase().includes(q) ||
+        item.vocabulary.toLowerCase().includes(q)
+      );
+    });
+  }, [allEmpowerItems, levelFilter, unitFilter, searchQuery]);
+
+  const availableUnits = useMemo(() => {
+    const units = new Map<number, string>();
+    for (const item of allEmpowerItems) {
+      if (levelFilter === 'ALL' || isSameLevel(item.levelId, levelFilter)) {
+        if (!units.has(item.unitNumber)) {
+          units.set(item.unitNumber, item.unitTopicLabel);
+        }
+      }
+    }
+    return Array.from(units.entries()).sort((a, b) => a[0] - b[0]);
+  }, [allEmpowerItems, levelFilter]);
+
+  if (!open) return null;
+
+  const handleConfirm = () => {
+    if (kind === 'lesson') {
+      const chosen = allEmpowerItems.find((i) => i.lessonCode === selectedLessonCode);
+      if (!chosen) return;
+      onSelect({
+        kind: 'lesson',
+        lessonCode: chosen.lessonCode,
+        lessonLevelId: chosen.levelId,
+        lessonTitle: `${chosen.lessonCode} · ${chosen.lessonName}`,
+        practiceSetId: chosen.practiceSetId,
+        topic: `${chosen.lessonCode} · ${chosen.lessonName}`,
+        practiceReleaseMode,
+      });
+      onClose();
+      return;
+    }
+    if (kind === 'studio_lesson') {
+      const st = contentStudioLessons.find((c) => c.id === selectedStudioId);
+      onSelect({
+        kind: 'studio_lesson',
+        studioLessonId: st?.id || selectedStudioId || 'studio_custom',
+        lessonTitle: st ? `${st.levelId} U${st.unitNumber} · ${st.title}` : customTopic || 'Content Studio Lesson',
+        topic: st ? `${st.levelId} U${st.unitNumber} · ${st.title}` : customTopic || 'Content Studio Lesson',
+        practiceReleaseMode,
+      });
+      onClose();
+      return;
+    }
+    if (kind === 'review') {
+      onSelect({
+        kind: 'review',
+        topic: customTopic.trim() || 'Review / Free conversation',
+        practiceReleaseMode,
+      });
+      onClose();
+      return;
+    }
+    onSelect({
+      kind: 'custom_topic',
+      topic: customTopic.trim() || 'Custom topic',
+      practiceReleaseMode,
+    });
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-3 md:p-5 backdrop-blur-[1px]">
+      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl border border-black/10">
+        <div className="flex items-center justify-between border-b border-black/10 bg-[#FFF2EC] px-5 py-4">
+          <div>
+            <h3 className="font-display text-base font-bold text-[#1F1A1C]">
+              Set Lesson or Topic · {sessionLabel}
+            </h3>
+            <p className="text-xs text-[#1F1A1C]/70">
+              Pick any Empower lesson (any unit, any level A1–C1), a custom topic, Content Studio lesson, or Review / Free conversation.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 text-[#1F1A1C] cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {/* Mode Tabs */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {[
+              { id: 'lesson', label: 'Empower Lesson (A1–C1)' },
+              { id: 'custom_topic', label: 'Custom Topic' },
+              { id: 'review', label: 'Review / Free Conversation' },
+              { id: 'studio_lesson', label: 'Content Studio Lesson' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setKind(tab.id as SessionKind)}
+                className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition cursor-pointer ${
+                  kind === tab.id
+                    ? 'border-[#8A1F31] bg-[#8A1F31] text-white'
+                    : 'border-black/15 bg-white text-[#1F1A1C] hover:bg-[#FFF2EC]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {kind === 'lesson' && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="text-[11px] font-bold text-[#1F1A1C]/70">Level (A1–C1)</label>
+                  <select
+                    value={levelFilter}
+                    onChange={(e) => {
+                      setLevelFilter(e.target.value);
+                      setUnitFilter('ALL');
+                    }}
+                    className="mt-1 w-full rounded-xl border border-black/15 px-3 py-2 text-xs font-bold"
+                  >
+                    <option value="ALL">All 6 Levels (A1–C1)</option>
+                    <option value="A1">A1 Starter</option>
+                    <option value="A2">A2 Elementary</option>
+                    <option value="B1">B1 Pre-Intermediate</option>
+                    <option value="B1P">B1+ Intermediate</option>
+                    <option value="B2">B2 Upper-Intermediate</option>
+                    <option value="C1">C1 Advanced</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-[#1F1A1C]/70">Unit</label>
+                  <select
+                    value={unitFilter}
+                    onChange={(e) => setUnitFilter(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-black/15 px-3 py-2 text-xs font-semibold"
+                  >
+                    <option value="ALL">All Units</option>
+                    {availableUnits.map(([uNum, uLabel]) => (
+                      <option key={uNum} value={String(uNum)}>
+                        {uLabel}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-[#1F1A1C]/70">Search Lesson</label>
+                  <div className="relative mt-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[#1F1A1C]/45" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Code, title, grammar..."
+                      className="w-full rounded-xl border border-black/15 pl-8 pr-3 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="max-h-64 overflow-y-auto divide-y divide-black/5 rounded-2xl border border-black/10">
+                {filteredEmpowerItems.length === 0 ? (
+                  <p className="p-4 text-xs text-[#1F1A1C]/60">No matching Empower lessons found.</p>
+                ) : (
+                  filteredEmpowerItems.map((item) => {
+                    const active = selectedLessonCode === item.lessonCode;
+                    return (
+                      <button
+                        key={item.lessonCode}
+                        type="button"
+                        onClick={() => setSelectedLessonCode(item.lessonCode)}
+                        className={`flex w-full items-start justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition cursor-pointer ${
+                          active
+                            ? 'bg-[#FFF2EC] border-l-4 border-l-[#8A1F31]'
+                            : 'hover:bg-black/[0.02]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-[#8A1F31]/10 px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#8A1F31]">
+                              {item.lessonCode}
+                            </span>
+                            <span className="font-bold text-[#1F1A1C]">{item.lessonName}</span>
+                            <span className="text-[11px] text-[#1F1A1C]/60">
+                              ({item.unitTopicLabel})
+                            </span>
+                          </div>
+                          {(item.grammar || item.vocabulary || item.objective) && (
+                            <p className="mt-0.5 text-[11px] text-[#1F1A1C]/65 truncate">
+                              {[item.grammar, item.vocabulary, item.objective]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          )}
+                        </div>
+                        <span className="shrink-0 font-mono text-[10px] font-semibold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md">
+                          {item.practiceSetId}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="rounded-xl border border-black/10 bg-[#FFF2EC]/40 p-3 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#1F1A1C]">
+                  Linked Practice Release for Students:
+                </span>
+                <select
+                  value={practiceReleaseMode}
+                  onChange={(e) =>
+                    setPracticeReleaseMode(
+                      e.target.value as 'follow_session_date' | 'open_now' | 'hidden'
+                    )
+                  }
+                  className="rounded-xl border border-black/15 bg-white px-3 py-1.5 text-xs font-semibold"
+                >
+                  <option value="follow_session_date">Opens on this session&apos;s date</option>
+                  <option value="open_now">Open now (unlocked immediately)</option>
+                  <option value="hidden">Hidden</option>
+                </select>
+              </div>
+            </div>
+          )}
+
+          {kind === 'custom_topic' && (
+            <div className="space-y-3 rounded-2xl border border-black/10 bg-[#FFF2EC]/30 p-4">
+              <label className="text-xs font-bold text-[#1F1A1C]">
+                Custom Session Topic *
+              </label>
+              <input
+                type="text"
+                value={customTopic}
+                onChange={(e) => setCustomTopic(e.target.value)}
+                placeholder="e.g. Job interview practice, Business email writing, Speaking fluency..."
+                className="w-full rounded-xl border border-black/15 bg-white px-3.5 py-2.5 text-sm font-medium"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'Job interview practice',
+                  'Speaking & pronunciation coaching',
+                  'Grammar clinic & Q&A',
+                  'Business communication & emails',
+                  'Exam preparation workshop',
+                ].map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    onClick={() => setCustomTopic(suggestion)}
+                    className="rounded-lg border border-black/10 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#8A1F31] hover:bg-[#FFF2EC] cursor-pointer"
+                  >
+                    + {suggestion}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {kind === 'review' && (
+            <div className="space-y-3 rounded-2xl border border-black/10 bg-[#FFF2EC]/30 p-4">
+              <label className="text-xs font-bold text-[#1F1A1C]">
+                Review / Free Conversation Topic Label
+              </label>
+              <input
+                type="text"
+                value={customTopic || 'Review / Free conversation'}
+                onChange={(e) => setCustomTopic(e.target.value)}
+                className="w-full rounded-xl border border-black/15 bg-white px-3.5 py-2.5 text-sm font-medium"
+              />
+              <p className="text-xs text-[#1F1A1C]/65">
+                Marks this session as a review or free conversation day without linking a mandatory practice test.
+              </p>
+            </div>
+          )}
+
+          {kind === 'studio_lesson' && (
+            <div className="space-y-3 rounded-2xl border border-black/10 bg-[#FFF2EC]/30 p-4">
+              {contentStudioLessons.length > 0 ? (
+                <>
+                  <label className="text-xs font-bold text-[#1F1A1C]">
+                    Pick Content Studio Lesson
+                  </label>
+                  <select
+                    value={selectedStudioId}
+                    onChange={(e) => setSelectedStudioId(e.target.value)}
+                    className="w-full rounded-xl border border-black/15 bg-white px-3.5 py-2.5 text-sm"
+                  >
+                    {contentStudioLessons.map((cl) => (
+                      <option key={cl.id} value={cl.id}>
+                        {cl.levelId} U{cl.unitNumber} · {cl.title}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              ) : (
+                <>
+                  <label className="text-xs font-bold text-[#1F1A1C]">
+                    Content Studio Lesson Title
+                  </label>
+                  <input
+                    type="text"
+                    value={customTopic}
+                    onChange={(e) => setCustomTopic(e.target.value)}
+                    placeholder="e.g. Custom Studio Lesson: Narrative Tenses"
+                    className="w-full rounded-xl border border-black/15 bg-white px-3.5 py-2.5 text-sm"
+                  />
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-black/10 bg-white px-5 py-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl border border-black/15 px-4 py-2 text-xs font-bold text-[#1F1A1C] hover:bg-black/5 cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={kind === 'lesson' && !selectedLessonCode}
+            onClick={handleConfirm}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#8A1F31] px-5 py-2 text-xs font-bold text-white hover:bg-[#701827] disabled:opacity-40 cursor-pointer"
+          >
+            <Check className="h-4 w-4" />
+            Save Session Lesson
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function EditClassScheduleAndLessonsModal({
+  open,
+  cohort,
+  existingSessions,
+  existingClassLessons,
+  allLessons,
+  allQuizzes,
+  contentStudioLessons = [],
+  holidays,
+  unpaidInvoices = [],
+  actor,
+  onClose,
+  onUpdated,
+}: {
+  open: boolean;
+  cohort: ClassCohort | null;
+  existingSessions: ClassSession[];
+  existingClassLessons: LessonItem[];
+  allLessons: LessonItem[];
+  allQuizzes: Quiz[];
+  contentStudioLessons?: ContentLessonDoc[];
+  holidays: MyanmarHoliday[];
+  unpaidInvoices?: Invoice[];
+  actor: { uid: string; email: string; role: string };
+  onClose: () => void;
+  onUpdated?: () => void;
+}) {
+  const [startDate, setStartDate] = useState(cohort?.startDate || '2026-12-01');
+  const [endDate, setEndDate] = useState(cohort?.endDate || '2027-02-28');
+  const [durationPreset, setDurationPreset] = useState<ClassDurationPreset>(
+    cohort?.durationPreset ||
+      (cohort ? detectDurationPreset(cohort.startDate, cohort.endDate) : '3m')
+  );
+  const [scheduleDays, setScheduleDays] = useState<string[]>(
+    cohort?.scheduleDays || ['Mon', 'Tue']
+  );
+  const [scheduleTimeMmt, setScheduleTimeMmt] = useState(
+    cohort?.scheduleTimeMmt || '19:00'
+  );
+  const [durationMinutes, setDurationMinutes] = useState(
+    cohort?.durationMinutes || 90
+  );
+  const [lessonPlanMode, setLessonPlanMode] = useState<LessonPlanMode>(
+    cohort?.lessonPlanMode || (cohort?.type === '1-on-1' ? 'flexible' : 'empower_order')
+  );
+  const [selectedLessonCodes, setSelectedLessonCodes] = useState<string[]>(
+    cohort?.selectedLessonCodes || []
+  );
+  const [priceMmk, setPriceMmk] = useState<number>(cohort?.priceMmk || 0);
+  const [priceBillingMode, setPriceBillingMode] = useState<ClassPriceBillingMode>(
+    cohort?.priceBillingMode || 'per_course'
+  );
+  const [joinCodeExpiresAt, setJoinCodeExpiresAt] = useState(
+    cohort?.joinCodeExpiresAt || cohort?.endDate || '2027-02-28'
+  );
+  const [updateUnpaidInvoicesChoice, setUpdateUnpaidInvoicesChoice] = useState(false);
+  const [confirmShortenRemove, setConfirmShortenRemove] = useState(false);
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [statusBanner, setStatusBanner] = useState('');
+
+  // Per-session modal & drag-and-drop state
+  const [pickerSession, setPickerSession] = useState<ClassSession | null>(null);
+  const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
+
+  // Add extra / make-up session state
+  const [extraDate, setExtraDate] = useState('');
+  const [extraTimeMmt, setExtraTimeMmt] = useState(cohort?.scheduleTimeMmt || '19:00');
+  const [extraIsMakeup, setExtraIsMakeup] = useState(false);
+  const [extraTopic, setExtraTopic] = useState('');
+  const [addingExtra, setAddingExtra] = useState(false);
+  const [structureTick, setStructureTick] = useState(0);
+
+  useEffect(() => {
+    if (!open || !cohort) return;
+    ensureEmpowerStructureLoaded().then(() => setStructureTick((t) => t + 1));
+    setStartDate(cohort.startDate);
+    setEndDate(cohort.endDate);
+    setDurationPreset(
+      cohort.durationPreset || detectDurationPreset(cohort.startDate, cohort.endDate)
+    );
+    setScheduleDays(cohort.scheduleDays || ['Mon', 'Tue']);
+    setScheduleTimeMmt(cohort.scheduleTimeMmt || '19:00');
+    setDurationMinutes(cohort.durationMinutes || 90);
+    setLessonPlanMode(
+      cohort.lessonPlanMode || (cohort.type === '1-on-1' ? 'flexible' : 'empower_order')
+    );
+    setSelectedLessonCodes(cohort.selectedLessonCodes || []);
+    setPriceMmk(cohort.priceMmk || 0);
+    setPriceBillingMode(cohort.priceBillingMode || 'per_course');
+    setJoinCodeExpiresAt(cohort.joinCodeExpiresAt || cohort.endDate);
+    setConfirmShortenRemove(false);
+    setStatusBanner('');
+  }, [open, cohort]);
+
+  const classSessions = useMemo(
+    () =>
+      existingSessions
+        .filter((s) => s.classId === cohort?.id)
+        .sort((a, b) => a.date.localeCompare(b.date)),
+    [existingSessions, cohort?.id]
+  );
+
+  const skipHolidayDates = useMemo(() => holidays.map((h) => h.date), [holidays]);
+
+  const previewBuilt = useMemo(() => {
+    if (!cohort) return null;
+    return buildAutoScheduleForLevel({
+      levelId: cohort.levelId,
+      classId: cohort.id,
+      className: cohort.name,
+      scheduleDays,
+      startTimeMmt: scheduleTimeMmt,
+      durationMinutes,
+      startDate,
+      endDate,
+      lessonPlanMode,
+      selectedLessonCodes: selectedLessonCodes.length > 0 ? selectedLessonCodes : undefined,
+      meetingUrl: cohort.meetingUrl || '',
+      skipHolidayDates,
+      customSkippedDates: cohort.skippedDates || [],
+      includeOptionalLessons: cohort.includeOptionalLessons ?? true,
+      allLessons,
+      allQuizzes,
+      existingClassLessons,
+    });
+  }, [
+    cohort,
+    scheduleDays,
+    scheduleTimeMmt,
+    durationMinutes,
+    startDate,
+    endDate,
+    lessonPlanMode,
+    selectedLessonCodes,
+    skipHolidayDates,
+    allLessons,
+    allQuizzes,
+    existingClassLessons,
+    structureTick,
+  ]);
+
+  const levelStructureItems = useMemo(
+    () => (cohort ? getStructureItemsForLevel(cohort.levelId, allLessons) : []),
+    [cohort, allLessons, structureTick]
+  );
+
+  const todayIso = getMyanmarTodayIso();
+  const futureSessionsToBeRemovedCount = useMemo(() => {
+    if (!previewBuilt) return 0;
+    const targetDates = new Set(previewBuilt.validDates);
+    return classSessions.filter(
+      (s) =>
+        !(s.date < todayIso || s.status === 'Completed' || s.attendanceConfirmed) &&
+        !targetDates.has(s.date) &&
+        !(s.isMakeup && s.date >= startDate && s.date <= endDate)
+    ).length;
+  }, [previewBuilt, classSessions, todayIso, startDate, endDate]);
+
+  const classUnpaidInvoices = useMemo(
+    () =>
+      unpaidInvoices.filter(
+        (inv) =>
+          inv.classId === cohort?.id &&
+          inv.status === 'Unpaid' &&
+          (inv.paidAmountMmk || 0) === 0
+      ),
+    [unpaidInvoices, cohort?.id]
+  );
+
+  if (!open || !cohort) return null;
+
+  const durationSummaryLabel = formatDurationSummaryLabel(
+    startDate,
+    endDate,
+    durationPreset
+  );
+
+  const handleSelectDurationPreset = (preset: ClassDurationPreset, months: 1 | 2 | 3 | 6 | null) => {
+    setDurationPreset(preset);
+    if (months !== null) {
+      const computed = computeEndDateForDurationMonths(startDate, months);
+      setEndDate(computed);
+      setJoinCodeExpiresAt(computed);
+      setConfirmShortenRemove(false);
+    }
+  };
+
+  const handleSaveSchedule = async () => {
+    if (futureSessionsToBeRemovedCount > 0 && !confirmShortenRemove) {
+      setConfirmShortenRemove(true);
+      return;
+    }
+    setSavingSchedule(true);
+    try {
+      const res = await updateClassScheduleAndSessions({
+        cohort,
+        newStartDate: startDate,
+        newEndDate: endDate,
+        durationPreset,
+        scheduleDays,
+        scheduleTimeMmt,
+        durationMinutes,
+        lessonPlanMode,
+        selectedLessonCodes: selectedLessonCodes.length > 0 ? selectedLessonCodes : undefined,
+        priceMmk,
+        priceBillingMode,
+        joinCodeExpiresAt,
+        updateUnpaidInvoices: updateUnpaidInvoicesChoice,
+        existingSessions: classSessions,
+        existingClassLessons,
+        skipHolidayDates,
+        customSkippedDates: cohort.skippedDates || [],
+        allLessons,
+        allQuizzes,
+        actor,
+      });
+      setConfirmShortenRemove(false);
+      setStatusBanner(
+        `Saved schedule ✓ (${res.finalSessions.length} sessions · +${res.addedCount} added, -${res.removedCount} removed${
+          res.updatedInvoicesCount > 0 ? ` · ${res.updatedInvoicesCount} unpaid invoice(s) updated` : ''
+        })`
+      );
+      onUpdated?.();
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-3 md:p-5 backdrop-blur-[1px]">
+      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl bg-[#FFF2EC] shadow-2xl border border-black/10">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 border-b border-black/10 bg-white px-5 py-4">
+          <div>
+            <h2 className="font-display text-lg font-bold text-[#1F1A1C]">
+              Edit Schedule &amp; Lessons · {cohort.name}
+            </h2>
+            <p className="text-xs text-[#1F1A1C]/65">
+              You decide the start date, end date, and what is taught in each session. Past sessions, attendance, and results are never changed.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-10 w-10 items-center justify-center rounded-xl hover:bg-black/5 text-[#1F1A1C] cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {statusBanner && (
+            <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-bold text-emerald-900 flex items-center justify-between">
+              <span>{statusBanner}</span>
+              <button
+                type="button"
+                onClick={() => setStatusBanner('')}
+                className="text-emerald-700 hover:underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {/* 1. Manual Start & End Date + Quick Duration Buttons */}
+          <div className="rounded-2xl bg-white p-5 border border-black/5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#1F1A1C]">
+                  1. Course Dates, Duration &amp; Weekly Days
+                </h3>
+                <p className="text-xs text-[#1F1A1C]/65">
+                  Pick a quick duration or type your own start and end dates. Sessions are created ONLY between your start and end date.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {DURATION_PRESET_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectDurationPreset(opt.id, opt.months)}
+                    className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                      durationPreset === opt.id
+                        ? 'border-[#8A1F31] bg-[#8A1F31] text-white'
+                        : 'border-black/15 bg-white text-[#1F1A1C] hover:bg-[#FFF2EC]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div>
+                <label className="text-xs font-bold text-[#1F1A1C]">Start Date</label>
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => {
+                    const nextStart = e.target.value;
+                    setStartDate(nextStart);
+                    const matchedOpt = DURATION_PRESET_OPTIONS.find((o) => o.id === durationPreset);
+                    if (matchedOpt?.months) {
+                      const nextEnd = computeEndDateForDurationMonths(nextStart, matchedOpt.months);
+                      setEndDate(nextEnd);
+                      setJoinCodeExpiresAt(nextEnd);
+                    }
+                    setConfirmShortenRemove(false);
+                  }}
+                  className="mt-1 w-full rounded-xl border border-black/15 px-3 py-2 text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#1F1A1C]">End Date (you decide)</label>
+                <input
+                  type="date"
+                  value={endDate}
+                  min={startDate}
+                  onChange={(e) => {
+                    const nextEnd = e.target.value;
+                    setEndDate(nextEnd);
+                    setDurationPreset(detectDurationPreset(startDate, nextEnd));
+                    setJoinCodeExpiresAt(nextEnd);
+                    setConfirmShortenRemove(false);
+                  }}
+                  className="mt-1 w-full rounded-xl border border-black/15 px-3 py-2 text-sm font-semibold"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#1F1A1C]">Time (MMT · Yangon)</label>
+                <input
+                  type="time"
+                  value={scheduleTimeMmt}
+                  onChange={(e) => setScheduleTimeMmt(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-black/15 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#1F1A1C]">Length (mins)</label>
+                <input
+                  type="number"
+                  min={30}
+                  max={240}
+                  step={15}
+                  value={durationMinutes}
+                  onChange={(e) => setDurationMinutes(Number(e.target.value) || 60)}
+                  className="mt-1 w-full rounded-xl border border-black/15 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#1F1A1C]">Join Code Valid Until</label>
+                <input
+                  type="date"
+                  value={joinCodeExpiresAt}
+                  onChange={(e) => setJoinCodeExpiresAt(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-black/15 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-bold text-[#1F1A1C] mr-1">Class Days:</span>
+                {DAYS_OF_WEEK.map((day) => (
+                  <button
+                    key={day}
+                    type="button"
+                    onClick={() => {
+                      setScheduleDays((prev) =>
+                        prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]
+                      );
+                      setConfirmShortenRemove(false);
+                    }}
+                    className={`min-h-[36px] min-w-[48px] rounded-xl border text-xs font-bold transition cursor-pointer ${
+                      scheduleDays.includes(day)
+                        ? 'border-[#8A1F31] bg-[#8A1F31] text-white'
+                        : 'border-black/15 bg-white text-[#1F1A1C] hover:bg-[#FFF2EC]'
+                    }`}
+                  >
+                    {day}
+                  </button>
+                ))}
+              </div>
+
+              {/* Prominent Summary Line */}
+              <div className="rounded-xl bg-[#FFF2EC] border border-[#8A1F31]/25 px-3.5 py-2 text-xs font-bold text-[#8A1F31]">
+                This class has {previewBuilt?.validDates.length || 0} sessions (
+                {scheduleDays.join(' & ')}, {durationSummaryLabel})
+              </div>
+            </div>
+
+            {/* First 5 and Last 5 session dates preview */}
+            {previewBuilt && previewBuilt.validDates.length > 0 && (
+              <div className="rounded-xl border border-black/10 bg-[#FFF2EC]/40 px-3.5 py-2.5 text-[11px] text-[#1F1A1C]/80 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong>First {Math.min(5, previewBuilt.validDates.length)}:</strong>{' '}
+                  <span className="font-mono">
+                    {previewBuilt.validDates.slice(0, 5).join(', ')}
+                  </span>
+                </div>
+                {previewBuilt.validDates.length > 5 && (
+                  <div>
+                    <strong>Last {Math.min(5, previewBuilt.validDates.length)}:</strong>{' '}
+                    <span className="font-mono">
+                      {previewBuilt.validDates.slice(-5).join(', ')}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Course Fee & Billing Mode */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 border-t border-black/10 pt-3">
+              <div>
+                <label className="text-xs font-bold text-[#1F1A1C]">
+                  Fee Billing Mode
+                </label>
+                <select
+                  value={priceBillingMode}
+                  onChange={(e) =>
+                    setPriceBillingMode(e.target.value as ClassPriceBillingMode)
+                  }
+                  className="mt-1 w-full rounded-xl border border-black/15 px-3 py-2 text-xs font-bold"
+                >
+                  <option value="per_course">
+                    Per course (e.g. {durationSummaryLabel} total)
+                  </option>
+                  <option value="monthly">Monthly</option>
+                  <option value="per_session">Per session / hour</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-bold text-[#1F1A1C]">
+                  Fee Amount (MMK)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={5000}
+                  value={priceMmk}
+                  onChange={(e) => setPriceMmk(Number(e.target.value) || 0)}
+                  className="mt-1 w-full rounded-xl border border-black/15 px-3 py-2 text-xs font-bold"
+                />
+              </div>
+              {classUnpaidInvoices.length > 0 && (
+                <div className="flex items-center justify-between rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 mt-4">
+                  <div>
+                    <p className="text-xs font-bold text-amber-950">
+                      Update unpaid invoices? ({classUnpaidInvoices.length})
+                    </p>
+                    <p className="text-[10px] text-amber-900">
+                      Sync unpaid invoice dates &amp; fee
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={updateUnpaidInvoicesChoice}
+                    onChange={(e) => setUpdateUnpaidInvoicesChoice(e.target.checked)}
+                    className="h-4 w-4 accent-[#8A1F31]"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Lesson Plan Mode Selector */}
+            <div className="border-t border-black/10 pt-3 space-y-2.5">
+              <label className="text-xs font-bold text-[#1F1A1C]">
+                2. Lesson Plan Mode (Per Class)
+              </label>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                {[
+                  {
+                    id: 'empower_order',
+                    title: 'Follow Empower order',
+                    desc: 'Fill sessions in Empower order. Pick which lessons/units to include if not all fit.',
+                  },
+                  {
+                    id: 'flexible',
+                    title: 'Flexible (default for 1-on-1)',
+                    desc: 'Sessions start empty or keep custom picks. Pick any lesson (A1–C1) or topic per session.',
+                  },
+                  {
+                    id: 'no_lesson_link',
+                    title: 'No lesson link',
+                    desc: 'Live sessions with a custom topic typed by you.',
+                  },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setLessonPlanMode(m.id as LessonPlanMode)}
+                    className={`rounded-2xl border p-3 text-left transition cursor-pointer ${
+                      lessonPlanMode === m.id
+                        ? 'border-[#8A1F31] bg-[#FFF2EC] ring-2 ring-[#8A1F31]/20'
+                        : 'border-black/10 bg-white hover:bg-black/[0.02]'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-[#1F1A1C]">{m.title}</p>
+                    <p className="mt-0.5 text-[11px] text-[#1F1A1C]/65">{m.desc}</p>
+                  </button>
+                ))}
+              </div>
+
+              {lessonPlanMode === 'empower_order' &&
+                previewBuilt &&
+                previewBuilt.fitCount < levelStructureItems.length && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-amber-950">
+                        {previewBuilt.fitCount} of {levelStructureItems.length} lessons fit — choose which ones ({selectedLessonCodes.length || previewBuilt.fitCount} selected)
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedLessonCodes(
+                              levelStructureItems
+                                .slice(0, previewBuilt.fitCount)
+                                .map((i) => i.lessonCode)
+                            )
+                          }
+                          className="rounded-lg bg-white border border-amber-300 px-2.5 py-1 text-[11px] font-bold text-amber-950 cursor-pointer"
+                        >
+                          Select first {previewBuilt.fitCount}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedLessonCodes(
+                              levelStructureItems
+                                .filter((i) => i.countsAsClassDay)
+                                .slice(0, previewBuilt.fitCount)
+                                .map((i) => i.lessonCode)
+                            )
+                          }
+                          className="rounded-lg bg-white border border-amber-300 px-2.5 py-1 text-[11px] font-bold text-amber-950 cursor-pointer"
+                        >
+                          Core A/B lessons only
+                        </button>
+                      </div>
+                    </div>
+                    <div className="max-h-36 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 pt-1">
+                      {levelStructureItems.map((item) => {
+                        const checked =
+                          selectedLessonCodes.length > 0
+                            ? selectedLessonCodes.includes(item.lessonCode)
+                            : previewBuilt.sessions.some((s) => s.lessonCode === item.lessonCode);
+                        return (
+                          <label
+                            key={item.lessonCode}
+                            className="flex items-center gap-1.5 rounded-lg bg-white border border-black/10 px-2 py-1 text-[11px] cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                const current =
+                                  selectedLessonCodes.length > 0
+                                    ? selectedLessonCodes
+                                    : levelStructureItems
+                                        .slice(0, previewBuilt.fitCount)
+                                        .map((i) => i.lessonCode);
+                                setSelectedLessonCodes(
+                                  current.includes(item.lessonCode)
+                                    ? current.filter((c) => c !== item.lessonCode)
+                                    : [...current, item.lessonCode]
+                                );
+                              }}
+                              className="accent-[#8A1F31]"
+                            />
+                            <span className="truncate font-medium">
+                              <strong>{item.shortLessonCode}</strong> {item.lessonName}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+            </div>
+
+            {/* Confirmation prompt before shortening and removing future sessions */}
+            {confirmShortenRemove && futureSessionsToBeRemovedCount > 0 && (
+              <div className="rounded-2xl border-2 border-red-300 bg-red-50 p-4 space-y-2">
+                <div className="flex items-center gap-2 text-red-900 font-bold text-xs">
+                  <AlertTriangle className="h-4 w-4 text-red-700 shrink-0" />
+                  <span>
+                    Shortening or changing dates will remove {futureSessionsToBeRemovedCount} future session(s) outside {startDate} – {endDate}. Past sessions, attendance, and results are never changed.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveSchedule()}
+                    disabled={savingSchedule}
+                    className="rounded-xl bg-red-700 px-4 py-2 text-xs font-bold text-white hover:bg-red-800 cursor-pointer"
+                  >
+                    Yes, remove {futureSessionsToBeRemovedCount} future session(s) &amp; save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmShortenRemove(false)}
+                    className="rounded-xl border border-black/15 bg-white px-3.5 py-2 text-xs font-bold text-[#1F1A1C] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={savingSchedule}
+                onClick={() => void handleSaveSchedule()}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#8A1F31] px-5 py-2 text-xs font-bold text-white hover:bg-[#701827] disabled:opacity-40 cursor-pointer"
+              >
+                <Sparkles className="h-4 w-4" />
+                {savingSchedule
+                  ? 'Updating schedule...'
+                  : 'Apply Schedule & Date Changes'}
+              </button>
+            </div>
+          </div>
+
+          {/* 3. Live Sessions & Per-Session "Set lesson" + Drag-and-Drop + Move/Cancel */}
+          <div className="rounded-2xl bg-white p-5 border border-black/5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-[#1F1A1C]">
+                  3. Class Sessions ({classSessions.length}) — Click &ldquo;Set lesson&rdquo; or Drag to Swap Lessons
+                </h3>
+                <p className="text-xs text-[#1F1A1C]/65">
+                  You can set or change the lesson for any session any time (even after class), move or cancel a single session, or add a make-up class.
+                </p>
+              </div>
+            </div>
+
+            <div className="max-h-80 overflow-y-auto divide-y divide-black/5 rounded-2xl border border-black/10">
+              {classSessions.length === 0 ? (
+                <p className="p-4 text-xs text-[#1F1A1C]/60">
+                  No sessions saved yet. Click &ldquo;Apply Schedule &amp; Date Changes&rdquo; above to generate sessions between {startDate} and {endDate}.
+                </p>
+              ) : (
+                classSessions.map((sess, idx) => {
+                  const isCancelled = sess.status === 'Cancelled';
+                  const isUnset =
+                    !sess.lessonCode &&
+                    (!sess.topic || sess.topic === 'Lesson to be set');
+                  return (
+                    <div
+                      key={sess.id}
+                      draggable
+                      onDragStart={() => setDraggedSessionId(sess.id)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={async () => {
+                        if (!draggedSessionId || draggedSessionId === sess.id) return;
+                        const sourceSess = classSessions.find((s) => s.id === draggedSessionId);
+                        setDraggedSessionId(null);
+                        if (!sourceSess) return;
+                        await swapSessionLessons({
+                          sessionA: sourceSess,
+                          sessionB: sess,
+                          cohort,
+                          actor,
+                        });
+                        setStatusBanner(
+                          `Swapped lessons between ${sourceSess.date} and ${sess.date} ✓`
+                        );
+                        onUpdated?.();
+                      }}
+                      className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs transition ${
+                        isCancelled
+                          ? 'bg-red-50/40 text-[#1F1A1C]/50 line-through'
+                          : 'hover:bg-[#FFF2EC]/40'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="inline-flex items-center gap-1 font-bold text-[#8A1F31] w-14 cursor-grab">
+                          <GripVertical className="h-3.5 w-3.5 text-[#1F1A1C]/35" />#{idx + 1}
+                        </span>
+                        <input
+                          type="date"
+                          value={sess.date}
+                          onChange={async (e) => {
+                            const nextDate = e.target.value;
+                            if (!nextDate || nextDate === sess.date) return;
+                            await rescheduleOrCancelSingleSession({
+                              session: sess,
+                              newDate: nextDate,
+                              actor,
+                            });
+                            setStatusBanner(
+                              `Moved session #${idx + 1} to ${nextDate} (student notified) ✓`
+                            );
+                            onUpdated?.();
+                          }}
+                          className="rounded-lg border border-black/15 px-2 py-1 font-mono text-xs font-semibold"
+                        />
+                        <input
+                          type="time"
+                          value={sess.startTimeMmt}
+                          onChange={async (e) => {
+                            const nextTime = e.target.value;
+                            if (!nextTime || nextTime === sess.startTimeMmt) return;
+                            await rescheduleOrCancelSingleSession({
+                              session: sess,
+                              newStartTimeMmt: nextTime,
+                              actor,
+                            });
+                            setStatusBanner(
+                              `Updated time for ${sess.date} to ${nextTime} MMT ✓`
+                            );
+                            onUpdated?.();
+                          }}
+                          className="rounded-lg border border-black/15 px-2 py-1 text-xs"
+                        />
+                        {sess.isMakeup && (
+                          <span className="rounded-md bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-800">
+                            Make-up
+                          </span>
+                        )}
+                        <span
+                          className={`truncate font-semibold ${
+                            isUnset ? 'italic text-amber-800' : 'text-[#1F1A1C]'
+                          }`}
+                        >
+                          {sess.topic || 'Lesson to be set'}
+                        </span>
+                        {sess.practiceSetId && (
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800">
+                            {sess.practiceSetId}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPickerSession(sess)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-[#8A1F31]/30 bg-[#FFF2EC] px-2.5 py-1 text-[11px] font-bold text-[#8A1F31] hover:bg-[#8A1F31] hover:text-white transition cursor-pointer"
+                        >
+                          <BookOpen className="h-3 w-3" />
+                          Set lesson
+                        </button>
+                        {isCancelled ? (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await rescheduleOrCancelSingleSession({
+                                session: sess,
+                                restoreScheduled: true,
+                                actor,
+                              });
+                              setStatusBanner(`Restored session on ${sess.date} ✓`);
+                              onUpdated?.();
+                            }}
+                            className="rounded-xl border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 cursor-pointer"
+                          >
+                            Restore
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await rescheduleOrCancelSingleSession({
+                                session: sess,
+                                cancel: true,
+                                actor,
+                              });
+                              setStatusBanner(
+                                `Cancelled session on ${sess.date} (student notified) ✓`
+                              );
+                              onUpdated?.();
+                            }}
+                            className="rounded-xl border border-red-200 bg-white px-2.5 py-1 text-[11px] font-bold text-red-700 hover:bg-red-50 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Add Extra One-Off Session or Make-up Class */}
+            <div className="rounded-xl border border-black/10 bg-[#FFF2EC]/50 p-3.5 flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-[#1F1A1C]">
+                + Add one-off / make-up session:
+              </span>
+              <input
+                type="date"
+                value={extraDate}
+                onChange={(e) => setExtraDate(e.target.value)}
+                className="rounded-xl border border-black/15 bg-white px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="time"
+                value={extraTimeMmt}
+                onChange={(e) => setExtraTimeMmt(e.target.value)}
+                className="rounded-xl border border-black/15 bg-white px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="text"
+                value={extraTopic}
+                onChange={(e) => setExtraTopic(e.target.value)}
+                placeholder="Topic or lesson (can also click Set lesson after adding)"
+                className="flex-1 min-w-[180px] rounded-xl border border-black/15 bg-white px-3 py-1.5 text-xs"
+              />
+              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1F1A1C] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={extraIsMakeup}
+                  onChange={(e) => setExtraIsMakeup(e.target.checked)}
+                  className="accent-[#8A1F31]"
+                />
+                Make-up class
+              </label>
+              <button
+                type="button"
+                disabled={!extraDate || addingExtra}
+                onClick={async () => {
+                  if (!extraDate) return;
+                  setAddingExtra(true);
+                  try {
+                    await addExtraOrMakeupSession({
+                      cohort,
+                      date: extraDate,
+                      startTimeMmt: extraTimeMmt || scheduleTimeMmt,
+                      durationMinutes,
+                      isMakeup: extraIsMakeup,
+                      assignment: {
+                        kind: 'custom_topic',
+                        topic:
+                          extraTopic.trim() ||
+                          (extraIsMakeup ? 'Make-up class' : 'Extra session'),
+                      },
+                      allLessons,
+                      actor,
+                    });
+                    setExtraDate('');
+                    setExtraTopic('');
+                    setStatusBanner(
+                      `Added ${extraIsMakeup ? 'make-up class' : 'extra session'} on ${extraDate} ✓`
+                    );
+                    onUpdated?.();
+                  } finally {
+                    setAddingExtra(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-xl bg-[#1B1B1F] px-3.5 py-2 text-xs font-bold text-white hover:bg-black disabled:opacity-40 cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {extraIsMakeup ? 'Add make-up class' : 'Add extra session'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end border-t border-black/10 bg-white px-5 py-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl bg-[#1B1B1F] px-5 py-2 text-xs font-bold text-white hover:bg-black cursor-pointer"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+
+      <SessionSetLessonModal
+        open={Boolean(pickerSession)}
+        sessionLabel={
+          pickerSession ? `${pickerSession.date} (${pickerSession.startTimeMmt} MMT)` : ''
+        }
+        defaultLevelId={cohort.levelId}
+        initialAssignment={
+          pickerSession
+            ? {
+                kind:
+                  pickerSession.sessionKind ||
+                  (pickerSession.lessonCode ? 'lesson' : 'custom_topic'),
+                lessonCode: pickerSession.lessonCode,
+                lessonLevelId: pickerSession.lessonLevelId,
+                lessonTitle: pickerSession.lessonTitle,
+                practiceSetId: pickerSession.practiceSetId,
+                studioLessonId: pickerSession.studioLessonId,
+                topic: pickerSession.topic,
+                practiceReleaseMode:
+                  pickerSession.practiceReleaseMode || 'follow_session_date',
+              }
+            : undefined
+        }
+        allLessons={allLessons}
+        contentStudioLessons={contentStudioLessons}
+        onClose={() => setPickerSession(null)}
+        onSelect={async (assignment) => {
+          if (!pickerSession) return;
+          await assignLessonOrTopicToSession({
+            session: pickerSession,
+            cohort,
+            assignment,
+            allLessons,
+            actor,
+          });
+          setStatusBanner(
+            `Updated session ${pickerSession.date} -> ${assignment.lessonTitle || assignment.topic} ✓`
+          );
+          onUpdated?.();
+        }}
+      />
+    </div>
+  );
+}

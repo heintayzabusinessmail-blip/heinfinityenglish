@@ -221,8 +221,9 @@ service cloud.firestore {
           'id', 'name', 'levelId', 'courseId', 'teacherIds', 'teacherNames',
           'studentIds', 'guardianIds', 'type', 'capacity', 'enrolledCount',
           'waitlistEnabled', 'leaderboardEnabled', 'coverColor', 'pricePlanId', 'priceMmk',
-          'discountLabel', 'topics', 'customFields', 'scheduleDays',
+          'priceBillingMode', 'discountLabel', 'topics', 'customFields', 'scheduleDays',
           'scheduleTimeMmt', 'createdInTimeZone', 'durationMinutes', 'startDate', 'endDate',
+          'durationPreset', 'lessonPlanMode', 'selectedLessonCodes',
           'meetingUrl', 'joinCode', 'joinCodeActive', 'joinCodeExpiresAt',
           'lessonNotes', 'defaultReleaseMode', 'defaultSpeakingMode',
           'includeOptionalLessons', 'linkedPracticeSetIds', 'lessonSchedule',
@@ -244,6 +245,7 @@ service cloud.firestore {
         && isOptionalString(data, 'coverColor', 24)
         && isOptionalString(data, 'pricePlanId', 64)
         && isOptionalNumber(data, 'priceMmk')
+        && (!('priceBillingMode' in data) || data.priceBillingMode in ['per_course', 'monthly', 'per_session'])
         && isOptionalString(data, 'discountLabel', 120)
         && (!('topics' in data) || isBoundedStringList(data.topics, 40))
         && (!('customFields' in data) || data.customFields is map)
@@ -253,6 +255,9 @@ service cloud.firestore {
         && data.durationMinutes is number && data.durationMinutes >= 15 && data.durationMinutes <= 360
         && isValidString(data.startDate, 4, 20)
         && isValidString(data.endDate, 4, 20)
+        && (!('durationPreset' in data) || data.durationPreset in ['1m', '2m', '3m', '6m', 'custom'])
+        && (!('lessonPlanMode' in data) || data.lessonPlanMode in ['empower_order', 'flexible', 'no_lesson_link'])
+        && (!('selectedLessonCodes' in data) || isBoundedStringList(data.selectedLessonCodes, 150))
         && isOptionalString(data, 'meetingUrl', 500)
         && isValidCode(data.joinCode)
         && data.joinCodeActive is bool
@@ -263,7 +268,7 @@ service cloud.firestore {
         && isOptionalBool(data, 'includeOptionalLessons')
         && (!('linkedPracticeSetIds' in data) || isBoundedStringList(data.linkedPracticeSetIds, 150))
         && (!('lessonSchedule' in data) || data.lessonSchedule is map)
-        && (!('skippedDates' in data) || isBoundedStringList(data.skippedDates, 60))
+        && (!('skippedDates' in data) || isBoundedStringList(data.skippedDates, 150))
         && isOptionalString(data, 'templateAppliedAt', 40)
         && data.status in ['Active', 'Upcoming', 'Completed', 'Archived']
         && data.published is bool
@@ -273,13 +278,20 @@ service cloud.firestore {
 
     function isValidJoinCode(data) {
       return data.keys().hasAll(['code', 'classId', 'className', 'levelId', 'courseId', 'teacherIds', 'active', 'usedCount', 'maxUses'])
-        && data.keys().hasOnly(['code', 'classId', 'className', 'levelId', 'courseId', 'teacherIds', 'active', 'expiresAt', 'usedCount', 'maxUses', 'createdAt'])
+        && data.keys().hasOnly([
+          'code', 'classId', 'className', 'levelId', 'courseId', 'teacherIds',
+          'teacherName', 'scheduleSummary', 'startDate',
+          'active', 'expiresAt', 'usedCount', 'maxUses', 'createdAt'
+        ])
         && isValidCode(data.code)
         && isValidId(data.classId)
         && isValidString(data.className, 1, 140)
         && isValidId(data.levelId)
         && isValidId(data.courseId)
         && isBoundedStringList(data.teacherIds, 5)
+        && isOptionalString(data, 'teacherName', 120)
+        && isOptionalString(data, 'scheduleSummary', 160)
+        && isOptionalString(data, 'startDate', 40)
         && data.active is bool
         && isOptionalString(data, 'expiresAt', 40)
         && data.usedCount is number && data.usedCount >= 0
@@ -431,7 +443,9 @@ service cloud.firestore {
           'id', 'classId', 'className', 'levelId', 'teacherIds', 'studentIds',
           'guardianIds', 'date', 'startTimeMmt', 'endTimeMmt',
           'startAtUtc', 'endAtUtc', 'createdInTimeZone', 'durationHours',
-          'topic', 'meetingUrl', 'lessonNotes', 'attendanceConfirmed', 'status'
+          'topic', 'lessonCode', 'lessonLevelId', 'lessonTitle', 'practiceSetId',
+          'studioLessonId', 'sessionKind', 'practiceReleaseMode',
+          'meetingUrl', 'lessonNotes', 'attendanceConfirmed', 'status'
         ])
         && isValidId(data.id)
         && isValidId(data.classId)
@@ -443,11 +457,18 @@ service cloud.firestore {
         && isValidString(data.date, 4, 20)
         && isValidString(data.startTimeMmt, 1, 20)
         && isValidString(data.endTimeMmt, 1, 20)
-        && isOptionalString(data, 'startAtUtc', 40)
-        && isOptionalString(data, 'endAtUtc', 40)
+        && (!('startAtUtc' in data) || data.startAtUtc is timestamp || (data.startAtUtc is string && data.startAtUtc.size() <= 40))
+        && (!('endAtUtc' in data) || data.endAtUtc is timestamp || (data.endAtUtc is string && data.endAtUtc.size() <= 40))
         && isOptionalString(data, 'createdInTimeZone', 64)
         && data.durationHours is number && data.durationHours > 0 && data.durationHours <= 12
         && isValidString(data.topic, 1, 200)
+        && isOptionalString(data, 'lessonCode', 64)
+        && isOptionalString(data, 'lessonLevelId', 32)
+        && isOptionalString(data, 'lessonTitle', 200)
+        && isOptionalString(data, 'practiceSetId', 80)
+        && isOptionalString(data, 'studioLessonId', 120)
+        && (!('sessionKind' in data) || data.sessionKind in ['lesson', 'custom_topic', 'review_conversation', 'makeup', 'extra'])
+        && (!('practiceReleaseMode' in data) || data.practiceReleaseMode in ['follow_schedule', 'open_now', 'hidden'])
         && isOptionalString(data, 'meetingUrl', 500)
         && isOptionalString(data, 'lessonNotes', 2000)
         && isOptionalBool(data, 'attendanceConfirmed')
@@ -462,7 +483,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'sessionId', 'classId', 'className', 'studentId', 'studentName',
           'guardianUid', 'teacherIds', 'sessionDate', 'status', 'source',
-          'joinedAt', 'confirmedByTeacher', 'hoursDeducted', 'updatedAt'
+          'joinedAt', 'confirmedByTeacher', 'hoursDeducted', 'overrideReason', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.sessionId)
@@ -478,7 +499,23 @@ service cloud.firestore {
         && isOptionalString(data, 'joinedAt', 40)
         && data.confirmedByTeacher is bool
         && isOptionalBool(data, 'hoursDeducted')
+        && isOptionalString(data, 'overrideReason', 500)
         && isValidString(data.updatedAt, 1, 40);
+    }
+
+    function isSessionAttendanceWindowAllowed(sessionId, incomingData) {
+      return exists(/databases/$(database)/documents/sessions/$(sessionId))
+        && incomingData.studentId in get(/databases/$(database)/documents/sessions/$(sessionId)).data.studentIds
+        && get(/databases/$(database)/documents/sessions/$(sessionId)).data.startAtUtc is timestamp
+        && request.time >= get(/databases/$(database)/documents/sessions/$(sessionId)).data.startAtUtc - duration.value(15, 'm')
+        && (
+          request.time <= get(/databases/$(database)/documents/sessions/$(sessionId)).data.startAtUtc + duration.value(7, 'd')
+          || (
+            isOwner()
+            && 'overrideReason' in incomingData
+            && isValidString(incomingData.overrideReason, 3, 500)
+          )
+        );
     }
 
     function isValidSettings(data) {
@@ -1728,10 +1765,10 @@ service cloud.firestore {
             'guardianUid', 'levelHistory', 'activeLevelIds', 'privateNotes', 'notes', 'status', 'updatedAt'
           ])
         )
-        // Tier 3: Pending user redeeming a valid active Join Code to become 'student' (activeLevelIds strictly set from the join code's levelId!)
+        // Tier 3: Pending or active student user redeeming a valid active Join Code to become/remain 'student' (activeLevelIds includes the join code's levelId!)
         || (
           request.auth.uid == userId
-          && existing().role == 'pending'
+          && existing().role in ['pending', 'student']
           && incoming().role == 'student'
           && incoming().status == 'Active'
           && incoming().uid == existing().uid
@@ -1742,7 +1779,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode))
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.active == true
           && 'activeLevelIds' in incoming()
-          && incoming().activeLevelIds == [get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId]
+          && get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId in incoming().activeLevelIds
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'role', 'status', 'joinedWithCode', 'levelHistory', 'activeLevelIds', 'updatedAt'
           ])
@@ -1827,10 +1864,16 @@ service cloud.firestore {
 
       allow update: if isValidId(classId) && isVerified() && isValidClassCohort(incoming()) && (
         isOwnerOrAdmin()
-        // Assigned teacher can update lessonNotes on their own class
+        // Assigned teacher can update lessonNotes, roster, or lesson schedule on their own class
         || (
           request.auth.uid in existing().teacherIds
-          && incoming().diff(existing()).affectedKeys().hasOnly(['lessonNotes', 'updatedAt'])
+          && incoming().enrolledCount == incoming().studentIds.size()
+          && incoming().enrolledCount <= existing().capacity
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'lessonNotes', 'studentIds', 'guardianIds', 'enrolledCount',
+            'startDate', 'endDate', 'durationPreset', 'lessonPlanMode', 'selectedLessonCodes',
+            'linkedPracticeSetIds', 'lessonSchedule', 'skippedDates', 'topics', 'updatedAt'
+          ])
         )
         // Student joining via valid active join code for this exact class atomically appends self to studentIds
         || (
@@ -1842,7 +1885,7 @@ service cloud.firestore {
           && !(request.auth.uid in existing().studentIds)
           && request.auth.uid in incoming().studentIds
           && incoming().studentIds.size() == existing().studentIds.size() + 1
-          && incoming().enrolledCount == existing().enrolledCount + 1
+          && incoming().enrolledCount == incoming().studentIds.size()
           && incoming().enrolledCount <= existing().capacity
           && incoming().diff(existing()).affectedKeys().hasOnly(['studentIds', 'enrolledCount', 'updatedAt'])
         )
@@ -1853,7 +1896,7 @@ service cloud.firestore {
 
     // /joinCodes/{code} — Lookup single code by exact ID; list restricted to owner/admin/teacher
     match /joinCodes/{code} {
-      allow get: if isValidCode(code) && isVerified();
+      allow get: if isValidCode(code);
       allow list: if isVerified() && (
         isOwnerOrAdmin()
         || request.auth.uid in resource.data.teacherIds
@@ -1891,6 +1934,7 @@ service cloud.firestore {
 
       allow create: if isValidId(enrollmentId) && isVerified() && isValidEnrollment(incoming()) && (
         isOwnerOrAdmin()
+        || (isTeacher() && request.auth.uid in incoming().teacherIds)
         // Student self-enrolling with a valid active joinCode
         || (
           incoming().studentId == request.auth.uid
@@ -1899,22 +1943,26 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed))
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.active == true
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.classId == incoming().classId
-          && incoming().status in ['Active', 'Waitlisted']
+          && incoming().status == 'Active'
         )
       );
 
       allow update: if isValidId(enrollmentId) && isVerified() && isValidEnrollment(incoming()) && (
         isOwnerOrAdmin()
-        // Assigned teacher deducting hour package balance on attendance confirmation
+        || (isTeacher() && request.auth.uid in existing().teacherIds)
+        // Student re-joining/updating enrollment with a valid active joinCode
         || (
-          request.auth.uid in existing().teacherIds
-          && incoming().studentId == existing().studentId
-          && incoming().classId == existing().classId
-          && incoming().diff(existing()).affectedKeys().hasOnly(['hoursRemaining', 'updatedAt'])
+          incoming().studentId == request.auth.uid
+          && 'joinCodeUsed' in incoming()
+          && isValidCode(incoming().joinCodeUsed)
+          && exists(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed))
+          && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.active == true
+          && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.classId == incoming().classId
+          && incoming().status == 'Active'
         )
       );
 
-      allow delete: if isValidId(enrollmentId) && isOwner();
+      allow delete: if isValidId(enrollmentId) && isOwnerOrAdmin();
     }
 
     // /waitlist/{waitlistId}
@@ -1949,17 +1997,26 @@ service cloud.firestore {
       allow delete: if isValidId(unitId) && isOwnerOrAdmin();
     }
 
-    // /lessonItems/{itemId} — Strictly staff or active students in their activeLevelIds (pending & strangers blocked)
+    // /lessonItems/{itemId} — Strictly staff or active students in their activeLevelIds or assigned via class
     match /lessonItems/{itemId} {
       allow get: if isValidId(itemId) && isVerified() && (
         isOwnerOrAdmin()
         || ('teacherIds' in existing() && request.auth.uid in existing().teacherIds)
         || (
           existing().published == true
-          && isStudentLevelAllowed(existing().levelId)
           && (
-            existing().scope == 'level'
+            (existing().scope == 'level' && isStudentLevelAllowed(existing().levelId))
             || ('studentIds' in existing() && request.auth.uid in existing().studentIds)
+            || (
+              existing().scope == 'class'
+              && 'classId' in existing()
+              && isValidId(existing().classId)
+              && exists(/databases/$(database)/documents/classes/$(existing().classId))
+              && (
+                request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
+                || get(/databases/$(database)/documents/classes/$(existing().classId)).data.joinCodeActive == true
+              )
+            )
           )
         )
       );
@@ -1968,14 +2025,31 @@ service cloud.firestore {
         || ('teacherIds' in resource.data && request.auth.uid in resource.data.teacherIds)
         || (
           resource.data.published == true
-          && isStudentLevelAllowed(resource.data.levelId)
           && (
-            resource.data.scope == 'level'
+            (resource.data.scope == 'level' && isStudentLevelAllowed(resource.data.levelId))
             || ('studentIds' in resource.data && request.auth.uid in resource.data.studentIds)
+            || (
+              resource.data.scope == 'class'
+              && 'classId' in resource.data
+              && isValidId(resource.data.classId)
+              && exists(/databases/$(database)/documents/classes/$(resource.data.classId))
+              && (
+                request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
+                || get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.joinCodeActive == true
+              )
+            )
           )
         )
       );
-      allow create, update: if isValidId(itemId) && isStaff() && isValidLessonItem(incoming());
+      allow create: if isValidId(itemId) && isStaff() && isValidLessonItem(incoming());
+      allow update: if isValidId(itemId) && isVerified() && isValidLessonItem(incoming()) && (
+        isStaff()
+        || (
+          existing().scope == 'class'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['studentIds'])
+          && request.auth.uid in incoming().studentIds
+        )
+      );
       allow delete: if isValidId(itemId) && isStaff();
     }
 
@@ -2011,7 +2085,7 @@ service cloud.firestore {
           ])
         )
       );
-      allow delete: if isValidId(progressId) && isOwner();
+      allow delete: if isValidId(progressId) && isOwnerOrAdmin();
     }
 
     // /sessions/{sessionId}
@@ -2021,12 +2095,26 @@ service cloud.firestore {
         || request.auth.uid in existing().teacherIds
         || request.auth.uid in existing().studentIds
         || ('guardianIds' in existing() && request.auth.uid in existing().guardianIds)
+        || (
+          exists(/databases/$(database)/documents/classes/$(existing().classId))
+          && (
+            request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
+            || get(/databases/$(database)/documents/classes/$(existing().classId)).data.joinCodeActive == true
+          )
+        )
       );
       allow list: if isVerified() && (
         isOwnerOrAdmin()
         || request.auth.uid in resource.data.teacherIds
         || request.auth.uid in resource.data.studentIds
         || ('guardianIds' in resource.data && request.auth.uid in resource.data.guardianIds)
+        || (
+          exists(/databases/$(database)/documents/classes/$(resource.data.classId))
+          && (
+            request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
+            || get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.joinCodeActive == true
+          )
+        )
       );
       allow create: if isValidId(sessionId) && isStaff() && isValidSession(incoming());
       allow update: if isValidId(sessionId) && isVerified() && isValidSession(incoming()) && (
@@ -2035,14 +2123,22 @@ service cloud.firestore {
           request.auth.uid in existing().teacherIds
           && incoming().classId == existing().classId
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'topic', 'lessonNotes', 'attendanceConfirmed', 'status'
+            'topic', 'lessonNotes', 'attendanceConfirmed', 'status',
+            'date', 'startTimeMmt', 'endTimeMmt', 'startAtUtc', 'endAtUtc', 'durationHours',
+            'lessonCode', 'lessonLevelId', 'lessonTitle', 'practiceSetId',
+            'studioLessonId', 'sessionKind', 'practiceReleaseMode', 'studentIds'
           ])
+        )
+        || (
+          incoming().classId == existing().classId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['studentIds'])
+          && request.auth.uid in incoming().studentIds
         )
       );
       allow delete: if isValidId(sessionId) && isOwnerOrAdmin();
     }
 
-    // /attendance/{attendanceId}
+    // /attendance/{attendanceId} — Strictly enforced attendance window: 15 min before session startAtUtc until 7 days after (or Owner override with required reason on past sessions)
     match /attendance/{attendanceId} {
       allow get: if isValidId(attendanceId) && isVerified() && (
         isOwnerOrAdmin()
@@ -2056,31 +2152,33 @@ service cloud.firestore {
         || request.auth.uid in resource.data.teacherIds
         || resource.data.guardianUid == request.auth.uid
       );
-      allow create: if isValidId(attendanceId) && isVerified() && isValidAttendance(incoming()) && (
-        isOwnerOrAdmin()
-        || (isTeacher() && request.auth.uid in incoming().teacherIds)
-        // Student automatic Join-class attendance check-in (Present or Late only)
-        || (
-          incoming().studentId == request.auth.uid
-          && incoming().source == 'auto-join'
-          && incoming().status in ['Present', 'Late']
-          && incoming().confirmedByTeacher == false
-          && exists(/databases/$(database)/documents/sessions/$(incoming().sessionId))
-          && request.auth.uid in get(/databases/$(database)/documents/sessions/$(incoming().sessionId)).data.studentIds
-        )
-      );
-      allow update: if isValidId(attendanceId) && isVerified() && isValidAttendance(incoming()) && (
-        isOwnerOrAdmin()
-        || (
-          request.auth.uid in existing().teacherIds
-          && incoming().studentId == existing().studentId
-          && incoming().sessionId == existing().sessionId
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'source', 'confirmedByTeacher', 'hoursDeducted', 'updatedAt'
-          ])
-        )
-      );
-      allow delete: if isValidId(attendanceId) && isOwner();
+      allow create: if isValidId(attendanceId) && isVerified() && isValidAttendance(incoming())
+        && isSessionAttendanceWindowAllowed(incoming().sessionId, incoming())
+        && (
+          isOwnerOrAdmin()
+          || (isTeacher() && request.auth.uid in incoming().teacherIds)
+          // Student automatic Join-class attendance check-in (Present or Late only)
+          || (
+            incoming().studentId == request.auth.uid
+            && incoming().source == 'auto-join'
+            && incoming().status in ['Present', 'Late']
+            && incoming().confirmedByTeacher == false
+          )
+        );
+      allow update: if isValidId(attendanceId) && isVerified() && isValidAttendance(incoming())
+        && isSessionAttendanceWindowAllowed(incoming().sessionId, incoming())
+        && (
+          isOwnerOrAdmin()
+          || (
+            request.auth.uid in existing().teacherIds
+            && incoming().studentId == existing().studentId
+            && incoming().sessionId == existing().sessionId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'source', 'confirmedByTeacher', 'hoursDeducted', 'overrideReason', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(attendanceId) && isOwnerOrAdmin();
     }
 
     // /settings/{settingId} — 'public' & 'translations' readable by anyone (zero PII); 'general' & 'finance' by verified users; 'security' strictly owner/admin only (adminPinHash ONLY allowed in settings/security)
@@ -2128,15 +2226,21 @@ service cloud.firestore {
       allow delete: if isValidId(reqId) && isOwner();
     }
 
-    // /quizzes/{quizId} — Published auto-graded quizzes & lesson practice sets (strictly level-locked by activeLevelIds for active students; pending & strangers blocked)
+    // /quizzes/{quizId} — Published auto-graded quizzes & lesson practice sets (level-locked for list; single-doc get allowed for active students when assigned a cross-level practice set via class)
     match /quizzes/{quizId} {
       allow get: if isValidId(quizId) && isVerified() && (
         isStaff()
-        || (existing().published == true && isStudentLevelAllowed(existing().levelId))
+        || (existing().published == true && (isStudentLevelAllowed(existing().levelId) || isActiveStudent()))
       );
       allow list: if isVerified() && (
         isStaff()
-        || (resource.data.published == true && isStudentLevelAllowed(resource.data.levelId))
+        || (
+          resource.data.published == true
+          && (
+            isStudentLevelAllowed(resource.data.levelId)
+            || ('assignedStudentIds' in resource.data && request.auth.uid in resource.data.assignedStudentIds)
+          )
+        )
       );
       allow create, update: if isValidId(quizId) && isStaff() && isValidQuiz(incoming());
       allow delete: if isValidId(quizId) && isStaff();
@@ -2353,9 +2457,23 @@ service cloud.firestore {
         || resource.data.studentId == request.auth.uid
         || resource.data.guardianUid == request.auth.uid
       );
-      allow create: if isValidId(invoiceId) && isOwnerOrAdmin() && isValidInvoice(incoming());
+      allow create: if isValidId(invoiceId) && isVerified() && isValidInvoice(incoming()) && (
+        isOwnerOrAdmin()
+        || isTeacher()
+        || (
+          incoming().studentId == request.auth.uid
+          && incoming().paidAmountMmk == 0
+          && incoming().status in ['Unpaid', 'Paid']
+        )
+      );
       allow update: if isValidId(invoiceId) && isVerified() && isValidInvoice(incoming()) && (
         isOwnerOrAdmin()
+        || (
+          existing().studentId == request.auth.uid
+          && incoming().studentId == existing().studentId
+          && incoming().paidAmountMmk == 0
+          && incoming().status in ['Unpaid', 'Paid']
+        )
         // Student submitting manual payment proof can ONLY move own invoice to 'Proof submitted' (NEVER 'Paid'!)
         || (
           existing().studentId == request.auth.uid
@@ -2367,7 +2485,7 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestPaymentId', 'updatedAt'])
         )
       );
-      allow delete: if isValidId(invoiceId) && isOwner();
+      allow delete: if isValidId(invoiceId) && isOwnerOrAdmin();
     }
 
     // /payments/{paymentId} — Student uploads own proof ('Pending' only); Admin/Owner verifies or rejects; Teachers blocked

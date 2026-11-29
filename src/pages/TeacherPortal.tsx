@@ -28,6 +28,7 @@ import {
   ArrowUp,
   ArrowDown,
   HelpCircle,
+  Lock,
   Menu,
   BarChart3,
 } from 'lucide-react';
@@ -108,6 +109,7 @@ import {
   saveQuizzesBatch,
   saveContentLessonsBatch,
   assignWeakTagPracticeQuiz,
+  assignLessonOrTopicToSession,
 } from '../services/firestoreService';
 import {
   computeAttendanceRate,
@@ -122,6 +124,7 @@ import {
   DEFAULT_SCHOOL_TIMEZONE,
   formatRecurringScheduleInTimeZone,
   formatSessionLocalTime,
+  getSessionAttendanceWindowState,
   normalizeTimeZone,
 } from '../utils/worldTime';
 import { SessionLocalTimeDisplay } from '../components/WorldTimeComponents';
@@ -145,6 +148,7 @@ import { GlobalSearchItem } from '../components/GlobalSearchModal';
 import { StudentPreviewModal, StudentPreviewTarget } from '../components/StudentPreviewModal';
 import { ContentStudioWorkspace } from '../components/ContentStudioWorkspace';
 import { StaffResultsWorkspace } from '../components/StaffResultsWorkspace';
+import { SessionSetLessonModal } from '../components/ClassScheduleLessonsModal';
 
 type TeacherTab =
   | 'attendance'
@@ -164,6 +168,7 @@ export const TeacherPortal: React.FC = () => {
   const {
     profile,
     effectiveProfile,
+    effectiveRole,
     isDemoSandbox,
     demoData,
     setDemoData,
@@ -734,12 +739,38 @@ export const TeacherPortal: React.FC = () => {
   }, [classes, newSessClassId]);
 
   const sortedSessions = useMemo(
-    () => [...sessions].sort((a, b) => b.date.localeCompare(a.date)),
+    () =>
+      [...sessions].sort((a, b) =>
+        `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
+      ),
     [sessions]
   );
 
+  // Default to TODAY's or the NEXT upcoming session (never a far-future session like 2027-05-17!)
+  const defaultActiveSession = useMemo(() => {
+    if (sortedSessions.length === 0) return null;
+    const todayIso = getMyanmarTodayIso();
+    const todayOrNext = sortedSessions.find(
+      (s) => s.status !== 'Cancelled' && s.date >= todayIso
+    );
+    if (todayOrNext) return todayOrNext;
+    // If all sessions are in the past, pick the most recent past session
+    return sortedSessions[sortedSessions.length - 1];
+  }, [sortedSessions]);
+
   const activeSession =
-    sortedSessions.find((s) => s.id === selectedSessionId) || sortedSessions[0] || null;
+    sortedSessions.find((s) => s.id === selectedSessionId) || defaultActiveSession;
+
+  const [overrideReasonDraft, setOverrideReasonDraft] = useState('');
+  const [setLessonSession, setSetLessonSession] = useState<ClassSession | null>(null);
+
+  const activeWindow = useMemo(
+    () =>
+      activeSession
+        ? getSessionAttendanceWindowState(activeSession, Date.now(), schoolTimeZone)
+        : null,
+    [activeSession, schoolTimeZone]
+  );
 
   useEffect(() => {
     if (activeSession) {
@@ -747,18 +778,21 @@ export const TeacherPortal: React.FC = () => {
     }
   }, [activeSession?.id, activeSession?.lessonNotes]);
 
-  // At-Risk Alerts: students in my classes with 2 consecutive absences
+  // At-Risk Alerts: students in my classes with 2 consecutive absences (past/today only)
   const atRiskStudents = useMemo(() => {
+    const todayIso = getMyanmarTodayIso();
     const byStudent = new Map<string, { name: string; className: string; records: AttendanceRecord[] }>();
-    attendance.forEach((rec) => {
-      const entry = byStudent.get(rec.studentId) || {
-        name: rec.studentName,
-        className: rec.className || rec.classId,
-        records: [],
-      };
-      entry.records.push(rec);
-      byStudent.set(rec.studentId, entry);
-    });
+    attendance
+      .filter((rec) => rec.sessionDate <= todayIso)
+      .forEach((rec) => {
+        const entry = byStudent.get(rec.studentId) || {
+          name: rec.studentName,
+          className: rec.className || rec.classId,
+          records: [],
+        };
+        entry.records.push(rec);
+        byStudent.set(rec.studentId, entry);
+      });
     return Array.from(byStudent.entries())
       .filter(([, v]) => hasTwoConsecutiveAbsences(v.records))
       .map(([studentId, v]) => ({
@@ -774,6 +808,28 @@ export const TeacherPortal: React.FC = () => {
     enrollment: Enrollment,
     status: AttendanceStatus
   ) => {
+    const win = getSessionAttendanceWindowState(session, Date.now(), schoolTimeZone);
+    if (win.state === 'future') {
+      setFeedbackBanner(
+        'Attendance opens 15 min before class. Future session attendance cannot be recorded.'
+      );
+      return;
+    }
+    if (win.state === 'past_locked') {
+      if (effectiveRole !== 'owner') {
+        setFeedbackBanner(
+          'Attendance for sessions more than 7 days ago is locked. Only the School Owner can override with a reason.'
+        );
+        return;
+      }
+      if (!overrideReasonDraft.trim()) {
+        setFeedbackBanner(
+          'Please enter an Owner override reason below before editing attendance older than 7 days.'
+        );
+        return;
+      }
+    }
+
     const existing = attendance.find(
       (a) => a.sessionId === session.id && a.studentId === enrollment.studentId
     );
@@ -822,22 +878,40 @@ export const TeacherPortal: React.FC = () => {
         `Marked ${enrollment.studentName} as ${status}${shouldDeduct ? ` (−${session.durationHours}h deducted)` : ''}.`
       );
     } else {
-      await saveTeacherAttendance({
-        session,
-        student: {
-          uid: enrollment.studentId,
-          displayName: enrollment.studentName,
-          guardianUid: enrollment.guardianUid,
-        },
-        status,
-        existingRecord: existing,
-        enrollment,
-      });
-      setFeedbackBanner(`Saved ${enrollment.studentName}: ${status}.`);
+      try {
+        await saveTeacherAttendance({
+          session,
+          student: {
+            uid: enrollment.studentId,
+            displayName: enrollment.studentName,
+            guardianUid: enrollment.guardianUid,
+          },
+          status,
+          existingRecord: existing,
+          enrollment,
+          overrideReason:
+            win.state === 'past_locked' ? overrideReasonDraft.trim() : undefined,
+          actor: {
+            uid: effectiveProfile?.uid || '',
+            email: effectiveProfile?.email || '',
+            role: effectiveRole || 'teacher',
+          },
+        });
+        setFeedbackBanner(`Saved ${enrollment.studentName}: ${status}.`);
+      } catch (err) {
+        setFeedbackBanner(
+          err instanceof Error ? err.message : 'Unable to save attendance.'
+        );
+      }
     }
   };
 
   const handleConfirmSession = async (session: ClassSession) => {
+    const win = getSessionAttendanceWindowState(session, Date.now(), schoolTimeZone);
+    if (win.state === 'future') {
+      setFeedbackBanner('Attendance opens 15 min before class.');
+      return;
+    }
     if (useLocalDemo) {
       setDemoData((prev) => ({
         ...prev,
@@ -2204,6 +2278,15 @@ export const TeacherPortal: React.FC = () => {
                       })()}
                     </div>
                     <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSetLessonSession(activeSession)}
+                        className="hq-btn-ghost text-xs"
+                        title="Pick any Empower lesson (A1–C1), custom topic, Content Studio lesson, or Review"
+                      >
+                        <BookOpen className="w-4 h-4" />
+                        Set lesson
+                      </button>
                       {activeSession.meetingUrl && (
                         <a
                           href={activeSession.meetingUrl}
@@ -2217,8 +2300,9 @@ export const TeacherPortal: React.FC = () => {
                       )}
                       <button
                         type="button"
+                        disabled={activeWindow?.state === 'future'}
                         onClick={() => handleConfirmSession(activeSession)}
-                        className="hq-btn-secondary text-xs"
+                        className="hq-btn-secondary text-xs disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         <CheckCircle2 className="w-4 h-4" />
                         Confirm Attendance
@@ -2226,62 +2310,112 @@ export const TeacherPortal: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Roster Attendance Controls */}
+                  {/* Roster Attendance Controls with Window Enforcement */}
                   <div className="space-y-3">
                     <div className="text-xs font-semibold text-[#6E6468] dark:text-neutral-400">
-                      Student Attendance Roster (click to set or override)
+                      Student Attendance Roster (opens 15 min before class · closes 7 days after)
                     </div>
-                    {enrollments
-                      .filter((e) => e.classId === activeSession.classId && e.status === 'Active')
-                      .map((enr) => {
-                        const rec = attendance.find(
-                          (a) => a.sessionId === activeSession.id && a.studentId === enr.studentId
-                        );
-                        return (
-                          <div
-                            key={enr.id}
-                            className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FFF2EC]/45 dark:bg-[#181417]"
-                          >
-                            <div>
-                              <div className="font-bold text-sm">{enr.studentName}</div>
-                              <div className="text-xs text-[#6E6468] dark:text-neutral-400">
-                                {rec
-                                  ? `${rec.source === 'auto-join' ? 'Auto Join-Class' : 'Confirmed by teacher'}`
-                                  : 'Not checked in yet'}
-                                {(enr.hoursTotal || 0) > 0 && (
-                                  <span className="ml-2 font-bold text-[#8A1F31] dark:text-[#E0596F] tabular-nums">
-                                    · {enr.hoursRemaining}/{enr.hoursTotal}h left
-                                  </span>
-                                )}
+
+                    {activeWindow?.state === 'future' && (
+                      <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800/50 px-4 py-3 flex items-center gap-2.5 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                        <Lock className="w-4 h-4 shrink-0" />
+                        <span>
+                          Attendance opens 15 min before class. Future session attendance cannot be recorded early.
+                        </span>
+                      </div>
+                    )}
+
+                    {activeWindow?.state === 'past_locked' && (
+                      <div className="rounded-xl border border-[#8A1F31]/30 bg-[#FFF2EC] dark:bg-[#231B1F] px-4 py-3 space-y-2 text-xs">
+                        <div className="flex items-center gap-2 font-semibold text-[#8A1F31] dark:text-[#FF9EB0]">
+                          <Lock className="w-4 h-4 shrink-0" />
+                          <span>
+                            {effectiveRole === 'owner'
+                              ? 'This session is older than 7 days. Owner override requires a reason (saved in Audit Log).'
+                              : 'Attendance window closed (more than 7 days after class). Contact School Owner to edit.'}
+                          </span>
+                        </div>
+                        {effectiveRole === 'owner' && (
+                          <input
+                            type="text"
+                            value={overrideReasonDraft}
+                            onChange={(e) => setOverrideReasonDraft(e.target.value)}
+                            placeholder="Required Owner override reason (e.g. Late verification from Zoom log)"
+                            className="hq-input text-xs"
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    <div
+                      className={
+                        activeWindow?.state === 'future' ||
+                        (activeWindow?.state === 'past_locked' && effectiveRole !== 'owner')
+                          ? 'opacity-50 pointer-events-none select-none space-y-3'
+                          : 'space-y-3'
+                      }
+                    >
+                      {enrollments
+                        .filter((e) => e.classId === activeSession.classId && e.status === 'Active')
+                        .map((enr) => {
+                          const rec = attendance.find(
+                            (a) => a.sessionId === activeSession.id && a.studentId === enr.studentId
+                          );
+                          const disabledButtons =
+                            activeWindow?.state === 'future' ||
+                            (activeWindow?.state === 'past_locked' &&
+                              (effectiveRole !== 'owner' || !overrideReasonDraft.trim()));
+                          return (
+                            <div
+                              key={enr.id}
+                              className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FFF2EC]/45 dark:bg-[#181417]"
+                            >
+                              <div>
+                                <div className="font-bold text-sm">{enr.studentName}</div>
+                                <div className="text-xs text-[#6E6468] dark:text-neutral-400">
+                                  {rec
+                                    ? `${rec.source === 'auto-join' ? 'Auto Join-Class' : 'Confirmed by teacher'}`
+                                    : activeWindow?.state === 'future'
+                                      ? 'Attendance opens 15 min before class'
+                                      : 'Not checked in yet'}
+                                  {(enr.hoursTotal || 0) > 0 && (
+                                    <span className="ml-2 font-bold text-[#8A1F31] dark:text-[#E0596F] tabular-nums">
+                                      · {enr.hoursRemaining}/{enr.hoursTotal}h left
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {(['Present', 'Late', 'Absent', 'Excused'] as const).map((st) => {
+                                  const isCurrent = rec?.status === st;
+                                  return (
+                                    <button
+                                      key={st}
+                                      type="button"
+                                      disabled={disabledButtons}
+                                      onClick={() => handleMarkAttendance(activeSession, enr, st)}
+                                      className={`px-3 min-h-[38px] rounded-full text-xs font-bold border transition-colors ${
+                                        disabledButtons
+                                          ? 'cursor-not-allowed opacity-60 bg-white dark:bg-[#1F1A1D] border-[#1B1B1F]/20'
+                                          : isCurrent
+                                            ? st === 'Present'
+                                              ? 'cursor-pointer bg-[#2E8B57] text-white border-[#1B1B1F]'
+                                              : st === 'Absent'
+                                                ? 'cursor-pointer bg-[#C4342D] text-white border-[#1B1B1F]'
+                                                : 'cursor-pointer bg-[#8A1F31] text-white border-[#1B1B1F]'
+                                            : 'cursor-pointer bg-white dark:bg-[#1F1A1D] border-[#1B1B1F]/30 hover:border-[#1B1B1F]'
+                                      }`}
+                                    >
+                                      {st}
+                                    </button>
+                                  );
+                                })}
                               </div>
                             </div>
-
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              {(['Present', 'Late', 'Absent', 'Excused'] as const).map((st) => {
-                                const isCurrent = rec?.status === st;
-                                return (
-                                  <button
-                                    key={st}
-                                    type="button"
-                                    onClick={() => handleMarkAttendance(activeSession, enr, st)}
-                                    className={`px-3 min-h-[38px] rounded-full text-xs font-bold border cursor-pointer transition-colors ${
-                                      isCurrent
-                                        ? st === 'Present'
-                                          ? 'bg-[#2E8B57] text-white border-[#1B1B1F]'
-                                          : st === 'Absent'
-                                          ? 'bg-[#C4342D] text-white border-[#1B1B1F]'
-                                          : 'bg-[#8A1F31] text-white border-[#1B1B1F]'
-                                        : 'bg-white dark:bg-[#1F1A1D] border-[#1B1B1F]/30 hover:border-[#1B1B1F]'
-                                    }`}
-                                  >
-                                    {st}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                    </div>
                   </div>
 
                   {/* Session Lesson Notes */}
@@ -2971,6 +3105,74 @@ export const TeacherPortal: React.FC = () => {
         target={studentPreview}
         onClose={() => setStudentPreview(null)}
       />
+
+      {setLessonSession && (
+        <SessionSetLessonModal
+          open={Boolean(setLessonSession)}
+          sessionLabel={`${setLessonSession.className} · ${setLessonSession.date} (${setLessonSession.startTimeMmt} MMT)`}
+          defaultLevelId={setLessonSession.levelId}
+          initialAssignment={{
+            kind:
+              setLessonSession.sessionKind ||
+              (setLessonSession.lessonCode ? 'lesson' : 'custom_topic'),
+            lessonCode: setLessonSession.lessonCode,
+            lessonLevelId: setLessonSession.lessonLevelId,
+            lessonTitle: setLessonSession.lessonTitle,
+            practiceSetId: setLessonSession.practiceSetId,
+            studioLessonId: setLessonSession.studioLessonId,
+            topic: setLessonSession.topic,
+            practiceReleaseMode: setLessonSession.practiceReleaseMode || 'follow_session_date',
+          }}
+          allLessons={lessonItems}
+          contentStudioLessons={contentLessons}
+          onClose={() => setSetLessonSession(null)}
+          onSelect={async (assignment) => {
+            const cohort = classes.find((c) => c.id === setLessonSession.classId);
+            if (!cohort || useLocalDemo) {
+              setDemoData((prev) => ({
+                ...prev,
+                sessions: prev.sessions.map((s) =>
+                  s.id === setLessonSession.id
+                    ? {
+                        ...s,
+                        topic: assignment.topic || s.topic,
+                        lessonCode: assignment.lessonCode,
+                        lessonLevelId: assignment.lessonLevelId,
+                        lessonTitle: assignment.lessonTitle,
+                        practiceSetId: assignment.practiceSetId,
+                        sessionKind: assignment.kind,
+                        practiceReleaseMode: assignment.practiceReleaseMode,
+                      }
+                    : s
+                ),
+              }));
+              setFeedbackBanner(`Updated session lesson to "${assignment.topic}".`);
+              setSetLessonSession(null);
+              return;
+            }
+            try {
+              await assignLessonOrTopicToSession({
+                session: setLessonSession,
+                cohort,
+                assignment,
+                allLessons: lessonItems,
+                actor: {
+                  uid: effectiveProfile?.uid || '',
+                  email: effectiveProfile?.email || '',
+                  role: effectiveRole || 'teacher',
+                },
+              });
+              setFeedbackBanner(`Updated session lesson to "${assignment.topic}".`);
+            } catch (err) {
+              setFeedbackBanner(
+                err instanceof Error ? err.message : 'Failed to update session lesson.'
+              );
+            } finally {
+              setSetLessonSession(null);
+            }
+          }}
+        />
+      )}
     </Layout>
   );
 };

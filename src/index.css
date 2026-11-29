@@ -260,6 +260,10 @@
   transition: box-shadow 160ms ease, border-color 160ms ease, background-color 160ms ease;
 }
 
+.hq-input-with-icon {
+  padding-left: 44px !important;
+}
+
 .hq-input::placeholder {
   color: #9A8F93;
 }

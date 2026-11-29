@@ -9,12 +9,15 @@ import {
   getDocs,
   query,
   where,
+  Timestamp,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import {
   computeSessionUtcRange,
   DEFAULT_SCHOOL_TIMEZONE,
+  getSessionAttendanceWindowState,
   normalizeTimeZone,
+  normalizeUtcIsoString,
 } from '../utils/worldTime';
 import {
   Announcement,
@@ -24,6 +27,8 @@ import {
   AuditLogEntry,
   Certificate,
   ClassCohort,
+  ClassDurationPreset,
+  ClassPriceBillingMode,
   ClassSession,
   CommentBankItem,
   Coupon,
@@ -41,6 +46,7 @@ import {
   JoinCode,
   Lead,
   LessonItem,
+  LessonPlanMode,
   Level,
   MessageTemplate,
   MyanmarHoliday,
@@ -60,6 +66,7 @@ import {
   RoleInvite,
   RubricConfig,
   SecuritySettings,
+  SessionKind,
   StoreCredit,
   StudentMasteryDoc,
   Submission,
@@ -87,13 +94,20 @@ import {
 } from '../utils/finance';
 import {
   evaluateJoinAttendanceStatus,
+  formatJoinCodeInput,
   generateJoinCode,
   getMyanmarTodayIso,
   sanitizeId,
   sha256Hex,
 } from '../utils/myanmar';
-import { extractQuizKeyDocument } from '../utils/quizEngine';
+import { extractQuizKeyDocument, isSameLevel } from '../utils/quizEngine';
 import { computeAssessmentTotals, extractAssessmentKeyDocument } from '../utils/contentStudio';
+import {
+  buildAutoScheduleForLevel,
+  computeEndTime,
+  getAllEmpowerStructureItems,
+  SessionLessonAssignment,
+} from '../utils/levelTemplateEngine';
 
 function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -103,8 +117,17 @@ function makeId(prefix: string): string {
 /**
  * Recursively strips keys with `undefined` values from objects and arrays so
  * Firestore `setDoc` / `updateDoc` / `WriteBatch.set` never receive `undefined`.
+ * Preserves Firestore `Timestamp` instances intact.
  */
 export function stripUndefinedDeep<T>(value: T): T {
+  if (
+    value instanceof Timestamp ||
+    (value !== null &&
+      typeof value === 'object' &&
+      typeof (value as { toDate?: unknown }).toDate === 'function')
+  ) {
+    return value;
+  }
   if (Array.isArray(value)) {
     return value
       .filter((item) => item !== undefined)
@@ -120,6 +143,49 @@ export function stripUndefinedDeep<T>(value: T): T {
     return cleaned as T;
   }
   return value;
+}
+
+/**
+ * Ensures `startAtUtc` and `endAtUtc` on a ClassSession are stored as Firestore `Timestamp`s
+ * so `firestore.rules` can enforce the [-15m, +7d] attendance recording window against `request.time`.
+ */
+export function toFirestoreSessionPayload(
+  session: ClassSession,
+  schoolTimeZone = DEFAULT_SCHOOL_TIMEZONE
+): ClassSession {
+  const zone = normalizeTimeZone(session.createdInTimeZone || schoolTimeZone);
+  const startIso = normalizeUtcIsoString(session.startAtUtc);
+  const endIso = normalizeUtcIsoString(session.endAtUtc);
+  const utcRange =
+    startIso && endIso
+      ? {
+          startAtUtc: startIso,
+          endAtUtc: endIso,
+          createdInTimeZone: zone,
+        }
+      : computeSessionUtcRange(
+          session.date,
+          session.startTimeMmt || '19:00',
+          session.endTimeMmt,
+          Math.round((session.durationHours || 1.5) * 60),
+          zone
+        );
+
+  const startDateObj = new Date(utcRange.startAtUtc);
+  const endDateObj = new Date(utcRange.endAtUtc);
+  const startTs = !Number.isNaN(startDateObj.getTime())
+    ? Timestamp.fromDate(startDateObj)
+    : Timestamp.now();
+  const endTs = !Number.isNaN(endDateObj.getTime())
+    ? Timestamp.fromDate(endDateObj)
+    : Timestamp.fromMillis(startTs.toMillis() + Math.round((session.durationHours || 1.5) * 3600 * 1000));
+
+  return stripUndefinedDeep({
+    ...session,
+    startAtUtc: startTs,
+    endAtUtc: endTs,
+    createdInTimeZone: utcRange.createdInTimeZone,
+  });
 }
 
 export async function writeAuditLog(
@@ -200,7 +266,22 @@ export async function saveClassWithJoinCode(
     .slice(0, 32);
   const now = new Date().toISOString();
 
-  const classPayload: ClassCohort = {
+  // Check if old joinCode existed and changed so we deactivate the old joinCodes doc
+  let previousJoinCode = '';
+  try {
+    const existingSnap = await getDoc(doc(db, 'classes', cleanId));
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as ClassCohort;
+      if (existingData.joinCode && existingData.joinCode !== cleanCode) {
+        previousJoinCode = existingData.joinCode;
+      }
+    }
+  } catch {
+    // Non-fatal if doc doesn't exist yet
+  }
+
+  const classPayload: ClassCohort = stripUndefinedDeep({
+    ...cohort,
     id: cleanId,
     name: cohort.name.trim().slice(0, 140),
     levelId: sanitizeId(cohort.levelId),
@@ -211,7 +292,7 @@ export async function saveClassWithJoinCode(
     guardianIds: (cohort.guardianIds || []).slice(0, 50),
     type: cohort.type,
     capacity: Math.max(1, Math.min(50, Number(cohort.capacity) || 10)),
-    enrolledCount: Math.max(0, Math.min(50, Number(cohort.enrolledCount) || cohort.studentIds.length)),
+    enrolledCount: Math.max(0, Math.min(50, cohort.studentIds.length)),
     waitlistEnabled: Boolean(cohort.waitlistEnabled),
     scheduleDays: cohort.scheduleDays.slice(0, 7),
     scheduleTimeMmt: cohort.scheduleTimeMmt.slice(0, 20),
@@ -221,29 +302,40 @@ export async function saveClassWithJoinCode(
     meetingUrl: (cohort.meetingUrl || '').slice(0, 500),
     joinCode: cleanCode,
     joinCodeActive: Boolean(cohort.joinCodeActive),
-    joinCodeExpiresAt: (cohort.joinCodeExpiresAt || '').slice(0, 40),
+    joinCodeExpiresAt: (cohort.joinCodeExpiresAt || cohort.endDate || '').slice(0, 40),
     lessonNotes: (cohort.lessonNotes || '').slice(0, 3000),
     status: cohort.status,
     published: Boolean(cohort.published),
     createdAt: cohort.createdAt || now,
     updatedAt: now,
-  };
+  });
 
-  const joinCodePayload: JoinCode = {
+  const teacherDisplay =
+    (classPayload.teacherNames && classPayload.teacherNames.filter(Boolean).join(', ')) ||
+    'Teacher Hein';
+  const scheduleSummary = `${classPayload.scheduleDays.join('/')} ${classPayload.scheduleTimeMmt}`;
+
+  const joinCodePayload: JoinCode = stripUndefinedDeep({
     code: cleanCode,
     classId: cleanId,
     className: classPayload.name,
     levelId: classPayload.levelId,
     courseId: classPayload.courseId,
     teacherIds: classPayload.teacherIds,
+    teacherName: teacherDisplay.slice(0, 140),
+    scheduleSummary: scheduleSummary.slice(0, 140),
+    startDate: classPayload.startDate.slice(0, 20),
     active: classPayload.joinCodeActive,
     expiresAt: classPayload.joinCodeExpiresAt || '',
     usedCount: classPayload.enrolledCount,
-    maxUses: 50,
+    maxUses: classPayload.capacity,
     createdAt: now,
-  };
+  });
 
   const batch = writeBatch(db);
+  if (previousJoinCode) {
+    batch.update(doc(db, 'joinCodes', previousJoinCode), { active: false });
+  }
   batch.set(doc(db, 'classes', cleanId), classPayload);
   batch.set(doc(db, 'joinCodes', cleanCode), joinCodePayload);
   try {
@@ -253,7 +345,7 @@ export async function saveClassWithJoinCode(
       'CLASS_SAVED',
       'class',
       cleanId,
-      '',
+      previousJoinCode,
       `${classPayload.name} (${classPayload.levelId}, code: ${cleanCode})`
     );
   } catch (error) {
@@ -269,42 +361,53 @@ export async function regenerateClassJoinCode(
   const newCode = generateJoinCode(cohort.levelId, cohort.name);
   const now = new Date().toISOString();
   const batch = writeBatch(db);
+  const teacherDisplay =
+    (cohort.teacherNames && cohort.teacherNames.filter(Boolean).join(', ')) ||
+    'Teacher Hein';
+  const scheduleSummary = `${(cohort.scheduleDays || []).join('/')} ${cohort.scheduleTimeMmt || ''}`.trim();
 
   // Deactivate old code
   if (oldCode) {
     batch.set(
       doc(db, 'joinCodes', oldCode),
-      {
+      stripUndefinedDeep({
         code: oldCode,
         classId: cohort.id,
         className: cohort.name,
         levelId: cohort.levelId,
         courseId: cohort.courseId,
         teacherIds: cohort.teacherIds,
+        teacherName: teacherDisplay.slice(0, 140),
+        scheduleSummary: scheduleSummary.slice(0, 140),
+        startDate: (cohort.startDate || '').slice(0, 20),
         active: false,
+        expiresAt: cohort.joinCodeExpiresAt || cohort.endDate || '',
         usedCount: cohort.enrolledCount,
-        maxUses: 50,
+        maxUses: cohort.capacity || 50,
         createdAt: now,
-      } satisfies JoinCode
+      }) satisfies JoinCode
     );
   }
 
   // Create new active code
   batch.set(
     doc(db, 'joinCodes', newCode),
-    {
+    stripUndefinedDeep({
       code: newCode,
       classId: cohort.id,
       className: cohort.name,
       levelId: cohort.levelId,
       courseId: cohort.courseId,
       teacherIds: cohort.teacherIds,
+      teacherName: teacherDisplay.slice(0, 140),
+      scheduleSummary: scheduleSummary.slice(0, 140),
+      startDate: (cohort.startDate || '').slice(0, 20),
       active: true,
-      expiresAt: cohort.joinCodeExpiresAt || '',
-      usedCount: 0,
-      maxUses: 50,
+      expiresAt: cohort.joinCodeExpiresAt || cohort.endDate || '',
+      usedCount: cohort.enrolledCount,
+      maxUses: cohort.capacity || 50,
       createdAt: now,
-    } satisfies JoinCode
+    }) satisfies JoinCode
   );
 
   batch.update(doc(db, 'classes', cohort.id), {
@@ -346,17 +449,148 @@ export async function toggleJoinCodeActive(
   }
 }
 
+export interface JoinCodeCheckResult {
+  status: 'valid' | 'invalid' | 'expired' | 'full';
+  code: string;
+  joinCodeDoc?: JoinCode;
+  className?: string;
+  levelId?: string;
+  teacherDisplay?: string;
+  scheduleDisplay?: string;
+  startDisplay?: string;
+}
+
 /**
- * Redeem a class join code (works for both 'pending' users unlocking Student portal
- * AND existing students joining an additional class). Enforces capacity + waitlist!
+ * Pre-validates a class join code on the public landing page or sign-in card
+ * without writing anything to Firestore.
+ */
+export async function checkJoinCodeDetails(rawCode: string): Promise<JoinCodeCheckResult> {
+  const code = formatJoinCodeInput(rawCode);
+  if (code.replace(/-/g, '').length < 6) {
+    return { status: 'invalid', code };
+  }
+
+  let joinCodeDoc: JoinCode | null = null;
+  try {
+    const snap = await getDoc(doc(db, 'joinCodes', code));
+    if (snap.exists()) {
+      joinCodeDoc = snap.data() as JoinCode;
+    }
+  } catch {
+    return { status: 'invalid', code };
+  }
+
+  if (!joinCodeDoc || !joinCodeDoc.active) {
+    return { status: 'invalid', code };
+  }
+
+  const todayIso = getMyanmarTodayIso();
+  if (joinCodeDoc.expiresAt && joinCodeDoc.expiresAt < todayIso) {
+    return {
+      status: 'expired',
+      code,
+      joinCodeDoc,
+      className: joinCodeDoc.className,
+      levelId: joinCodeDoc.levelId,
+    };
+  }
+
+  // If signed in, also check the real class capacity
+  let clsData: ClassCohort | null = null;
+  try {
+    const clsSnap = await getDoc(doc(db, 'classes', joinCodeDoc.classId));
+    if (clsSnap.exists()) {
+      clsData = clsSnap.data() as ClassCohort;
+    }
+  } catch {
+    // Public signed-out user can't read classes/{classId}; rely on joinCodeDoc fields
+  }
+
+  if (clsData) {
+    if (!clsData.joinCodeActive || clsData.joinCode !== code) {
+      return { status: 'invalid', code };
+    }
+    if (clsData.joinCodeExpiresAt && clsData.joinCodeExpiresAt < todayIso) {
+      return {
+        status: 'expired',
+        code,
+        joinCodeDoc,
+        className: clsData.name,
+        levelId: clsData.levelId,
+      };
+    }
+    const enrolled = (clsData.studentIds || []).length;
+    if (enrolled >= clsData.capacity && !clsData.waitlistEnabled) {
+      return {
+        status: 'full',
+        code,
+        joinCodeDoc,
+        className: clsData.name,
+        levelId: clsData.levelId,
+      };
+    }
+  } else if (joinCodeDoc.usedCount >= joinCodeDoc.maxUses) {
+    return {
+      status: 'full',
+      code,
+      joinCodeDoc,
+      className: joinCodeDoc.className,
+      levelId: joinCodeDoc.levelId,
+    };
+  }
+
+  const teacherDisplay =
+    (clsData?.teacherNames && clsData.teacherNames.filter(Boolean).join(', ')) ||
+    joinCodeDoc.teacherName ||
+    'Teacher Hein';
+  const scheduleDisplay =
+    clsData && clsData.scheduleDays?.length
+      ? `${clsData.scheduleDays.join('/')} ${clsData.scheduleTimeMmt || ''}`.trim()
+      : joinCodeDoc.scheduleSummary || '';
+  const startRaw = clsData?.startDate || joinCodeDoc.startDate || '';
+  let startDisplay = '';
+  if (startRaw) {
+    const d = new Date(`${startRaw}T00:00:00Z`);
+    if (!Number.isNaN(d.getTime())) {
+      startDisplay = new Intl.DateTimeFormat('en-US', {
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }).format(d);
+    }
+  }
+
+  return {
+    status: 'valid',
+    code,
+    joinCodeDoc,
+    className: clsData?.name || joinCodeDoc.className,
+    levelId: clsData?.levelId || joinCodeDoc.levelId,
+    teacherDisplay,
+    scheduleDisplay,
+    startDisplay,
+  };
+}
+
+/**
+ * Atomic Join Code redemption:
+ * Validates code (exists, active, not expired, not full), loads the real class + future sessions + class lessonItems,
+ * and in ONE atomic batch:
+ * 1) Adds user.uid to classes/{classId}.studentIds and increments enrolledCount
+ * 2) Creates/updates enrollments/{enrId} with REAL classId, className, levelId, pricePlan (NEVER a placeholder)
+ * 3) Adds user.uid to all future/today sessions.studentIds
+ * 4) Adds user.uid to all class lessonItems.studentIds
+ * 5) Sets users/{uid}.role='student', status='Active', activeLevelIds, joinedWithCode
+ * 6) Updates joinCodes/{code}.usedCount
+ * 7) Creates an initial invoice if the class has a fee (priceMmk > 0)
  */
 export async function redeemJoinCode(
   rawCode: string,
   user: UserProfile
-): Promise<{ status: 'Active' | 'Waitlisted'; className: string; levelId: string }> {
-  const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
-  if (code.length < 4) {
-    throw new Error('Please enter a valid join code (e.g. B2-EVE-4M9P).');
+): Promise<{ status: 'Active' | 'Waitlisted'; className: string; levelId: string; classId: string }> {
+  const code = formatJoinCodeInput(rawCode);
+  if (code.replace(/-/g, '').length < 6) {
+    throw new Error("This code doesn't work. Check it with your teacher.");
   }
 
   let joinCodeDoc: JoinCode | null = null;
@@ -370,105 +604,215 @@ export async function redeemJoinCode(
   }
 
   if (!joinCodeDoc || !joinCodeDoc.active) {
-    throw new Error('This join code is invalid or has expired. Ask Teacher Hein for a fresh code.');
+    throw new Error("This code doesn't work. Check it with your teacher.");
   }
 
-  if (joinCodeDoc.expiresAt && joinCodeDoc.expiresAt < getMyanmarTodayIso()) {
-    throw new Error('This join code has expired. Please contact Heinfinity English.');
+  const todayIso = getMyanmarTodayIso();
+  if (joinCodeDoc.expiresAt && joinCodeDoc.expiresAt < todayIso) {
+    throw new Error('This class join code has expired. Please ask your teacher for a new code.');
   }
 
-  if (joinCodeDoc.usedCount >= joinCodeDoc.maxUses) {
-    throw new Error('This join code has reached its maximum number of uses.');
+  let cls: ClassCohort | null = null;
+  try {
+    const clsSnap = await getDoc(doc(db, 'classes', joinCodeDoc.classId));
+    if (clsSnap.exists()) {
+      cls = clsSnap.data() as ClassCohort;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `classes/${joinCodeDoc.classId}`);
+  }
+
+  if (!cls || !cls.joinCodeActive || cls.joinCode !== code) {
+    throw new Error("This code doesn't work. Check it with your teacher.");
+  }
+
+  if (cls.joinCodeExpiresAt && cls.joinCodeExpiresAt < todayIso) {
+    throw new Error('This class join code has expired. Please ask your teacher for a new code.');
+  }
+
+  const currentStudentIds = Array.from(new Set(cls.studentIds || []));
+  const alreadyInRoster = currentStudentIds.includes(user.uid);
+  const isFull = !alreadyInRoster && currentStudentIds.length >= cls.capacity;
+
+  if (isFull && !cls.waitlistEnabled) {
+    throw new Error('This class is full. Please contact Teacher Hein.');
   }
 
   const now = new Date().toISOString();
-  const enrId = sanitizeId(`enr_${user.uid}_${joinCodeDoc.classId}`);
+  const enrId = sanitizeId(`enr_${user.uid}_${cls.id}`);
   const batch = writeBatch(db);
 
-  // If user is currently 'pending', upgrade to 'student' using the valid joinCode and lock activeLevelIds to the joinCode's levelId
+  const nextActiveLevels = Array.from(
+    new Set([...(user.activeLevelIds || []), cls.levelId])
+  ).slice(0, 12);
+  const nextLevelHistory = Array.from(
+    new Set([...(user.levelHistory || []), cls.levelId])
+  ).slice(0, 12);
+
+  // Update users/{uid}
   if (user.role === 'pending') {
     batch.update(doc(db, 'users', user.uid), {
       role: 'student',
       status: 'Active',
       joinedWithCode: code,
-      activeLevelIds: [joinCodeDoc.levelId],
-      levelHistory: [joinCodeDoc.levelId],
+      activeLevelIds: [cls.levelId],
+      levelHistory: [cls.levelId],
+      updatedAt: now,
+    });
+  } else {
+    batch.update(doc(db, 'users', user.uid), {
+      status: 'Active',
+      joinedWithCode: code,
+      activeLevelIds: nextActiveLevels,
+      levelHistory: nextLevelHistory,
       updatedAt: now,
     });
   }
 
-  // Try checking class capacity if already accessible; otherwise default Active & let rules validate
-  let isFull = false;
-  let existingStudentIds: string[] = [];
-  let existingEnrolledCount = 0;
-  try {
-    const clsSnap = await getDoc(doc(db, 'classes', joinCodeDoc.classId));
-    if (clsSnap.exists()) {
-      const cls = clsSnap.data() as ClassCohort;
-      existingStudentIds = cls.studentIds || [];
-      existingEnrolledCount = cls.enrolledCount || existingStudentIds.length;
-      if (existingStudentIds.includes(user.uid)) {
-        return { status: 'Active', className: joinCodeDoc.className, levelId: joinCodeDoc.levelId };
-      }
-      isFull = existingEnrolledCount >= cls.capacity;
-    }
-  } catch {
-    // Non-enrolled student can't read class doc before joining; check via usedCount fallback
-    isFull = false;
-  }
-
   const enrollmentStatus: 'Active' | 'Waitlisted' = isFull ? 'Waitlisted' : 'Active';
+  const realPricePlan =
+    cls.type === 'free-charity'
+      ? 'Free / Scholarship'
+      : cls.discountLabel?.trim() ||
+        (cls.priceBillingMode === 'monthly'
+          ? 'Monthly Plan'
+          : cls.priceBillingMode === 'per_session'
+            ? 'Per Session / Hour'
+            : cls.type === '1-on-1'
+              ? '1-on-1 Private Course'
+              : 'Standard Course Plan');
+  const realPriceMmk =
+    cls.type === 'free-charity' ? 0 : Math.max(0, Number(cls.priceMmk) || 0);
 
-  const enrollmentPayload: Enrollment = {
+  const enrollmentPayload: Enrollment = stripUndefinedDeep({
     id: enrId,
     studentId: user.uid,
     studentName: user.displayName.slice(0, 120),
     studentEmail: user.email.slice(0, 200),
-    classId: joinCodeDoc.classId,
-    className: joinCodeDoc.className,
-    levelId: joinCodeDoc.levelId,
-    teacherIds: joinCodeDoc.teacherIds,
-    startDate: getMyanmarTodayIso(),
-    pricePlan: 'Join Code Enrollment',
+    guardianUid: user.guardianUid || '',
+    classId: cls.id,
+    className: cls.name,
+    levelId: cls.levelId,
+    teacherIds: cls.teacherIds,
+    startDate: cls.startDate || todayIso,
+    pricePlan: realPricePlan.slice(0, 80),
+    priceMmk: realPriceMmk,
+    discountMmk: 0,
     status: enrollmentStatus,
     joinCodeUsed: code,
     createdAt: now,
     updatedAt: now,
-  };
+  });
 
   batch.set(doc(db, 'enrollments', enrId), enrollmentPayload);
-  batch.update(doc(db, 'joinCodes', code), { usedCount: joinCodeDoc.usedCount + 1 });
 
   if (isFull) {
     const wlId = makeId('wl');
     const wlEntry: WaitlistEntry = {
       id: wlId,
-      classId: joinCodeDoc.classId,
-      className: joinCodeDoc.className,
+      classId: cls.id,
+      className: cls.name,
       studentId: user.uid,
       studentName: user.displayName.slice(0, 120),
       studentEmail: user.email.slice(0, 200),
-      position: existingEnrolledCount + 1,
+      position: currentStudentIds.length + 1,
       status: 'Waiting',
       createdAt: now,
     };
     batch.set(doc(db, 'waitlist', wlId), wlEntry);
-  } else if (existingStudentIds.length > 0 || user.role !== 'pending') {
-    // When class was readable and has space, atomically append student to class roster
+    batch.update(doc(db, 'joinCodes', code), { usedCount: joinCodeDoc.usedCount + 1 });
+  } else {
+    const nextStudentIds = alreadyInRoster
+      ? currentStudentIds
+      : [...currentStudentIds, user.uid].slice(0, 50);
+
+    if (!alreadyInRoster) {
+      batch.update(doc(db, 'classes', cls.id), {
+        studentIds: nextStudentIds,
+        enrolledCount: nextStudentIds.length,
+        updatedAt: now,
+      });
+    }
+
+    batch.update(doc(db, 'joinCodes', code), {
+      usedCount: nextStudentIds.length,
+    });
+
+    // Backfill student into all future/today sessions and class lessonItems
     try {
-      const clsSnap = await getDoc(doc(db, 'classes', joinCodeDoc.classId));
-      if (clsSnap.exists()) {
-        const cls = clsSnap.data() as ClassCohort;
-        if (!cls.studentIds.includes(user.uid) && cls.enrolledCount < cls.capacity) {
-          batch.update(doc(db, 'classes', joinCodeDoc.classId), {
-            studentIds: [...cls.studentIds, user.uid],
-            enrolledCount: cls.enrolledCount + 1,
-            updatedAt: now,
+      const [sessSnap, liSnap] = await Promise.all([
+        getDocs(query(collection(db, 'sessions'), where('classId', '==', cls.id))),
+        getDocs(query(collection(db, 'lessonItems'), where('classId', '==', cls.id))),
+      ]);
+
+      for (const sDoc of sessSnap.docs) {
+        const s = sDoc.data() as ClassSession;
+        const sStudents = Array.from(new Set(s.studentIds || []));
+        if (s.date >= todayIso && !sStudents.includes(user.uid)) {
+          batch.update(sDoc.ref, {
+            studentIds: [...sStudents, user.uid].slice(0, 50),
+          });
+        }
+      }
+
+      for (const lDoc of liSnap.docs) {
+        const li = lDoc.data() as LessonItem;
+        const lStudents = Array.from(new Set(li.studentIds || []));
+        if (!lStudents.includes(user.uid)) {
+          batch.update(lDoc.ref, {
+            studentIds: [...lStudents, user.uid].slice(0, 50),
           });
         }
       }
     } catch {
-      // Admin approval / sync handles roster mirror if class wasn't pre-readable
+      // Non-fatal if student query was empty
+    }
+
+    // Create initial invoice if the class has a price > 0
+    if (realPriceMmk > 0) {
+      const invId = sanitizeId(`inv_${enrId}`);
+      const dueDateObj = new Date(`${todayIso}T00:00:00+06:30`);
+      dueDateObj.setDate(dueDateObj.getDate() + 7);
+      const dueIso = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Yangon',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).format(dueDateObj);
+      const invDoc: Invoice = {
+        id: invId,
+        invoiceNumber: `HE-${todayIso.slice(0, 4)}-${code.replace(/[^A-Z0-9]/g, '').slice(-4)}-${user.uid.slice(0, 4).toUpperCase()}`,
+        studentId: user.uid,
+        studentName: user.displayName.slice(0, 120),
+        studentEmail: user.email.slice(0, 200),
+        studentPhoneTelegram: (user.phoneTelegram || '').slice(0, 80),
+        guardianUid: user.guardianUid || '',
+        enrollmentId: enrId,
+        classId: cls.id,
+        className: cls.name.slice(0, 140),
+        levelId: cls.levelId,
+        billingMonth: (cls.startDate || todayIso).slice(0, 7),
+        pricePlan: realPricePlan.slice(0, 100),
+        items: [
+          {
+            description: `${cls.name} — ${realPricePlan}`,
+            qty: 1,
+            unitPriceMmk: realPriceMmk,
+            amountMmk: realPriceMmk,
+          },
+        ],
+        subtotalMmk: realPriceMmk,
+        discountMmk: 0,
+        creditAppliedMmk: 0,
+        totalMmk: realPriceMmk,
+        paidAmountMmk: 0,
+        dueDate: dueIso,
+        status: 'Unpaid',
+        createdBy: user.uid,
+        createdAt: now,
+        updatedAt: now,
+      };
+      batch.set(doc(db, 'invoices', invId), invDoc);
     }
   }
 
@@ -480,9 +824,14 @@ export async function redeemJoinCode(
       'enrollment',
       enrId,
       '',
-      `${user.displayName} joined ${joinCodeDoc.className} via ${code} (${enrollmentStatus})`
+      `${user.displayName} joined ${cls.name} (${cls.id}) via ${code} (${enrollmentStatus})`
     );
-    return { status: enrollmentStatus, className: joinCodeDoc.className, levelId: joinCodeDoc.levelId };
+    return {
+      status: enrollmentStatus,
+      className: cls.name,
+      levelId: cls.levelId,
+      classId: cls.id,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `enrollments/${enrId}`);
   }
@@ -505,12 +854,15 @@ export async function adminEnrollStudent(
   actor: { uid: string; email: string; role: string }
 ): Promise<{ status: EnrollmentStatus; enrollment: Enrollment; invoice?: Invoice }> {
   const now = new Date().toISOString();
-  const isFull = cohort.enrolledCount >= cohort.capacity && options.status === 'Active';
+  const todayIso = getMyanmarTodayIso();
+  const currentStudentIds = Array.from(new Set(cohort.studentIds || []));
+  const alreadyInRoster = currentStudentIds.includes(student.uid);
+  const isFull = !alreadyInRoster && currentStudentIds.length >= cohort.capacity && options.status === 'Active';
   const finalStatus: EnrollmentStatus =
     isFull && cohort.waitlistEnabled ? 'Waitlisted' : options.status;
 
-  const enrId = makeId('enr');
-  const enrollment: Enrollment = {
+  const enrId = sanitizeId(`enr_${student.uid}_${cohort.id}`);
+  const enrollment: Enrollment = stripUndefinedDeep({
     id: enrId,
     studentId: student.uid,
     studentName: student.displayName.slice(0, 120),
@@ -520,7 +872,7 @@ export async function adminEnrollStudent(
     className: cohort.name,
     levelId: cohort.levelId,
     teacherIds: cohort.teacherIds,
-    startDate: getMyanmarTodayIso(),
+    startDate: cohort.startDate || todayIso,
     pricePlan: options.pricePlan.slice(0, 80),
     priceMmk: Math.max(0, options.priceMmk),
     discountMmk: Math.max(0, options.discountMmk),
@@ -530,7 +882,7 @@ export async function adminEnrollStudent(
     notes: (options.notes || '').slice(0, 1000),
     createdAt: now,
     updatedAt: now,
-  };
+  });
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'enrollments', enrId), enrollment);
@@ -549,8 +901,10 @@ export async function adminEnrollStudent(
       createdAt: now,
     };
     batch.set(doc(db, 'waitlist', wlId), wl);
-  } else if (finalStatus === 'Active' && !cohort.studentIds.includes(student.uid)) {
-    const nextStudents = [...cohort.studentIds, student.uid].slice(0, 50);
+  } else if (finalStatus === 'Active') {
+    const nextStudents = alreadyInRoster
+      ? currentStudentIds
+      : [...currentStudentIds, student.uid].slice(0, 50);
     const nextGuardians =
       student.guardianUid && !(cohort.guardianIds || []).includes(student.guardianUid)
         ? [...(cohort.guardianIds || []), student.guardianUid].slice(0, 50)
@@ -561,9 +915,42 @@ export async function adminEnrollStudent(
       enrolledCount: nextStudents.length,
       updatedAt: now,
     });
+    if (cohort.joinCode) {
+      batch.update(doc(db, 'joinCodes', cohort.joinCode), {
+        usedCount: nextStudents.length,
+      });
+    }
+
+    // Backfill student.uid into all sessions and class lessonItems for this class
+    try {
+      const [sessSnap, liSnap] = await Promise.all([
+        getDocs(query(collection(db, 'sessions'), where('classId', '==', cohort.id))),
+        getDocs(query(collection(db, 'lessonItems'), where('classId', '==', cohort.id))),
+      ]);
+      for (const sDoc of sessSnap.docs) {
+        const s = sDoc.data() as ClassSession;
+        const sStudents = Array.from(new Set(s.studentIds || []));
+        if (!sStudents.includes(student.uid)) {
+          batch.update(sDoc.ref, {
+            studentIds: [...sStudents, student.uid].slice(0, 50),
+          });
+        }
+      }
+      for (const lDoc of liSnap.docs) {
+        const li = lDoc.data() as LessonItem;
+        const lStudents = Array.from(new Set(li.studentIds || []));
+        if (!lStudents.includes(student.uid)) {
+          batch.update(lDoc.ref, {
+            studentIds: [...lStudents, student.uid].slice(0, 50),
+          });
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
   }
 
-  // Update student's activeLevelIds and levelHistory when Owner/Admin enrolls them
+  // Update student's activeLevelIds, role, and levelHistory when Owner/Admin enrolls them
   if (finalStatus === 'Active') {
     const nextActiveLevels = Array.from(
       new Set([...(student.activeLevelIds || student.levelHistory || []), cohort.levelId])
@@ -572,6 +959,7 @@ export async function adminEnrollStudent(
       new Set([...(student.levelHistory || []), cohort.levelId])
     ).slice(0, 12);
     batch.update(doc(db, 'users', student.uid), {
+      ...(student.role === 'pending' ? { role: 'student' } : {}),
       activeLevelIds: nextActiveLevels,
       levelHistory: nextLevelHistory,
       status: 'Active',
@@ -582,11 +970,10 @@ export async function adminEnrollStudent(
   let createdInvoice: Invoice | undefined;
   const shouldCreateInvoice = options.autoCreateInvoice !== false && options.priceMmk > 0 && finalStatus !== 'Waitlisted';
   if (shouldCreateInvoice) {
-    const invId = makeId('inv');
+    const invId = sanitizeId(`inv_${enrId}`);
     const subtotal = Math.max(0, Math.round(options.priceMmk));
     const discount = Math.min(subtotal, Math.max(0, Math.round(options.discountMmk)));
     const total = Math.max(0, subtotal - discount);
-    const todayIso = getMyanmarTodayIso();
     const dueDateObj = new Date(`${todayIso}T00:00:00+06:30`);
     dueDateObj.setDate(dueDateObj.getDate() + 7);
     const dueIso = new Intl.DateTimeFormat('en-CA', {
@@ -659,6 +1046,7 @@ export async function updateEnrollmentStatus(
   actor: { uid: string; email: string; role: string }
 ): Promise<void> {
   const now = new Date().toISOString();
+  const todayIso = getMyanmarTodayIso();
   const oldStatus = enrollment.status;
   const batch = writeBatch(db);
 
@@ -679,6 +1067,36 @@ export async function updateEnrollmentStatus(
       enrolledCount: nextStudents.length,
       updatedAt: now,
     });
+    if (cohort.joinCode) {
+      batch.update(doc(db, 'joinCodes', cohort.joinCode), {
+        usedCount: nextStudents.length,
+      });
+    }
+
+    // Update future sessions' studentIds when dropping or re-activating
+    try {
+      const sessSnap = await getDocs(
+        query(collection(db, 'sessions'), where('classId', '==', cohort.id))
+      );
+      for (const sDoc of sessSnap.docs) {
+        const s = sDoc.data() as ClassSession;
+        if (s.date >= todayIso && s.status !== 'Completed') {
+          let sStudents = Array.from(new Set(s.studentIds || []));
+          if (newStatus === 'Active' && !sStudents.includes(enrollment.studentId)) {
+            sStudents.push(enrollment.studentId);
+            batch.update(sDoc.ref, { studentIds: sStudents.slice(0, 50) });
+          } else if (
+            (newStatus === 'Dropped' || newStatus === 'Completed') &&
+            sStudents.includes(enrollment.studentId)
+          ) {
+            sStudents = sStudents.filter((id) => id !== enrollment.studentId);
+            batch.update(sDoc.ref, { studentIds: sStudents });
+          }
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
   }
 
   try {
@@ -706,7 +1124,7 @@ export async function offerSeatToWaitlist(
   batch.update(doc(db, 'waitlist', entry.id), { status: 'Accepted' });
 
   // Find waitlisted enrollment or create active one
-  const enrId = makeId('enr');
+  const enrId = sanitizeId(`enr_${entry.studentId}_${cohort.id}`);
   const enrollment: Enrollment = {
     id: enrId,
     studentId: entry.studentId,
@@ -717,7 +1135,7 @@ export async function offerSeatToWaitlist(
     levelId: cohort.levelId,
     teacherIds: cohort.teacherIds,
     startDate: getMyanmarTodayIso(),
-    pricePlan: 'Waitlist Seat Offer',
+    pricePlan: cohort.discountLabel || 'Standard Course Plan',
     status: 'Active',
     createdAt: now,
     updatedAt: now,
@@ -767,10 +1185,11 @@ export async function saveUnit(unit: Unit): Promise<void> {
 
 export async function saveLessonItem(item: LessonItem): Promise<void> {
   const cleanId = sanitizeId(item.id || makeId('li'));
-  const payload: LessonItem = {
+  const payload: LessonItem = stripUndefinedDeep({
+    ...item,
     id: cleanId,
     levelId: sanitizeId(item.levelId),
-    unitNumber: Math.max(1, Math.min(50, Number(item.unitNumber) || 1)),
+    unitNumber: Math.max(0, Math.min(50, Number(item.unitNumber) || 1)),
     classId: item.classId ? sanitizeId(item.classId) : '',
     scope: item.scope,
     teacherIds: (item.teacherIds || []).slice(0, 5),
@@ -788,7 +1207,7 @@ export async function saveLessonItem(item: LessonItem): Promise<void> {
     ...(item.assignedStudentIds && item.assignedStudentIds.length > 0
       ? { assignedStudentIds: item.assignedStudentIds.slice(0, 50) }
       : {}),
-  };
+  });
   try {
     await setDoc(doc(db, 'lessonItems', cleanId), payload);
   } catch (error) {
@@ -872,38 +1291,22 @@ export async function saveSession(
   schoolTimeZone = DEFAULT_SCHOOL_TIMEZONE
 ): Promise<void> {
   const cleanId = sanitizeId(session.id || makeId('sess'));
-  const zone = normalizeTimeZone(session.createdInTimeZone || schoolTimeZone);
-  const utcRange =
-    session.startAtUtc && session.endAtUtc
-      ? {
-          startAtUtc: session.startAtUtc,
-          endAtUtc: session.endAtUtc,
-          createdInTimeZone: zone,
-        }
-      : computeSessionUtcRange(
-          session.date,
-          session.startTimeMmt,
-          session.endTimeMmt,
-          Math.round((session.durationHours || 1.5) * 60),
-          zone
-        );
-
-  const payload: ClassSession = {
-    ...session,
-    id: cleanId,
-    classId: sanitizeId(session.classId),
-    className: session.className.slice(0, 140),
-    levelId: sanitizeId(session.levelId),
-    teacherIds: session.teacherIds.slice(0, 5),
-    studentIds: session.studentIds.slice(0, 50),
-    guardianIds: (session.guardianIds || []).slice(0, 50),
-    startAtUtc: utcRange.startAtUtc,
-    endAtUtc: utcRange.endAtUtc,
-    createdInTimeZone: utcRange.createdInTimeZone,
-    topic: session.topic.slice(0, 200),
-    meetingUrl: (session.meetingUrl || '').slice(0, 500),
-    lessonNotes: (session.lessonNotes || '').slice(0, 2000),
-  };
+  const payload = toFirestoreSessionPayload(
+    {
+      ...session,
+      id: cleanId,
+      classId: sanitizeId(session.classId),
+      className: session.className.slice(0, 140),
+      levelId: sanitizeId(session.levelId),
+      teacherIds: session.teacherIds.slice(0, 5),
+      studentIds: session.studentIds.slice(0, 50),
+      guardianIds: (session.guardianIds || []).slice(0, 50),
+      topic: session.topic.slice(0, 200),
+      meetingUrl: (session.meetingUrl || '').slice(0, 500),
+      lessonNotes: (session.lessonNotes || '').slice(0, 2000),
+    },
+    schoolTimeZone
+  );
   try {
     await setDoc(doc(db, 'sessions', cleanId), payload);
   } catch (error) {
@@ -923,11 +1326,20 @@ export async function updateSessionNotes(sessionId: string, lessonNotes: string)
 
 /**
  * Section H: Student presses "Join class" -> auto-attendance (Present or Late).
+ * Blocked if session starts > 15 minutes in the future or ended > 7 days ago.
  */
 export async function recordStudentJoinAttendance(
   session: ClassSession,
   student: UserProfile
 ): Promise<AttendanceRecord> {
+  const win = getSessionAttendanceWindowState(session);
+  if (win.state === 'future') {
+    throw new Error('Attendance opens 15 minutes before class starts.');
+  }
+  if (win.state === 'past_locked') {
+    throw new Error('Attendance window closed (more than 7 days after session).');
+  }
+
   const docId = sanitizeId(`${session.id}_${student.uid}`);
   const status = evaluateJoinAttendanceStatus(session.date, session.startTimeMmt);
   const now = new Date().toISOString();
@@ -960,6 +1372,7 @@ export async function recordStudentJoinAttendance(
 
 /**
  * Section H: Teacher confirms/edits attendance and automatically deducts hour-package balance once.
+ * Enforces the [-15m, +7d] attendance window (with Owner-only override + required reason for past > 7d sessions).
  */
 export async function saveTeacherAttendance(params: {
   session: ClassSession;
@@ -967,8 +1380,26 @@ export async function saveTeacherAttendance(params: {
   status: AttendanceStatus;
   existingRecord?: AttendanceRecord;
   enrollment?: Enrollment;
+  overrideReason?: string;
+  actor?: { uid: string; email: string; role: string };
 }): Promise<AttendanceRecord> {
-  const { session, student, status, existingRecord, enrollment } = params;
+  const { session, student, status, existingRecord, enrollment, overrideReason, actor } = params;
+  const win = getSessionAttendanceWindowState(session);
+
+  if (win.state === 'future') {
+    throw new Error('Attendance opens 15 min before class. Future session attendance cannot be recorded.');
+  }
+
+  const cleanReason = (overrideReason || '').trim().slice(0, 500);
+  if (win.state === 'past_locked') {
+    if (actor?.role !== 'owner') {
+      throw new Error('Attendance window closed (7 days after class). Only the School Owner can override past attendance.');
+    }
+    if (cleanReason.length < 3) {
+      throw new Error('Please enter a reason (at least 3 characters) to override past attendance.');
+    }
+  }
+
   const docId = sanitizeId(`${session.id}_${student.uid}`);
   const now = new Date().toISOString();
 
@@ -977,7 +1408,7 @@ export async function saveTeacherAttendance(params: {
     (status === 'Present' || status === 'Late') &&
     !existingRecord?.hoursDeducted;
 
-  const record: AttendanceRecord = {
+  const record: AttendanceRecord = stripUndefinedDeep({
     id: docId,
     sessionId: session.id,
     classId: session.classId,
@@ -992,8 +1423,21 @@ export async function saveTeacherAttendance(params: {
     joinedAt: existingRecord?.joinedAt || '',
     confirmedByTeacher: true,
     hoursDeducted: existingRecord?.hoursDeducted || shouldDeductHours,
+    ...(cleanReason ? { overrideReason: cleanReason } : {}),
     updatedAt: now,
-  };
+  });
+
+  // Ensure the session doc in Firestore has startAtUtc as a Firestore Timestamp before writing attendance
+  const sessionNeedsTimestampUpgrade =
+    !(session.startAtUtc instanceof Timestamp) &&
+    typeof (session.startAtUtc as { toDate?: unknown })?.toDate !== 'function';
+  if (sessionNeedsTimestampUpgrade) {
+    try {
+      await setDoc(doc(db, 'sessions', session.id), toFirestoreSessionPayload(session));
+    } catch {
+      // Proceed to batch commit
+    }
+  }
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'attendance', docId), record);
@@ -1008,6 +1452,16 @@ export async function saveTeacherAttendance(params: {
 
   try {
     await batch.commit();
+    if (win.state === 'past_locked' && actor) {
+      await writeAuditLog(
+        actor,
+        'ATTENDANCE_OWNER_OVERRIDE',
+        'attendance',
+        docId,
+        existingRecord?.status || 'None',
+        `${student.displayName} · ${session.date} (${session.className}) -> ${status} · Reason: ${cleanReason}`
+      );
+    }
     return record;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `attendance/${docId}`);
@@ -3521,14 +3975,20 @@ export async function saveClassFromWizard(
     id: classId,
     name: payload.cohort.name.trim().slice(0, 140),
     joinCode: cleanJoinCode,
+    joinCodeExpiresAt: (payload.cohort.joinCodeExpiresAt || payload.cohort.endDate || '').slice(0, 40),
     studentIds: finalStudentIds,
     enrolledCount: finalStudentIds.length,
     topics: (payload.cohort.topics || []).slice(0, 40),
     linkedPracticeSetIds: (payload.cohort.linkedPracticeSetIds || []).slice(0, 150),
-    skippedDates: (payload.cohort.skippedDates || []).slice(0, 60),
+    skippedDates: (payload.cohort.skippedDates || []).slice(0, 150),
     updatedAt: now,
     createdAt: payload.cohort.createdAt || now,
   });
+
+  const teacherDisplay =
+    (finalCohort.teacherNames && finalCohort.teacherNames.filter(Boolean).join(', ')) ||
+    'Teacher Hein';
+  const scheduleSummary = `${(finalCohort.scheduleDays || []).join('/')} ${finalCohort.scheduleTimeMmt || ''}`.trim();
 
   const joinCodeDoc: JoinCode = stripUndefinedDeep({
     code: cleanJoinCode,
@@ -3537,10 +3997,13 @@ export async function saveClassFromWizard(
     levelId: finalCohort.levelId,
     courseId: finalCohort.courseId,
     teacherIds: finalCohort.teacherIds,
+    teacherName: teacherDisplay.slice(0, 140),
+    scheduleSummary: scheduleSummary.slice(0, 140),
+    startDate: (finalCohort.startDate || '').slice(0, 20),
     active: finalCohort.joinCodeActive,
     expiresAt: finalCohort.joinCodeExpiresAt,
     usedCount: finalCohort.enrolledCount,
-    maxUses: Math.max(50, finalCohort.capacity * 2),
+    maxUses: finalCohort.capacity,
     createdAt: now,
   });
 
@@ -3551,7 +4014,7 @@ export async function saveClassFromWizard(
     const sid = sanitizeId(
       s.id && !s.id.startsWith('wiz_sess_') ? s.id : `${classId}_sess_${idx + 1}`
     );
-    const sessionDoc: ClassSession = stripUndefinedDeep({
+    const sessionDoc: ClassSession = toFirestoreSessionPayload({
       ...s,
       id: sid,
       classId,
@@ -4932,6 +5395,1403 @@ export async function assignTeachersToClass(
     handleFirestoreError(error, OperationType.UPDATE, `classes/${cleanId}`);
   }
 }
+
+// ==========================================
+// Flexible Class Dates, Per-Session Lesson Assignment & Single-Session Controls
+// ==========================================
+
+export async function assignLessonOrTopicToSession(params: {
+  session: ClassSession;
+  cohort: ClassCohort;
+  assignment: SessionLessonAssignment;
+  allLessons?: LessonItem[];
+  actor: { uid: string; email: string; role: string };
+}): Promise<{
+  updatedSession: ClassSession;
+  updatedCohort: ClassCohort;
+  savedLessonItem?: LessonItem;
+}> {
+  const { session, cohort, assignment, allLessons = [], actor } = params;
+  const now = new Date().toISOString();
+  const allStructure = getAllEmpowerStructureItems(allLessons);
+  const matched = assignment.lessonCode
+    ? allStructure.find((item) => item.lessonCode === assignment.lessonCode)
+    : undefined;
+
+  let nextTopic = session.topic;
+  let lessonCode: string | undefined;
+  let lessonLevelId: string | undefined;
+  let lessonTitle: string | undefined;
+  let practiceSetId: string | undefined;
+  let studioLessonId: string | undefined;
+  const sessionKind: SessionKind = assignment.kind;
+  const practiceReleaseMode = assignment.practiceReleaseMode || 'follow_session_date';
+
+  let savedLessonItem: LessonItem | undefined;
+  const nextLinkedPracticeSets = new Set<string>(cohort.linkedPracticeSetIds || []);
+  const nextLessonSchedule: Record<string, string> = { ...(cohort.lessonSchedule || {}) };
+
+  if (sessionKind === 'lesson' && matched) {
+    lessonCode = matched.lessonCode;
+    lessonLevelId = matched.levelId;
+    lessonTitle = `${matched.lessonCode} · ${matched.lessonName}`.slice(0, 180);
+    practiceSetId = matched.practiceSetId;
+    nextTopic = lessonTitle;
+    nextLinkedPracticeSets.add(matched.practiceSetId);
+    nextLessonSchedule[matched.lessonCode] = session.date;
+
+    const lid = sanitizeId(`li_${cohort.id}_${matched.lessonCode}`);
+    savedLessonItem = stripUndefinedDeep({
+      id: lid,
+      levelId: cohort.levelId, // Assigned through the class's levelId so level lock works even for cross-level lessons!
+      unitNumber: matched.unitNumber,
+      classId: cohort.id,
+      scope: 'class',
+      teacherIds: (cohort.teacherIds || []).slice(0, 5),
+      studentIds: (cohort.studentIds || []).slice(0, 50),
+      topic: matched.unitTopicLabel.slice(0, 120),
+      title: lessonTitle,
+      type: 'Quiz',
+      url: `/app/practice?set=${matched.practiceSetId}`,
+      instructions: (matched.objective || `Complete lesson practice ${matched.practiceSetId}.`).slice(0, 2000),
+      releaseDate: practiceReleaseMode === 'open_now' ? cohort.startDate : session.date,
+      order: matched.order || 1,
+      published: practiceReleaseMode !== 'hidden',
+      lessonCode: matched.lessonCode,
+      shortLessonCode: matched.shortLessonCode,
+      lessonType: matched.lessonType,
+      countsAsClassDay: true,
+      ...(matched.objective ? { objective: matched.objective.slice(0, 400) } : {}),
+      ...(matched.grammar ? { grammar: matched.grammar.slice(0, 400) } : {}),
+      ...(matched.vocabulary ? { vocabulary: matched.vocabulary.slice(0, 400) } : {}),
+      ...(matched.pronunciation ? { pronunciation: matched.pronunciation.slice(0, 400) } : {}),
+      ...(matched.everydayEnglishOrWriting
+        ? { everydayEnglishOrWriting: matched.everydayEnglishOrWriting.slice(0, 400) }
+        : {}),
+      ...(matched.framework ? { framework: matched.framework.slice(0, 80) } : {}),
+      practiceSetId: matched.practiceSetId,
+      createdBy: actor.uid,
+    });
+  } else if (sessionKind === 'studio_lesson' && assignment.studioLessonId) {
+    studioLessonId = assignment.studioLessonId;
+    lessonTitle = (assignment.lessonTitle || assignment.topic || 'Content Studio Lesson').slice(0, 180);
+    nextTopic = lessonTitle;
+    if (assignment.practiceSetId) {
+      practiceSetId = assignment.practiceSetId;
+      nextLinkedPracticeSets.add(assignment.practiceSetId);
+    }
+  } else if (sessionKind === 'review') {
+    nextTopic = (assignment.topic?.trim() || 'Review / Free conversation').slice(0, 180);
+  } else {
+    nextTopic = (assignment.topic?.trim() || 'Custom topic').slice(0, 180);
+  }
+
+  const rawSession: ClassSession = {
+    ...session,
+    topic: nextTopic,
+    lessonCode,
+    lessonLevelId,
+    lessonTitle,
+    practiceSetId,
+    studioLessonId,
+    sessionKind,
+    practiceReleaseMode,
+  };
+  if (!lessonCode) delete rawSession.lessonCode;
+  if (!lessonLevelId) delete rawSession.lessonLevelId;
+  if (!lessonTitle) delete rawSession.lessonTitle;
+  if (!practiceSetId) delete rawSession.practiceSetId;
+  if (!studioLessonId) delete rawSession.studioLessonId;
+
+  const updatedSession = toFirestoreSessionPayload(rawSession);
+  const updatedCohort: ClassCohort = stripUndefinedDeep({
+    ...cohort,
+    linkedPracticeSetIds: Array.from(nextLinkedPracticeSets).slice(0, 150),
+    lessonSchedule: nextLessonSchedule,
+    updatedAt: now,
+  });
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'sessions', updatedSession.id), updatedSession);
+  batch.set(doc(db, 'classes', updatedCohort.id), updatedCohort);
+  if (savedLessonItem) {
+    batch.set(doc(db, 'lessonItems', savedLessonItem.id), savedLessonItem);
+  }
+
+  try {
+    await batch.commit();
+    await writeAuditLog(
+      actor,
+      'SESSION_LESSON_SET',
+      'session',
+      updatedSession.id,
+      session.topic,
+      `${updatedSession.date} -> ${updatedSession.topic}`
+    );
+    return { updatedSession, updatedCohort, savedLessonItem };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `sessions/${updatedSession.id}`);
+  }
+}
+
+export async function swapSessionLessons(params: {
+  sessionA: ClassSession;
+  sessionB: ClassSession;
+  cohort: ClassCohort;
+  actor: { uid: string; email: string; role: string };
+}): Promise<{ updatedA: ClassSession; updatedB: ClassSession; updatedCohort: ClassCohort }> {
+  const { sessionA, sessionB, cohort, actor } = params;
+  const now = new Date().toISOString();
+
+  const pickLessonFields = (src: ClassSession) => ({
+    topic: src.topic,
+    lessonCode: src.lessonCode,
+    lessonLevelId: src.lessonLevelId,
+    lessonTitle: src.lessonTitle,
+    practiceSetId: src.practiceSetId,
+    studioLessonId: src.studioLessonId,
+    sessionKind: src.sessionKind,
+    practiceReleaseMode: src.practiceReleaseMode,
+  });
+
+  const fieldsA = pickLessonFields(sessionA);
+  const fieldsB = pickLessonFields(sessionB);
+
+  const applyFields = (target: ClassSession, f: ReturnType<typeof pickLessonFields>): ClassSession => {
+    const next: ClassSession = {
+      ...target,
+      topic: f.topic,
+      lessonCode: f.lessonCode,
+      lessonLevelId: f.lessonLevelId,
+      lessonTitle: f.lessonTitle,
+      practiceSetId: f.practiceSetId,
+      studioLessonId: f.studioLessonId,
+      sessionKind: f.sessionKind,
+      practiceReleaseMode: f.practiceReleaseMode,
+    };
+    if (!f.lessonCode) delete next.lessonCode;
+    if (!f.lessonLevelId) delete next.lessonLevelId;
+    if (!f.lessonTitle) delete next.lessonTitle;
+    if (!f.practiceSetId) delete next.practiceSetId;
+    if (!f.studioLessonId) delete next.studioLessonId;
+    if (!f.sessionKind) delete next.sessionKind;
+    if (!f.practiceReleaseMode) delete next.practiceReleaseMode;
+    return toFirestoreSessionPayload(next);
+  };
+
+  const updatedA = applyFields(sessionA, fieldsB);
+  const updatedB = applyFields(sessionB, fieldsA);
+
+  const nextSchedule: Record<string, string> = { ...(cohort.lessonSchedule || {}) };
+  if (updatedA.lessonCode) nextSchedule[updatedA.lessonCode] = updatedA.date;
+  if (updatedB.lessonCode) nextSchedule[updatedB.lessonCode] = updatedB.date;
+
+  const updatedCohort: ClassCohort = stripUndefinedDeep({
+    ...cohort,
+    lessonSchedule: nextSchedule,
+    updatedAt: now,
+  });
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'sessions', updatedA.id), updatedA);
+  batch.set(doc(db, 'sessions', updatedB.id), updatedB);
+  batch.set(doc(db, 'classes', updatedCohort.id), updatedCohort);
+
+  if (updatedA.lessonCode) {
+    const lidA = sanitizeId(`li_${cohort.id}_${updatedA.lessonCode}`);
+    try {
+      const snap = await getDoc(doc(db, 'lessonItems', lidA));
+      if (snap.exists()) {
+        batch.update(doc(db, 'lessonItems', lidA), {
+          releaseDate:
+            updatedA.practiceReleaseMode === 'open_now' ? cohort.startDate : updatedA.date,
+        });
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+  if (updatedB.lessonCode) {
+    const lidB = sanitizeId(`li_${cohort.id}_${updatedB.lessonCode}`);
+    try {
+      const snap = await getDoc(doc(db, 'lessonItems', lidB));
+      if (snap.exists()) {
+        batch.update(doc(db, 'lessonItems', lidB), {
+          releaseDate:
+            updatedB.practiceReleaseMode === 'open_now' ? cohort.startDate : updatedB.date,
+        });
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  try {
+    await batch.commit();
+    await writeAuditLog(
+      actor,
+      'SESSION_LESSONS_SWAPPED',
+      'class',
+      cohort.id,
+      `${sessionA.date}: ${sessionA.topic} <-> ${sessionB.date}: ${sessionB.topic}`,
+      `${updatedA.date}: ${updatedA.topic} <-> ${updatedB.date}: ${updatedB.topic}`
+    );
+    return { updatedA, updatedB, updatedCohort };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `classes/${cohort.id}`);
+  }
+}
+
+export async function rescheduleOrCancelSingleSession(params: {
+  session: ClassSession;
+  newDate?: string;
+  newStartTimeMmt?: string;
+  durationMinutes?: number;
+  cancel?: boolean;
+  restoreScheduled?: boolean;
+  isMakeup?: boolean;
+  topic?: string;
+  actor: { uid: string; email: string; role: string };
+}): Promise<ClassSession> {
+  const {
+    session,
+    newDate,
+    newStartTimeMmt,
+    durationMinutes,
+    cancel,
+    restoreScheduled,
+    isMakeup,
+    topic,
+    actor,
+  } = params;
+  const now = new Date().toISOString();
+  const nextDate = (newDate || session.date).slice(0, 20);
+  const nextStart = (newStartTimeMmt || session.startTimeMmt).slice(0, 20);
+  const durMins =
+    durationMinutes || Math.max(15, Math.round((session.durationHours || 1.5) * 60));
+  const nextEnd = computeEndTime(nextStart, durMins);
+  const nextStatus: ClassSession['status'] = cancel
+    ? 'Cancelled'
+    : restoreScheduled
+      ? 'Scheduled'
+      : session.status;
+
+  const updatedSession = toFirestoreSessionPayload({
+    ...session,
+    date: nextDate,
+    startTimeMmt: nextStart,
+    endTimeMmt: nextEnd,
+    durationHours: Number((durMins / 60).toFixed(2)),
+    status: nextStatus,
+    ...(isMakeup !== undefined ? { isMakeup } : {}),
+    ...(topic !== undefined ? { topic: topic.trim().slice(0, 190) } : {}),
+  });
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'sessions', updatedSession.id), updatedSession);
+
+  if (updatedSession.lessonCode && nextDate !== session.date) {
+    const lid = sanitizeId(`li_${updatedSession.classId}_${updatedSession.lessonCode}`);
+    try {
+      const snap = await getDoc(doc(db, 'lessonItems', lid));
+      if (snap.exists()) {
+        batch.update(doc(db, 'lessonItems', lid), { releaseDate: nextDate });
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  // Notify enrolled students of this class
+  for (const stuUid of (updatedSession.studentIds || []).slice(0, 30)) {
+    const ntfId = makeId('ntf');
+    const title = cancel
+      ? `Class session cancelled (${session.date})`
+      : nextDate !== session.date || nextStart !== session.startTimeMmt
+        ? `Class session moved to ${nextDate} at ${nextStart}`
+        : `Class session updated (${nextDate})`;
+    const body = cancel
+      ? `${updatedSession.className}: the session on ${session.date} (${updatedSession.topic}) has been cancelled.`
+      : `${updatedSession.className}: "${updatedSession.topic}" is scheduled for ${nextDate} at ${nextStart} (Myanmar Time).`;
+    const ntf: AppNotification = {
+      id: ntfId,
+      recipientUid: sanitizeId(stuUid),
+      type: 'announcement',
+      title: title.slice(0, 140),
+      body: body.slice(0, 500),
+      linkPath: '/app',
+      read: false,
+      createdAt: now,
+    };
+    batch.set(doc(db, 'notifications', ntfId), ntf);
+  }
+
+  try {
+    await batch.commit();
+    await writeAuditLog(
+      actor,
+      cancel ? 'SESSION_CANCELLED' : 'SESSION_RESCHEDULED',
+      'session',
+      updatedSession.id,
+      `${session.date} ${session.startTimeMmt} (${session.status})`,
+      `${updatedSession.date} ${updatedSession.startTimeMmt} (${updatedSession.status})`
+    );
+    return updatedSession;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `sessions/${updatedSession.id}`);
+  }
+}
+
+export async function addExtraOrMakeupSession(params: {
+  cohort: ClassCohort;
+  date: string;
+  startTimeMmt: string;
+  durationMinutes: number;
+  isMakeup: boolean;
+  assignment: SessionLessonAssignment;
+  allLessons?: LessonItem[];
+  actor: { uid: string; email: string; role: string };
+}): Promise<{
+  createdSession: ClassSession;
+  updatedCohort: ClassCohort;
+  savedLessonItem?: LessonItem;
+}> {
+  const { cohort, date, startTimeMmt, durationMinutes, isMakeup, assignment, allLessons = [], actor } = params;
+  const now = new Date().toISOString();
+  const sid = sanitizeId(`${cohort.id}_sess_${date}_${Date.now().toString(36).slice(-4)}`);
+  const endTimeMmt = computeEndTime(startTimeMmt, durationMinutes);
+
+  const baseSession: ClassSession = toFirestoreSessionPayload({
+    id: sid,
+    classId: cohort.id,
+    className: cohort.name,
+    levelId: cohort.levelId,
+    teacherIds: cohort.teacherIds || [],
+    studentIds: cohort.studentIds || [],
+    guardianIds: cohort.guardianIds || [],
+    date,
+    startTimeMmt,
+    endTimeMmt,
+    durationHours: Number((durationMinutes / 60).toFixed(2)),
+    topic: assignment.topic?.trim() || (isMakeup ? 'Make-up class' : 'Extra session'),
+    meetingUrl: cohort.meetingUrl || '',
+    attendanceConfirmed: false,
+    isMakeup,
+    status: 'Scheduled',
+  });
+
+  const assigned = await assignLessonOrTopicToSession({
+    session: baseSession,
+    cohort,
+    assignment,
+    allLessons,
+    actor,
+  });
+
+  // Notify students of the extra or make-up class
+  if ((cohort.studentIds || []).length > 0) {
+    const batch = writeBatch(db);
+    for (const stuUid of (cohort.studentIds || []).slice(0, 30)) {
+      const ntfId = makeId('ntf');
+      const ntf: AppNotification = {
+        id: ntfId,
+        recipientUid: sanitizeId(stuUid),
+        type: 'announcement',
+        title: isMakeup
+          ? `Make-up class added on ${date}`
+          : `Extra session added on ${date}`,
+        body: `${cohort.name}: "${assigned.updatedSession.topic}" on ${date} at ${startTimeMmt} (Myanmar Time).`,
+        linkPath: '/app',
+        read: false,
+        createdAt: now,
+      };
+      batch.set(doc(db, 'notifications', ntfId), ntf);
+    }
+    try {
+      await batch.commit();
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return {
+    createdSession: assigned.updatedSession,
+    updatedCohort: assigned.updatedCohort,
+    savedLessonItem: assigned.savedLessonItem,
+  };
+}
+
+export async function updateClassScheduleAndSessions(params: {
+  cohort: ClassCohort;
+  newStartDate: string;
+  newEndDate: string;
+  durationPreset: ClassDurationPreset;
+  scheduleDays: string[];
+  scheduleTimeMmt: string;
+  durationMinutes: number;
+  lessonPlanMode: LessonPlanMode;
+  selectedLessonCodes?: string[];
+  priceMmk?: number;
+  priceBillingMode?: ClassPriceBillingMode;
+  joinCodeExpiresAt?: string;
+  updateUnpaidInvoices?: boolean;
+  existingSessions: ClassSession[];
+  existingClassLessons: LessonItem[];
+  skipHolidayDates: string[];
+  customSkippedDates?: string[];
+  allLessons?: LessonItem[];
+  allQuizzes?: Quiz[];
+  actor: { uid: string; email: string; role: string };
+}): Promise<{
+  updatedCohort: ClassCohort;
+  finalSessions: ClassSession[];
+  addedCount: number;
+  removedCount: number;
+  updatedInvoicesCount: number;
+}> {
+  const {
+    cohort,
+    newStartDate,
+    newEndDate,
+    durationPreset,
+    scheduleDays,
+    scheduleTimeMmt,
+    durationMinutes,
+    lessonPlanMode,
+    selectedLessonCodes,
+    priceMmk,
+    priceBillingMode,
+    joinCodeExpiresAt,
+    updateUnpaidInvoices = false,
+    existingSessions,
+    existingClassLessons,
+    skipHolidayDates,
+    customSkippedDates = cohort.skippedDates || [],
+    allLessons = [],
+    allQuizzes = [],
+    actor,
+  } = params;
+
+  const now = new Date().toISOString();
+  const todayIso = getMyanmarTodayIso();
+  const nextJoinCodeExpiry = (joinCodeExpiresAt || newEndDate || cohort.joinCodeExpiresAt || '').slice(0, 40);
+
+  // Separate past/completed sessions (NEVER modified or removed) from future scheduled sessions
+  const classSessions = existingSessions
+    .filter((s) => s.classId === cohort.id)
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const pastOrCompletedSessions = classSessions.filter(
+    (s) => s.date < todayIso || s.status === 'Completed' || s.attendanceConfirmed
+  );
+  const futureScheduledSessions = classSessions.filter(
+    (s) => !(s.date < todayIso || s.status === 'Completed' || s.attendanceConfirmed)
+  );
+
+  // Build existing assignments map by date so any manually set lessons on kept dates stay intact
+  const existingAssignmentsByDate: Record<string, SessionLessonAssignment> = {};
+  for (const s of futureScheduledSessions) {
+    if (s.lessonCode || (s.topic && s.topic !== 'Lesson to be set')) {
+      existingAssignmentsByDate[s.date] = {
+        kind: s.sessionKind || (s.lessonCode ? 'lesson' : 'custom_topic'),
+        lessonCode: s.lessonCode,
+        lessonLevelId: s.lessonLevelId,
+        lessonTitle: s.lessonTitle,
+        practiceSetId: s.practiceSetId,
+        studioLessonId: s.studioLessonId,
+        topic: s.topic,
+        practiceReleaseMode: s.practiceReleaseMode || 'follow_session_date',
+      };
+    }
+  }
+
+  const built = buildAutoScheduleForLevel({
+    levelId: cohort.levelId,
+    classId: cohort.id,
+    className: cohort.name,
+    scheduleDays,
+    startTimeMmt: scheduleTimeMmt,
+    durationMinutes,
+    startDate: newStartDate,
+    endDate: newEndDate,
+    lessonPlanMode,
+    selectedLessonCodes,
+    sessionAssignments: existingAssignmentsByDate,
+    meetingUrl: cohort.meetingUrl || '',
+    skipHolidayDates,
+    customSkippedDates,
+    includeOptionalLessons: cohort.includeOptionalLessons ?? true,
+    allLessons,
+    allQuizzes,
+    existingClassLessons,
+  });
+
+  const pastDatesSet = new Set(pastOrCompletedSessions.map((s) => s.date));
+  const futureByDate = new Map<string, ClassSession>();
+  for (const s of futureScheduledSessions) {
+    futureByDate.set(s.date, s);
+  }
+
+  const targetFutureBuilt = built.sessions.filter((s) => !pastDatesSet.has(s.date));
+  const targetFutureDatesSet = new Set(targetFutureBuilt.map((s) => s.date));
+
+  // Any future session not in targetFutureDatesSet (unless it is an explicit makeup session within range) will be removed
+  const sessionsToRemove = futureScheduledSessions.filter(
+    (s) =>
+      !targetFutureDatesSet.has(s.date) &&
+      !(s.isMakeup && s.date >= newStartDate && s.date <= newEndDate)
+  );
+  const keptMakeupSessions = futureScheduledSessions.filter(
+    (s) =>
+      !targetFutureDatesSet.has(s.date) &&
+      Boolean(s.isMakeup && s.date >= newStartDate && s.date <= newEndDate)
+  );
+
+  let addedCount = 0;
+  const savedFutureSessions: ClassSession[] = targetFutureBuilt.map((builtSess) => {
+    const existingOnDate = futureByDate.get(builtSess.date);
+    if (!existingOnDate) {
+      addedCount++;
+    }
+    const merged: ClassSession = toFirestoreSessionPayload({
+      ...builtSess,
+      id: existingOnDate ? existingOnDate.id : builtSess.id,
+      classId: cohort.id,
+      className: cohort.name,
+      levelId: cohort.levelId,
+      teacherIds: cohort.teacherIds || [],
+      studentIds: cohort.studentIds || [],
+      guardianIds: cohort.guardianIds || [],
+      // If flexible mode and existing session already had a lesson/topic set, preserve it
+      ...(lessonPlanMode !== 'empower_order' && existingOnDate
+        ? {
+            topic: existingOnDate.topic,
+            lessonCode: existingOnDate.lessonCode,
+            lessonLevelId: existingOnDate.lessonLevelId,
+            lessonTitle: existingOnDate.lessonTitle,
+            practiceSetId: existingOnDate.practiceSetId,
+            studioLessonId: existingOnDate.studioLessonId,
+            sessionKind: existingOnDate.sessionKind,
+            practiceReleaseMode: existingOnDate.practiceReleaseMode,
+          }
+        : {}),
+    });
+    return merged;
+  });
+
+  const finalSessions = [
+    ...pastOrCompletedSessions.map((s) => toFirestoreSessionPayload(s)),
+    ...savedFutureSessions,
+    ...keptMakeupSessions.map((s) => toFirestoreSessionPayload(s)),
+  ].sort((a, b) => a.date.localeCompare(b.date));
+
+  // Merge linkedPracticeSetIds from all finalSessions + built.linkedPracticeSetIds
+  const mergedPracticeSets = new Set<string>(built.linkedPracticeSetIds);
+  for (const s of finalSessions) {
+    if (s.practiceSetId) mergedPracticeSets.add(s.practiceSetId);
+  }
+
+  const nextPriceMmk =
+    priceMmk !== undefined ? Math.max(0, Number(priceMmk) || 0) : cohort.priceMmk;
+  const nextBillingMode = priceBillingMode || cohort.priceBillingMode || 'per_course';
+
+  const updatedCohort: ClassCohort = stripUndefinedDeep({
+    ...cohort,
+    startDate: newStartDate,
+    endDate: newEndDate,
+    durationPreset,
+    scheduleDays: scheduleDays.slice(0, 7),
+    scheduleTimeMmt: scheduleTimeMmt.slice(0, 20),
+    durationMinutes: Math.max(15, Math.min(360, Number(durationMinutes) || 90)),
+    lessonPlanMode,
+    ...(selectedLessonCodes ? { selectedLessonCodes: selectedLessonCodes.slice(0, 120) } : {}),
+    ...(nextPriceMmk !== undefined ? { priceMmk: nextPriceMmk } : {}),
+    priceBillingMode: nextBillingMode,
+    joinCodeExpiresAt: nextJoinCodeExpiry,
+    linkedPracticeSetIds: Array.from(mergedPracticeSets).slice(0, 150),
+    lessonSchedule: {
+      ...(cohort.lessonSchedule || {}),
+      ...built.lessonScheduleMap,
+    },
+    skippedDates: customSkippedDates.slice(0, 150),
+    updatedAt: now,
+  });
+
+  const ops: Array<{ type: 'set' | 'delete'; col: string; id: string; data?: unknown }> = [
+    { type: 'set', col: 'classes', id: updatedCohort.id, data: updatedCohort },
+  ];
+
+  if (updatedCohort.joinCode) {
+    const teacherDisplay =
+      (updatedCohort.teacherNames && updatedCohort.teacherNames.filter(Boolean).join(', ')) ||
+      'Teacher Hein';
+    const scheduleSummary = `${updatedCohort.scheduleDays.join('/')} ${updatedCohort.scheduleTimeMmt}`.trim();
+    const jcPayload: JoinCode = stripUndefinedDeep({
+      code: updatedCohort.joinCode,
+      classId: updatedCohort.id,
+      className: updatedCohort.name,
+      levelId: updatedCohort.levelId,
+      courseId: updatedCohort.courseId,
+      teacherIds: updatedCohort.teacherIds,
+      teacherName: teacherDisplay.slice(0, 140),
+      scheduleSummary: scheduleSummary.slice(0, 140),
+      startDate: updatedCohort.startDate.slice(0, 20),
+      active: updatedCohort.joinCodeActive,
+      expiresAt: nextJoinCodeExpiry,
+      usedCount: (updatedCohort.studentIds || []).length,
+      maxUses: updatedCohort.capacity,
+      createdAt: updatedCohort.createdAt || now,
+    });
+    ops.push({ type: 'set', col: 'joinCodes', id: updatedCohort.joinCode, data: jcPayload });
+  }
+
+  for (const s of sessionsToRemove) {
+    ops.push({ type: 'delete', col: 'sessions', id: s.id });
+  }
+
+  for (const s of finalSessions) {
+    ops.push({ type: 'set', col: 'sessions', id: s.id, data: s });
+  }
+
+  for (const li of built.lessonItems) {
+    const lid = sanitizeId(
+      li.lessonCode ? `li_${updatedCohort.id}_${li.lessonCode}` : li.id
+    );
+    ops.push({
+      type: 'set',
+      col: 'lessonItems',
+      id: lid,
+      data: stripUndefinedDeep({
+        ...li,
+        id: lid,
+        classId: updatedCohort.id,
+        levelId: updatedCohort.levelId,
+        scope: 'class',
+        teacherIds: updatedCohort.teacherIds || [],
+        studentIds: updatedCohort.studentIds || [],
+        createdBy: actor.uid,
+      }),
+    });
+  }
+
+  let updatedInvoicesCount = 0;
+  if (updateUnpaidInvoices && nextPriceMmk !== undefined) {
+    try {
+      const invSnap = await getDocs(
+        query(collection(db, 'invoices'), where('classId', '==', updatedCohort.id))
+      );
+      const billingLabel =
+        nextBillingMode === 'monthly'
+          ? 'Monthly Plan'
+          : nextBillingMode === 'per_session'
+            ? 'Per Session / Hour'
+            : 'Per Course Plan';
+      for (const d of invSnap.docs) {
+        const inv = d.data() as Invoice;
+        if (inv.status === 'Unpaid' && (inv.paidAmountMmk || 0) === 0) {
+          const subtotal = Math.max(0, Math.round(nextPriceMmk));
+          const discount = Math.min(subtotal, inv.discountMmk || 0);
+          const credit = Math.min(subtotal - discount, inv.creditAppliedMmk || 0);
+          const total = Math.max(0, subtotal - discount - credit);
+          const updatedInv: Invoice = {
+            ...inv,
+            pricePlan: billingLabel,
+            items: [
+              {
+                description: `${updatedCohort.name} (${newStartDate} to ${newEndDate}) — ${billingLabel}`,
+                qty: 1,
+                unitPriceMmk: subtotal,
+                amountMmk: subtotal,
+              },
+            ],
+            subtotalMmk: subtotal,
+            totalMmk: total,
+            updatedAt: now,
+          };
+          ops.push({ type: 'set', col: 'invoices', id: inv.id, data: updatedInv });
+          updatedInvoicesCount++;
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  try {
+    const CHUNK = 25;
+    for (let i = 0; i < ops.length; i += CHUNK) {
+      const slice = ops.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      for (const op of slice) {
+        if (op.type === 'delete') {
+          batch.delete(doc(db, op.col, op.id));
+        } else {
+          batch.set(doc(db, op.col, op.id), stripUndefinedDeep(op.data));
+        }
+      }
+      await batch.commit();
+    }
+
+    await writeAuditLog(
+      actor,
+      'CLASS_SCHEDULE_UPDATED',
+      'class',
+      updatedCohort.id,
+      `${cohort.startDate}..${cohort.endDate}`,
+      `${newStartDate}..${newEndDate} (${finalSessions.length} sessions, +${addedCount} added, -${sessionsToRemove.length} removed, mode: ${lessonPlanMode})`
+    );
+
+    return {
+      updatedCohort,
+      finalSessions,
+      addedCount,
+      removedCount: sessionsToRemove.length,
+      updatedInvoicesCount,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `classes/${updatedCohort.id}`);
+  }
+}
+
+// ==========================================
+// Enrolment & Roster Repair + Data Health Check
+// ==========================================
+
+export interface EnrollmentRepairReport {
+  repairedStudents: Array<{
+    studentUid: string;
+    studentName: string;
+    studentEmail: string;
+    classId: string;
+    className: string;
+    levelId: string;
+    joinCodeUsed: string;
+    sessionsUpdated: number;
+    lessonItemsUpdated: number;
+    details: string;
+  }>;
+  sessionsUpgradedToTimestamp: number;
+  joinCodesSynced: number;
+  placeholderEnrollmentsRemoved: number;
+}
+
+export async function repairAllEnrollmentsAndRosters(
+  actor: { uid: string; email: string; role: string }
+): Promise<EnrollmentRepairReport> {
+  const now = new Date().toISOString();
+  const todayIso = getMyanmarTodayIso();
+  const [
+    usersSnap,
+    classesSnap,
+    joinCodesSnap,
+    enrollmentsSnap,
+    sessionsSnap,
+    lessonItemsSnap,
+  ] = await Promise.all([
+    getDocs(collection(db, 'users')),
+    getDocs(collection(db, 'classes')),
+    getDocs(collection(db, 'joinCodes')),
+    getDocs(collection(db, 'enrollments')),
+    getDocs(collection(db, 'sessions')),
+    getDocs(collection(db, 'lessonItems')),
+  ]);
+
+  const users = usersSnap.docs.map((d) => d.data() as UserProfile);
+  const classes = classesSnap.docs.map((d) => d.data() as ClassCohort);
+  const joinCodes = joinCodesSnap.docs.map((d) => d.data() as JoinCode);
+  const enrollments = enrollmentsSnap.docs.map((d) => d.data() as Enrollment);
+  const sessions = sessionsSnap.docs.map((d) => d.data() as ClassSession);
+  const lessonItems = lessonItemsSnap.docs.map((d) => d.data() as LessonItem);
+
+  const classById = new Map<string, ClassCohort>();
+  const classByCode = new Map<string, ClassCohort>();
+  for (const c of classes) {
+    classById.set(c.id, { ...c, studentIds: Array.from(new Set(c.studentIds || [])) });
+    if (c.joinCode) {
+      classByCode.set(c.joinCode.toUpperCase(), c);
+    }
+  }
+
+  const joinCodeByCode = new Map<string, JoinCode>();
+  for (const jc of joinCodes) {
+    joinCodeByCode.set(jc.code.toUpperCase(), jc);
+  }
+
+  const ops: Array<{ type: 'set' | 'delete'; col: string; id: string; data?: unknown }> = [];
+  const repairedStudents: EnrollmentRepairReport['repairedStudents'] = [];
+  let placeholderEnrollmentsRemoved = 0;
+
+  // Map student -> target ClassCohort(s)
+  for (const user of users) {
+    if (user.role === 'owner' || user.role === 'teacher' || user.role === 'admin') continue;
+    const studentEnrollments = enrollments.filter((e) => e.studentId === user.uid);
+    const codeFromUser = (user.joinedWithCode || '').trim().toUpperCase();
+
+    // Determine target classes for this student
+    const targetClassMap = new Map<string, { cls: ClassCohort; codeUsed: string }>();
+
+    for (const enr of studentEnrollments) {
+      if (enr.status === 'Dropped') continue;
+      let targetCls = classById.get(enr.classId);
+      const codeUsed = (enr.joinCodeUsed || codeFromUser || '').toUpperCase();
+      if (!targetCls && codeUsed) {
+        const jc = joinCodeByCode.get(codeUsed);
+        if (jc) targetCls = classById.get(jc.classId);
+        if (!targetCls) targetCls = classByCode.get(codeUsed);
+      }
+      // If still not matched (e.g. legacy placeholder classId), match by levelId if there is a class for that level
+      if (!targetCls && enr.levelId) {
+        const sameLevelClasses = Array.from(classById.values()).filter((c) =>
+          isSameLevel(c.levelId, enr.levelId)
+        );
+        if (sameLevelClasses.length === 1) {
+          targetCls = sameLevelClasses[0];
+        } else if (sameLevelClasses.length > 1) {
+          targetCls =
+            sameLevelClasses.find((c) => c.name.toLowerCase().includes('henary')) ||
+            sameLevelClasses[0];
+        }
+      }
+
+      if (targetCls) {
+        targetClassMap.set(targetCls.id, {
+          cls: targetCls,
+          codeUsed: codeUsed || targetCls.joinCode || '',
+        });
+      }
+    }
+
+    // Also check if user has joinedWithCode or is Kyay Mone Win and wasn't linked yet
+    if (targetClassMap.size === 0 && codeFromUser) {
+      const jc = joinCodeByCode.get(codeFromUser);
+      const targetCls =
+        (jc ? classById.get(jc.classId) : undefined) || classByCode.get(codeFromUser);
+      if (targetCls) {
+        targetClassMap.set(targetCls.id, { cls: targetCls, codeUsed: codeFromUser });
+      }
+    }
+
+    // Also check if student is already in any class.studentIds
+    for (const cls of classById.values()) {
+      if ((cls.studentIds || []).includes(user.uid) && !targetClassMap.has(cls.id)) {
+        targetClassMap.set(cls.id, { cls, codeUsed: cls.joinCode || codeFromUser });
+      }
+    }
+
+    if (targetClassMap.size === 0) continue;
+
+    const activeLevels = new Set<string>(user.activeLevelIds || []);
+    const historyLevels = new Set<string>(user.levelHistory || []);
+
+    for (const { cls, codeUsed } of targetClassMap.values()) {
+      activeLevels.add(cls.levelId);
+      historyLevels.add(cls.levelId);
+
+      const wasInClassRoster = cls.studentIds.includes(user.uid);
+      if (!wasInClassRoster) {
+        cls.studentIds = [...cls.studentIds, user.uid].slice(0, 50);
+      }
+      cls.enrolledCount = cls.studentIds.length;
+
+      const canonicalEnrId = sanitizeId(`enr_${user.uid}_${cls.id}`);
+      const existingCanonical = studentEnrollments.find((e) => e.id === canonicalEnrId);
+      const realPricePlan =
+        cls.type === 'free-charity'
+          ? 'Free / Scholarship'
+          : cls.discountLabel?.trim() ||
+            (cls.type === '1-on-1' ? '1-on-1 Private Course' : 'Standard Course Plan');
+      const realPriceMmk =
+        cls.type === 'free-charity' ? 0 : Math.max(0, Number(cls.priceMmk) || 0);
+
+      // Remove any duplicate or placeholder enrollments for this student in the same level/class
+      for (const oldEnr of studentEnrollments) {
+        if (
+          oldEnr.id !== canonicalEnrId &&
+          (oldEnr.classId === cls.id ||
+            isSameLevel(oldEnr.levelId, cls.levelId) ||
+            oldEnr.pricePlan === 'Join Code Enrollment')
+        ) {
+          ops.push({ type: 'delete', col: 'enrollments', id: oldEnr.id });
+          placeholderEnrollmentsRemoved++;
+        }
+      }
+
+      const fixedEnr: Enrollment = stripUndefinedDeep({
+        ...(existingCanonical || {}),
+        id: canonicalEnrId,
+        studentId: user.uid,
+        studentName: user.displayName.slice(0, 120),
+        studentEmail: user.email.slice(0, 200),
+        guardianUid: user.guardianUid || '',
+        classId: cls.id,
+        className: cls.name,
+        levelId: cls.levelId,
+        teacherIds: cls.teacherIds || [],
+        startDate: cls.startDate || existingCanonical?.startDate || todayIso,
+        pricePlan:
+          existingCanonical?.pricePlan &&
+          existingCanonical.pricePlan !== 'Join Code Enrollment'
+            ? existingCanonical.pricePlan
+            : realPricePlan,
+        priceMmk: existingCanonical?.priceMmk ?? realPriceMmk,
+        discountMmk: existingCanonical?.discountMmk ?? 0,
+        status: 'Active',
+        joinCodeUsed: codeUsed || existingCanonical?.joinCodeUsed || cls.joinCode,
+        createdAt: existingCanonical?.createdAt || now,
+        updatedAt: now,
+      });
+      ops.push({ type: 'set', col: 'enrollments', id: canonicalEnrId, data: fixedEnr });
+
+      // Count sessions & lessonItems updated for this student
+      let studentSessionsUpdated = 0;
+      for (const s of sessions) {
+        if (s.classId === cls.id) {
+          const sStudents = Array.from(new Set(s.studentIds || []));
+          if (!sStudents.includes(user.uid)) {
+            s.studentIds = [...sStudents, user.uid].slice(0, 50);
+            studentSessionsUpdated++;
+          }
+        }
+      }
+
+      let studentLessonsUpdated = 0;
+      for (const li of lessonItems) {
+        if (li.classId === cls.id) {
+          const lStudents = Array.from(new Set(li.studentIds || []));
+          if (!lStudents.includes(user.uid)) {
+            li.studentIds = [...lStudents, user.uid].slice(0, 50);
+            ops.push({
+              type: 'set',
+              col: 'lessonItems',
+              id: li.id,
+              data: stripUndefinedDeep(li),
+            });
+            studentLessonsUpdated++;
+          }
+        }
+      }
+
+      repairedStudents.push({
+        studentUid: user.uid,
+        studentName: user.displayName,
+        studentEmail: user.email,
+        classId: cls.id,
+        className: cls.name,
+        levelId: cls.levelId,
+        joinCodeUsed: codeUsed || cls.joinCode,
+        sessionsUpdated: studentSessionsUpdated,
+        lessonItemsUpdated: studentLessonsUpdated,
+        details: `${wasInClassRoster ? 'Verified in roster' : 'Added to classes.studentIds'} (${cls.enrolledCount}/${cls.capacity}) · Enrollment linked to "${cls.name}" · ${studentSessionsUpdated} session(s) backfilled`,
+      });
+    }
+
+    const updatedUser: UserProfile = stripUndefinedDeep({
+      ...user,
+      role: user.role === 'pending' ? 'student' : user.role,
+      status: 'Active',
+      activeLevelIds: Array.from(activeLevels).slice(0, 12),
+      levelHistory: Array.from(historyLevels).slice(0, 12),
+      updatedAt: now,
+    });
+    ops.push({ type: 'set', col: 'users', id: user.uid, data: updatedUser });
+  }
+
+  // Save all updated classes and sync joinCodes
+  let joinCodesSynced = 0;
+  for (const cls of classById.values()) {
+    const cleanCls: ClassCohort = stripUndefinedDeep({
+      ...cls,
+      studentIds: Array.from(new Set(cls.studentIds || [])).slice(0, 50),
+      enrolledCount: Array.from(new Set(cls.studentIds || [])).length,
+      joinCodeExpiresAt: cls.joinCodeExpiresAt || cls.endDate || '',
+      updatedAt: now,
+    });
+    ops.push({ type: 'set', col: 'classes', id: cleanCls.id, data: cleanCls });
+
+    if (cleanCls.joinCode) {
+      const teacherDisplay =
+        (cleanCls.teacherNames && cleanCls.teacherNames.filter(Boolean).join(', ')) ||
+        'Teacher Hein';
+      const scheduleSummary = `${(cleanCls.scheduleDays || []).join('/')} ${cleanCls.scheduleTimeMmt || ''}`.trim();
+      const jcDoc: JoinCode = stripUndefinedDeep({
+        code: cleanCls.joinCode,
+        classId: cleanCls.id,
+        className: cleanCls.name,
+        levelId: cleanCls.levelId,
+        courseId: cleanCls.courseId,
+        teacherIds: cleanCls.teacherIds,
+        teacherName: teacherDisplay.slice(0, 140),
+        scheduleSummary: scheduleSummary.slice(0, 140),
+        startDate: (cleanCls.startDate || '').slice(0, 20),
+        active: cleanCls.joinCodeActive,
+        expiresAt: cleanCls.joinCodeExpiresAt || cleanCls.endDate || '',
+        usedCount: cleanCls.enrolledCount,
+        maxUses: cleanCls.capacity,
+        createdAt: cleanCls.createdAt || now,
+      });
+      ops.push({ type: 'set', col: 'joinCodes', id: cleanCls.joinCode, data: jcDoc });
+      joinCodesSynced++;
+    }
+  }
+
+  // Upgrade all sessions to have Firestore Timestamps for startAtUtc & endAtUtc and synced studentIds
+  let sessionsUpgradedToTimestamp = 0;
+  for (const s of sessions) {
+    const parentCls = classById.get(s.classId);
+    const mergedStudents = parentCls
+      ? Array.from(new Set([...(s.studentIds || []), ...(parentCls.studentIds || [])])).slice(0, 50)
+      : Array.from(new Set(s.studentIds || [])).slice(0, 50);
+    const upgraded = toFirestoreSessionPayload({
+      ...s,
+      studentIds: mergedStudents,
+      teacherIds: parentCls?.teacherIds?.length ? parentCls.teacherIds : s.teacherIds,
+    });
+    ops.push({ type: 'set', col: 'sessions', id: upgraded.id, data: upgraded });
+    sessionsUpgradedToTimestamp++;
+  }
+
+  const CHUNK = 25;
+  for (let i = 0; i < ops.length; i += CHUNK) {
+    const slice = ops.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    for (const op of slice) {
+      if (op.type === 'delete') {
+        batch.delete(doc(db, op.col, op.id));
+      } else {
+        batch.set(doc(db, op.col, op.id), stripUndefinedDeep(op.data));
+      }
+    }
+    await batch.commit();
+  }
+
+  await writeAuditLog(
+    actor,
+    'ENROLLMENTS_ROSTERS_REPAIRED',
+    'system',
+    'repair_enrolments',
+    '',
+    `Repaired ${repairedStudents.length} student enrollment(s), upgraded ${sessionsUpgradedToTimestamp} session(s) to Timestamp, synced ${joinCodesSynced} join code(s)`
+  );
+
+  return {
+    repairedStudents,
+    sessionsUpgradedToTimestamp,
+    joinCodesSynced,
+    placeholderEnrollmentsRemoved,
+  };
+}
+
+export interface DataHealthFinding {
+  id: string;
+  collectionName: string;
+  docId: string;
+  category:
+    | 'future_or_invalid_attendance'
+    | 'unbacked_progress_or_grade'
+    | 'unbacked_invoice_or_payment'
+    | 'demo_or_sample_record';
+  title: string;
+  studentName?: string;
+  studentId?: string;
+  className?: string;
+  sessionDate?: string;
+  createdAt: string;
+  createdBy: string;
+  reason: string;
+  rawPayload: Record<string, unknown>;
+}
+
+export async function scanDataHealth(): Promise<DataHealthFinding[]> {
+  const todayIso = getMyanmarTodayIso();
+  const [
+    usersSnap,
+    classesSnap,
+    enrollmentsSnap,
+    sessionsSnap,
+    attendanceSnap,
+    attemptsSnap,
+    submissionsSnap,
+    gradesSnap,
+    unitProgressSnap,
+    masterySnap,
+    invoicesSnap,
+  ] = await Promise.all([
+    getDocs(collection(db, 'users')),
+    getDocs(collection(db, 'classes')),
+    getDocs(collection(db, 'enrollments')),
+    getDocs(collection(db, 'sessions')),
+    getDocs(collection(db, 'attendance')),
+    getDocs(collection(db, 'quizAttempts')),
+    getDocs(collection(db, 'submissions')),
+    getDocs(collection(db, 'grades')),
+    getDocs(collection(db, 'unitProgress')),
+    getDocs(collection(db, 'studentMastery')),
+    getDocs(collection(db, 'invoices')),
+  ]);
+
+  const findings: DataHealthFinding[] = [];
+  const sessionsById = new Map<string, ClassSession>();
+  for (const d of sessionsSnap.docs) {
+    sessionsById.set(d.id, d.data() as ClassSession);
+  }
+  const classesById = new Map<string, ClassCohort>();
+  for (const d of classesSnap.docs) {
+    classesById.set(d.id, d.data() as ClassCohort);
+  }
+  const enrolledClassIdsByStudent = new Map<string, Set<string>>();
+  for (const d of enrollmentsSnap.docs) {
+    const e = d.data() as Enrollment;
+    if (e.status === 'Active' || e.status === 'Completed') {
+      if (!enrolledClassIdsByStudent.has(e.studentId)) {
+        enrolledClassIdsByStudent.set(e.studentId, new Set());
+      }
+      enrolledClassIdsByStudent.get(e.studentId)!.add(e.classId);
+    }
+  }
+  for (const c of classesById.values()) {
+    for (const sid of c.studentIds || []) {
+      if (!enrolledClassIdsByStudent.has(sid)) {
+        enrolledClassIdsByStudent.set(sid, new Set());
+      }
+      enrolledClassIdsByStudent.get(sid)!.add(c.id);
+    }
+  }
+
+  // 1. Check attendance records for future dates, missing sessions, or unenrolled students
+  for (const d of attendanceSnap.docs) {
+    const att = d.data() as AttendanceRecord;
+    const linkedSession = sessionsById.get(att.sessionId);
+    const isFutureDate = att.sessionDate > todayIso;
+    const winState = linkedSession ? getSessionAttendanceWindowState(linkedSession) : null;
+    const isFutureWindow = winState?.state === 'future';
+    const isMissingSession = !linkedSession;
+    const studentClasses = enrolledClassIdsByStudent.get(att.studentId);
+    const isNotEnrolled = !studentClasses || !studentClasses.has(att.classId);
+
+    if (isFutureDate || isFutureWindow || isMissingSession || isNotEnrolled) {
+      const reasons: string[] = [];
+      if (isFutureDate || isFutureWindow) {
+        reasons.push(`Recorded for future session date ${att.sessionDate} (today is ${todayIso})`);
+      }
+      if (isMissingSession) {
+        reasons.push(`Session ${att.sessionId} does not exist`);
+      }
+      if (isNotEnrolled) {
+        reasons.push(`Student is not enrolled in class ${att.className || att.classId}`);
+      }
+      const creatorLabel =
+        att.source === 'teacher-manual'
+          ? `Teacher Update (confirmedByTeacher: ${Boolean(att.confirmedByTeacher)}, teacherIds: ${(att.teacherIds || []).join(', ') || 'Owner'})`
+          : `Auto-join (${att.studentId})`;
+
+      findings.push({
+        id: `attendance_${d.id}`,
+        collectionName: 'attendance',
+        docId: d.id,
+        category: 'future_or_invalid_attendance',
+        title: `${att.sessionDate} · ${att.className} · ${att.status} (${att.studentName})`,
+        studentName: att.studentName,
+        studentId: att.studentId,
+        className: att.className,
+        sessionDate: att.sessionDate,
+        createdAt: att.updatedAt || att.joinedAt || 'Unknown',
+        createdBy: creatorLabel,
+        reason: reasons.join(' · '),
+        rawPayload: d.data() as Record<string, unknown>,
+      });
+    }
+  }
+
+  // 2. Check quizAttempts, submissions, grades, unitProgress, studentMastery for demo flags or unbacked data
+  const realAttemptsByStudent = new Set<string>();
+  for (const d of attemptsSnap.docs) {
+    const raw = d.data() as Record<string, unknown>;
+    const att = d.data() as QuizAttempt;
+    if (raw.isDemoPart7 || raw.isDemo) {
+      findings.push({
+        id: `quizAttempts_${d.id}`,
+        collectionName: 'quizAttempts',
+        docId: d.id,
+        category: 'demo_or_sample_record',
+        title: `Demo Quiz Attempt: ${att.quizTitle} (${att.studentName})`,
+        studentName: att.studentName,
+        studentId: att.studentId,
+        createdAt: att.submittedAt || 'Unknown',
+        createdBy: att.studentId,
+        reason: 'Flagged as demo data (isDemoPart7 / isDemo)',
+        rawPayload: raw,
+      });
+    } else {
+      realAttemptsByStudent.add(att.studentId);
+    }
+  }
+
+  const realSubmissionsByStudent = new Set<string>();
+  for (const d of submissionsSnap.docs) {
+    const raw = d.data() as Record<string, unknown>;
+    const sub = d.data() as Submission;
+    if (raw.isDemoPart7 || raw.isDemo) {
+      findings.push({
+        id: `submissions_${d.id}`,
+        collectionName: 'submissions',
+        docId: d.id,
+        category: 'demo_or_sample_record',
+        title: `Demo Submission: ${sub.title || sub.assessmentType} (${sub.studentName})`,
+        studentName: sub.studentName,
+        studentId: sub.studentId,
+        createdAt: sub.submittedAt || 'Unknown',
+        createdBy: sub.studentId,
+        reason: 'Flagged as demo data (isDemoPart7 / isDemo)',
+        rawPayload: raw,
+      });
+    } else {
+      realSubmissionsByStudent.add(sub.studentId);
+    }
+  }
+
+  for (const d of masterySnap.docs) {
+    const raw = d.data() as Record<string, unknown>;
+    const m = d.data() as StudentMasteryDoc;
+    const hasRealActivity =
+      realAttemptsByStudent.has(m.studentId) || realSubmissionsByStudent.has(m.studentId);
+    if (raw.isDemoPart7 || raw.isDemo || (!hasRealActivity && (m.xp > 0 || m.streakDays > 0 || (m.badges || []).length > 0))) {
+      findings.push({
+        id: `studentMastery_${d.id}`,
+        collectionName: 'studentMastery',
+        docId: d.id,
+        category: raw.isDemoPart7 || raw.isDemo ? 'demo_or_sample_record' : 'unbacked_progress_or_grade',
+        title: `Mastery / XP (${m.xp} XP, ${m.streakDays}d streak) — ${m.studentName}`,
+        studentName: m.studentName,
+        studentId: m.studentId,
+        createdAt: m.updatedAt || 'Unknown',
+        createdBy: m.studentId,
+        reason:
+          raw.isDemoPart7 || raw.isDemo
+            ? 'Flagged as demo mastery profile'
+            : 'XP, streak, or badges exist with 0 real quiz attempts or submissions',
+        rawPayload: raw,
+      });
+    }
+  }
+
+  for (const d of unitProgressSnap.docs) {
+    const raw = d.data() as Record<string, unknown>;
+    const up = d.data() as UnitProgress;
+    if (raw.isDemo || (up.done === 0 && up.completionPct > 0)) {
+      findings.push({
+        id: `unitProgress_${d.id}`,
+        collectionName: 'unitProgress',
+        docId: d.id,
+        category: 'unbacked_progress_or_grade',
+        title: `Unit Progress ${up.levelId} U${up.unit} (${up.completionPct}%) — ${up.studentName}`,
+        studentName: up.studentName,
+        studentId: up.studentId,
+        createdAt: up.updatedAt || 'Unknown',
+        createdBy: up.studentId,
+        reason: 'Unbacked unit progress with 0 completed exercises',
+        rawPayload: raw,
+      });
+    }
+  }
+
+  for (const d of gradesSnap.docs) {
+    const raw = d.data() as Record<string, unknown>;
+    const g = d.data() as Grade;
+    if (raw.isDemo) {
+      findings.push({
+        id: `grades_${d.id}`,
+        collectionName: 'grades',
+        docId: d.id,
+        category: 'demo_or_sample_record',
+        title: `Demo Grade: ${g.title || g.assessmentType} (${g.studentName})`,
+        studentName: g.studentName,
+        studentId: g.studentId,
+        createdAt: g.updatedAt || 'Unknown',
+        createdBy: String(raw.gradedBy || raw.gradedByUid || 'System'),
+        reason: 'Flagged as demo grade',
+        rawPayload: raw,
+      });
+    }
+  }
+
+  // 3. Check invoices for non-existent classes or unenrolled students
+  for (const d of invoicesSnap.docs) {
+    const inv = d.data() as Invoice;
+    const invClassId = inv.classId || '';
+    const clsExists = Boolean(invClassId && classesById.has(invClassId));
+    const stuClasses = enrolledClassIdsByStudent.get(inv.studentId);
+    if (!clsExists || !stuClasses || !stuClasses.has(invClassId)) {
+      findings.push({
+        id: `invoices_${d.id}`,
+        collectionName: 'invoices',
+        docId: d.id,
+        category: 'unbacked_invoice_or_payment',
+        title: `Invoice ${inv.invoiceNumber} (${inv.totalMmk.toLocaleString()} MMK) — ${inv.studentName}`,
+        studentName: inv.studentName,
+        studentId: inv.studentId,
+        className: inv.className,
+        createdAt: inv.createdAt || 'Unknown',
+        createdBy: inv.createdBy || 'System',
+        reason: !clsExists
+          ? `Class ${inv.className || inv.classId} no longer exists`
+          : `Student ${inv.studentName} is not enrolled in ${inv.className}`,
+        rawPayload: d.data() as Record<string, unknown>,
+      });
+    }
+  }
+
+  // 4. Check users for seeded demo accounts in real database
+  for (const d of usersSnap.docs) {
+    const raw = d.data() as Record<string, unknown>;
+    const u = d.data() as UserProfile;
+    if (raw.isDemo || u.email.endsWith('@demo.heinfinity.org') || u.uid.startsWith('demo_')) {
+      findings.push({
+        id: `users_${d.id}`,
+        collectionName: 'users',
+        docId: d.id,
+        category: 'demo_or_sample_record',
+        title: `Demo User Account: ${u.displayName} (${u.email})`,
+        studentName: u.displayName,
+        studentId: u.uid,
+        createdAt: u.createdAt || 'Unknown',
+        createdBy: 'Demo Seeder',
+        reason: 'Demo/sample user account inside real database',
+        rawPayload: raw,
+      });
+    }
+  }
+
+  return findings;
+}
+
+export async function removeDataHealthFindings(
+  findings: DataHealthFinding[],
+  actor: { uid: string; email: string; role: string }
+): Promise<number> {
+  if (findings.length === 0) return 0;
+  let removed = 0;
+  for (const f of findings) {
+    await moveToTrash({
+      collectionName: f.collectionName,
+      docId: f.docId,
+      label: `[Data Health Check] ${f.title}`,
+      payload: f.rawPayload,
+      actor,
+      reason: f.reason,
+    });
+    removed++;
+  }
+  await writeAuditLog(
+    actor,
+    'DATA_HEALTH_CLEANUP',
+    'system',
+    'data_health_check',
+    `${findings.length} finding(s)`,
+    `Moved ${removed} invalid/future/demo record(s) to Trash (30-day restore)`
+  );
+  return removed;
+}
+
 
 
 

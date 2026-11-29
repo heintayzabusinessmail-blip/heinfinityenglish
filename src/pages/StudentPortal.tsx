@@ -92,11 +92,14 @@ import {
   updateUserNickname,
 } from '../services/firestoreService';
 import {
-  computeAttendanceRate,
+  computeHonestAttendanceRate,
   evaluateJoinAttendanceStatus,
+  formatJoinCodeInput,
   formatMmk,
   formatMyanmarDate,
   formatMyanmarDateTime,
+  getMyanmarTodayIso,
+  isJoinCodeComplete,
   MYANMAR_CITIES,
   sanitizeId,
 } from '../utils/myanmar';
@@ -291,6 +294,7 @@ export const StudentPortal: React.FC = () => {
 
   // Phase 2 Assessment state
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
+  const [classAssignedQuizzes, setClassAssignedQuizzes] = useState<Quiz[]>([]);
   const [quizAttempts, setQuizAttempts] = useState<QuizAttempt[]>([]);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [grades, setGrades] = useState<Grade[]>([]);
@@ -784,11 +788,63 @@ export const StudentPortal: React.FC = () => {
     return filtered.length > 0 ? filtered : levels;
   }, [levels, myLevelIds]);
 
-  // Strict Level Lock: enrolled students only receive published quizzes belonging to their enrolled level(s)
+  // Fetch any cross-level practice sets explicitly assigned to the student's enrolled classes or sessions
+  useEffect(() => {
+    const assignedIds = new Set<string>();
+    classes.forEach((c) => {
+      (c.linkedPracticeSetIds || []).forEach((id) => {
+        if (id) assignedIds.add(id);
+      });
+    });
+    sessions.forEach((s) => {
+      if (s.practiceSetId) assignedIds.add(s.practiceSetId);
+    });
+    const existingIds = new Set(quizzes.map((q) => q.id));
+    const missingIds = Array.from(assignedIds).filter((id) => !existingIds.has(id));
+    if (missingIds.length === 0) {
+      setClassAssignedQuizzes([]);
+      return;
+    }
+
+    let cancelled = false;
+    if (useLocalDemo) {
+      const found = demoData.quizzes.filter(
+        (q) => missingIds.includes(q.id) && q.status === 'Published'
+      );
+      setClassAssignedQuizzes(found);
+      return;
+    }
+
+    Promise.all(
+      missingIds.map((id) =>
+        getDoc(doc(db, 'quizzes', id))
+          .then((snap) => (snap.exists() ? (snap.data() as Quiz) : null))
+          .catch(() => null)
+      )
+    ).then((docs) => {
+      if (cancelled) return;
+      setClassAssignedQuizzes(
+        docs.filter((q): q is Quiz => Boolean(q && q.status === 'Published'))
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [classes, sessions, quizzes, useLocalDemo, demoData.quizzes]);
+
+  // Strict Level Lock: enrolled students receive published quizzes for their enrolled level(s)
+  // PLUS any cross-level practice sets explicitly assigned to their class/sessions by their teacher
   const levelLockedQuizzes = useMemo(() => {
-    if (myLevelIds.length === 0) return quizzes;
-    return quizzes.filter((q) => myLevelIds.some((id) => isSameLevel(id, q.levelId)));
-  }, [quizzes, myLevelIds]);
+    const byId = new Map<string, Quiz>();
+    const base =
+      myLevelIds.length === 0
+        ? quizzes
+        : quizzes.filter((q) => myLevelIds.some((id) => isSameLevel(id, q.levelId)));
+    base.forEach((q) => byId.set(q.id, q));
+    classAssignedQuizzes.forEach((q) => byId.set(q.id, q));
+    return Array.from(byId.values());
+  }, [quizzes, myLevelIds, classAssignedQuizzes]);
 
   useEffect(() => {
     if (!selectedLevelId && myLevelIds.length > 0) {
@@ -798,6 +854,10 @@ export const StudentPortal: React.FC = () => {
 
   const activeLevelId = selectedLevelId || myLevelIds[0] || 'B2';
   const activeClass = classes.find((c) => isSameLevel(c.levelId, activeLevelId)) || classes[0];
+  const hasActiveEnrollment = useMemo(
+    () => enrollments.some((e) => e.status === 'Active'),
+    [enrollments]
+  );
 
   // Handle direct deep-link ?set=<quizId> with strict Level Lock enforcement
   useEffect(() => {
@@ -808,9 +868,14 @@ export const StudentPortal: React.FC = () => {
       handledDeepLinkSetRef.current = null;
       return;
     }
-    if (quizzes.length === 0 || myLevelIds.length === 0) return;
+    if (levelLockedQuizzes.length === 0 && quizzes.length === 0) return;
+    if (myLevelIds.length === 0) return;
 
-    const foundQuiz = quizzes.find((q) => q.id === requestedSetId || q.practiceCode === requestedSetId);
+    const assignedMatch = levelLockedQuizzes.find(
+      (q) => q.id === requestedSetId || q.practiceCode === requestedSetId
+    );
+    const foundQuiz =
+      assignedMatch || quizzes.find((q) => q.id === requestedSetId || q.practiceCode === requestedSetId);
     if (!foundQuiz) {
       // Infer requested level code from standard ID format like L3-B1-U01-1A-PRAC
       const m = requestedSetId.match(/^L\d-([A-Z0-9+]+)-/i);
@@ -824,7 +889,8 @@ export const StudentPortal: React.FC = () => {
       return;
     }
 
-    const allowed = myLevelIds.some((id) => isSameLevel(id, foundQuiz.levelId));
+    const allowed =
+      Boolean(assignedMatch) || myLevelIds.some((id) => isSameLevel(id, foundQuiz.levelId));
     if (!allowed) {
       setLockedLevelNotice({
         requestedLevel: formatLevelDisplayCode(foundQuiz.levelId),
@@ -838,16 +904,31 @@ export const StudentPortal: React.FC = () => {
       handledDeepLinkSetRef.current = foundQuiz.id;
       setActiveQuiz(stripQuizKeysForStudent({ ...foundQuiz, mode: 'practice', displayMode: 'one_per_page' }));
     }
-  }, [location.search, quizzes, myLevelIds]);
+  }, [location.search, quizzes, levelLockedQuizzes, myLevelIds]);
+
+  const todayMmt = getMyanmarTodayIso();
 
   const upcomingSessions = useMemo(() => {
     return [...sessions]
-      .filter((s) => s.status === 'Live' || s.status === 'Scheduled')
+      .filter((s) => (s.status === 'Live' || s.status === 'Scheduled') && s.date >= todayMmt)
       .sort((a, b) => `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`));
-  }, [sessions]);
+  }, [sessions, todayMmt]);
 
-  const nextSession = upcomingSessions[0] || sessions[0];
-  const attendanceRate = useMemo(() => computeAttendanceRate(attendance), [attendance]);
+  const nextSession = upcomingSessions[0] || null;
+
+  // Never include impossible future-dated attendance records in student KPIs or tables
+  const pastAttendance = useMemo(
+    () => attendance.filter((a) => !a.sessionDate || a.sessionDate <= todayMmt),
+    [attendance, todayMmt]
+  );
+  const pastSessionsCount = useMemo(
+    () => sessions.filter((s) => s.status !== 'Cancelled' && s.date <= todayMmt).length,
+    [sessions, todayMmt]
+  );
+  const honestAttendanceRate = useMemo(
+    () => computeHonestAttendanceRate(pastAttendance, pastSessionsCount),
+    [pastAttendance, pastSessionsCount]
+  );
 
   const levelUnits = useMemo(() => {
     return units
@@ -855,17 +936,82 @@ export const StudentPortal: React.FC = () => {
       .sort((a, b) => a.unitNumber - b.unitNumber);
   }, [units, activeLevelId]);
 
+  const plannedSessionsForClass = useMemo(() => {
+    if (!activeClass) return [];
+    return sessions.filter(
+      (s) =>
+        s.classId === activeClass.id &&
+        s.status !== 'Cancelled' &&
+        Boolean(
+          s.lessonCode ||
+            s.practiceSetId ||
+            s.sessionKind === 'lesson' ||
+            s.sessionKind === 'studio_lesson'
+        )
+    );
+  }, [sessions, activeClass]);
+
   const progressSummary = useMemo(() => {
     const forLevel = unitProgress.filter((up) => up.levelId === activeLevelId);
-    const completedCount = forLevel.filter((up) => up.completionPct >= 100).length;
-    const totalUnits = Math.max(levelUnits.length, 1);
-    const pct = Math.min(100, Math.round((completedCount / totalUnits) * 100));
-    const avgBest =
+    const avgFromUnits =
       forLevel.length > 0
         ? Math.round(forLevel.reduce((sum, u) => sum + u.bestScorePct, 0) / forLevel.length)
         : 0;
-    return { completedCount, totalUnits, pct, avgBest, count: forLevel.length };
-  }, [unitProgress, activeLevelId, levelUnits.length]);
+    const avgFromAttempts =
+      quizAttempts.length > 0
+        ? Math.round(quizAttempts.reduce((sum, a) => sum + a.scorePct, 0) / quizAttempts.length)
+        : 0;
+    const avgBest = avgFromUnits || avgFromAttempts;
+
+    if (plannedSessionsForClass.length > 0) {
+      const completedAttemptSetIds = new Set(quizAttempts.map((a) => a.quizId));
+      const completedLessonCodes = new Set(
+        quizAttempts
+          .map((a) => levelLockedQuizzes.find((q) => q.id === a.quizId)?.lessonCode)
+          .filter(Boolean) as string[]
+      );
+      const completedPlannedCount = plannedSessionsForClass.filter((s) => {
+        if (s.practiceSetId && completedAttemptSetIds.has(s.practiceSetId)) return true;
+        if (s.lessonCode && completedLessonCodes.has(s.lessonCode)) return true;
+        if (
+          s.unitNumber &&
+          forLevel.some((up) => up.unit === s.unitNumber && up.completionPct >= 100)
+        ) {
+          return true;
+        }
+        return false;
+      }).length;
+      const totalPlanned = plannedSessionsForClass.length;
+      const pct = Math.min(100, Math.round((completedPlannedCount / totalPlanned) * 100));
+      return {
+        isClassPlanned: true,
+        completedCount: completedPlannedCount,
+        totalUnits: totalPlanned,
+        pct,
+        avgBest,
+        count: forLevel.length + quizAttempts.length,
+      };
+    }
+
+    const completedCount = forLevel.filter((up) => up.completionPct >= 100).length;
+    const totalUnits = Math.max(levelUnits.length, 1);
+    const pct = Math.min(100, Math.round((completedCount / totalUnits) * 100));
+    return {
+      isClassPlanned: false,
+      completedCount,
+      totalUnits,
+      pct,
+      avgBest,
+      count: forLevel.length,
+    };
+  }, [
+    unitProgress,
+    activeLevelId,
+    levelUnits.length,
+    plannedSessionsForClass,
+    quizAttempts,
+    levelLockedQuizzes,
+  ]);
 
   // Handle "Join class" -> automatic Present / Late attendance!
   const handleJoinSession = async (session: ClassSession) => {
@@ -1416,15 +1562,15 @@ export const StudentPortal: React.FC = () => {
     const levelGrades = grades.filter((g) => g.levelId === activeLevelId);
     const levelProg = unitProgress.filter((u) => u.levelId === activeLevelId);
     const levelAtt = activeClass
-      ? attendance.filter((a) => a.classId === activeClass.id)
-      : attendance;
+      ? pastAttendance.filter((a) => a.classId === activeClass.id)
+      : pastAttendance;
     return calculateStudentGradeSummary({
       grades: levelGrades,
       unitProgress: levelProg,
       attendance: levelAtt,
       rubricConfig: activeRubricConfig,
     });
-  }, [grades, unitProgress, attendance, activeLevelId, activeClass, activeRubricConfig]);
+  }, [grades, unitProgress, pastAttendance, activeLevelId, activeClass, activeRubricConfig]);
 
   const availableQuizzes = useMemo(
     () =>
@@ -1771,7 +1917,7 @@ export const StudentPortal: React.FC = () => {
       case 'practice':
         return {
           title: t('student.practiceHeading'),
-          summary: t('student.portalSummary'),
+          summary: t('student.practiceSub'),
           primaryAction: (
             <button
               type="button"
@@ -1786,7 +1932,7 @@ export const StudentPortal: React.FC = () => {
       case 'results':
         return {
           title: t('student.resultsHeading'),
-          summary: t('student.portalSummary'),
+          summary: t('student.resultsSub'),
           primaryAction: !isGuardian ? (
             <button
               type="button"
@@ -1801,42 +1947,42 @@ export const StudentPortal: React.FC = () => {
       case 'lessons':
         return {
           title: t('student.lessonsHeading'),
-          summary: t('student.portalSummary'),
+          summary: t('student.lessonsSub'),
         };
       case 'schedule':
         return {
           title: t('nav.schedule'),
-          summary: t('student.portalSummary'),
+          summary: t('student.scheduleSub'),
         };
       case 'work':
         return {
           title: t('nav.quizzes'),
-          summary: t('student.portalSummary'),
+          summary: t('student.workSub'),
         };
       case 'grades':
         return {
           title: t('student.certificatesHeading'),
-          summary: t('student.portalSummary'),
+          summary: t('student.gradesSub'),
         };
       case 'attendance':
         return {
           title: t('nav.attendance'),
-          summary: t('student.portalSummary'),
+          summary: t('student.attendanceSub'),
         };
       case 'invoices':
         return {
           title: t('student.feesHeading'),
-          summary: t('student.portalSummary'),
+          summary: t('student.invoicesSub'),
         };
       case 'comms':
         return {
           title: t('student.messagesHeading'),
-          summary: t('student.portalSummary'),
+          summary: t('student.commsSub'),
         };
       case 'profile':
         return {
           title: t('student.profileHeading'),
-          summary: isGuardian ? t('student.guardianSummary') : t('student.portalSummary'),
+          summary: isGuardian ? t('student.guardianSummary') : t('student.profileSub'),
         };
     }
   })();
@@ -2116,6 +2262,37 @@ export const StudentPortal: React.FC = () => {
                       )}
                     </div>
                   </>
+                ) : hasActiveEnrollment ? (
+                  <div className="space-y-3">
+                    <p className="text-sm text-[#6E6468] dark:text-[#A89CA0]">
+                      Your teacher is scheduling upcoming sessions for{' '}
+                      <strong>
+                        {activeClass?.name ||
+                          enrollments.find((e) => e.status === 'Active')?.className ||
+                          'your class'}
+                      </strong>
+                      .
+                    </p>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('lessons')}
+                        className="hq-btn-secondary text-xs"
+                      >
+                        <BookOpen className="w-4 h-4" />
+                        Open lessons
+                      </button>
+                      {!isGuardian && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('profile')}
+                          className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F] hover:underline"
+                        >
+                          Join another class
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 ) : (
                   <div className="space-y-3">
                     <p className="text-sm text-[#6E6468] dark:text-[#A89CA0]">
@@ -2163,14 +2340,22 @@ export const StudentPortal: React.FC = () => {
                   <div className="absolute inset-0 flex flex-col items-center justify-center">
                     <span className="font-heading text-2xl font-semibold tabular-nums">{progressSummary.pct}%</span>
                     <span className="text-[11px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
-                      Units done
+                      {progressSummary.isClassPlanned ? 'Lessons done' : 'Units done'}
                     </span>
                   </div>
                 </div>
                 <div>
-                  <div className="font-heading text-base font-semibold">Level {activeLevelId} progress</div>
+                  <div className="font-heading text-base font-semibold">
+                    {progressSummary.isClassPlanned && activeClass
+                      ? activeClass.name
+                      : `Level ${activeLevelId}`}{' '}
+                    progress
+                  </div>
                   <div className="text-xs text-[#6E6468] dark:text-[#A89CA0] tabular-nums mt-0.5">
-                    {progressSummary.completedCount} of {progressSummary.totalUnits} units finished · Average score {progressSummary.avgBest}%
+                    {progressSummary.isClassPlanned
+                      ? `${progressSummary.completedCount} of ${progressSummary.totalUnits} planned lessons`
+                      : `${progressSummary.completedCount} of ${progressSummary.totalUnits} units finished`}{' '}
+                    · Average score {progressSummary.avgBest > 0 ? `${progressSummary.avgBest}%` : '—'}
                   </div>
                 </div>
               </div>
@@ -2184,11 +2369,15 @@ export const StudentPortal: React.FC = () => {
               </div>
               <div className="hq-card p-5">
                 <div className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">Attendance</div>
-                <div className="font-heading text-3xl font-semibold mt-1 tabular-nums text-[#1F6A41] dark:text-[#86E2B0]">{attendanceRate}%</div>
+                <div className="font-heading text-3xl font-semibold mt-1 tabular-nums text-[#1F6A41] dark:text-[#86E2B0]">
+                  {honestAttendanceRate !== null ? `${honestAttendanceRate}%` : '—'}
+                </div>
               </div>
               <div className="hq-card p-5">
                 <div className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">Practice average</div>
-                <div className="font-heading text-3xl font-semibold mt-1 tabular-nums text-[#8A1F31] dark:text-[#E0596F]">{progressSummary.avgBest}%</div>
+                <div className="font-heading text-3xl font-semibold mt-1 tabular-nums text-[#8A1F31] dark:text-[#E0596F]">
+                  {progressSummary.avgBest > 0 ? `${progressSummary.avgBest}%` : '—'}
+                </div>
               </div>
               <div className="hq-card p-5">
                 <div className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">Hours left</div>
@@ -2202,7 +2391,18 @@ export const StudentPortal: React.FC = () => {
 
             {/* My Enrolled Classes */}
             <div className="space-y-3">
-              <h2 className="text-lg font-semibold">My classes</h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-lg font-semibold">My classes</h2>
+                {hasActiveEnrollment && !isGuardian && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('profile')}
+                    className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F] hover:underline"
+                  >
+                    + Join another class
+                  </button>
+                )}
+              </div>
               {enrollments.length === 0 ? (
                 <div className="hq-card p-6 text-sm text-[#6E6468] dark:text-[#A89CA0]">
                   You have not joined a class yet. Open <strong>Join class &amp; profile</strong> to enter your class code.
@@ -2246,6 +2446,11 @@ export const StudentPortal: React.FC = () => {
                                 <div className="text-[11px]">
                                   {rec.schoolSummary}
                                   {rec.dayShifted ? ' · Day differs from Myanmar' : ''}
+                                </div>
+                              )}
+                              {cls.startDate && cls.endDate && (
+                                <div className="tabular-nums">
+                                  Course dates: <strong>{cls.startDate}</strong> → <strong>{cls.endDate}</strong>
                                 </div>
                               )}
                               <div>Teacher: {(cls.teacherNames || ['Teacher Hein']).join(', ')}</div>
@@ -2331,7 +2536,10 @@ export const StudentPortal: React.FC = () => {
                     {
                       title: 'Great Attendance',
                       sub: '90%+ classes joined',
-                      earned: attendanceRate >= 90 && attendance.length > 0,
+                      earned:
+                        honestAttendanceRate !== null &&
+                        honestAttendanceRate >= 90 &&
+                        pastAttendance.length > 0,
                     },
                     {
                       title: 'Unit Finisher',
@@ -2622,20 +2830,45 @@ export const StudentPortal: React.FC = () => {
                                         levelLockedQuizzes.find((q) => q.lessonCode === item.lessonCode)) ||
                                       null;
                                     if (matchedPracticeQuiz) {
+                                      const matchedSession = sessions.find(
+                                        (s) =>
+                                          s.classId === activeClass?.id &&
+                                          s.status !== 'Cancelled' &&
+                                          ((item.practiceSetId && s.practiceSetId === item.practiceSetId) ||
+                                            (item.lessonCode && s.lessonCode === item.lessonCode))
+                                      );
+                                      const sessionReleaseMode =
+                                        matchedSession?.practiceReleaseMode ||
+                                        activeClass?.defaultReleaseMode;
                                       const rel = evaluatePracticeReleaseForClass({
                                         quiz: matchedPracticeQuiz,
                                         cohort: activeClass,
                                         lessonDayNo: item.dayNo,
                                       });
-                                      if (!rel.isVisible) return null;
-                                      const relLabel = rel.releaseDateIso
+                                      let isVisible = rel.isVisible;
+                                      let isOpen = rel.isOpen;
+                                      let releaseDateIso = rel.releaseDateIso;
+                                      if (matchedSession) {
+                                        if (sessionReleaseMode === 'hidden') {
+                                          isVisible = false;
+                                        } else if (sessionReleaseMode === 'open_now') {
+                                          isVisible = true;
+                                          isOpen = true;
+                                        } else if (sessionReleaseMode === 'follow_schedule') {
+                                          isVisible = true;
+                                          releaseDateIso = matchedSession.date;
+                                          isOpen = matchedSession.date <= todayMmt;
+                                        }
+                                      }
+                                      if (!isVisible) return null;
+                                      const relLabel = releaseDateIso
                                         ? formatDeadlineInTimeZone(
-                                            `${rel.releaseDateIso}T09:00`,
+                                            `${releaseDateIso}T09:00`,
                                             userTimeZone,
                                             schoolTimeZone
-                                          )?.localLabel || rel.releaseDateIso
+                                          )?.localLabel || releaseDateIso
                                         : '';
-                                      return rel.isOpen ? (
+                                      return isOpen ? (
                                         <button
                                           type="button"
                                           onClick={() => {
@@ -3146,6 +3379,9 @@ export const StudentPortal: React.FC = () => {
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
                     CEFR {activeLevelId} Academic Standing
+                    {activeClass?.startDate && activeClass?.endDate
+                      ? ` · ${activeClass.startDate} → ${activeClass.endDate}`
+                      : ''}
                   </p>
                   <h2 className="text-xl sm:text-2xl font-bold">
                     Weighted Course Summary &amp; Official Certificate
@@ -3597,11 +3833,13 @@ export const StudentPortal: React.FC = () => {
               </div>
               <div className="text-right">
                 <div className="text-xs font-semibold text-[#6E6468] dark:text-neutral-400">Overall Rate</div>
-                <div className="font-heading text-3xl text-[#2E8B57] tabular-nums">{attendanceRate}%</div>
+                <div className="font-heading text-3xl text-[#2E8B57] tabular-nums">
+                  {honestAttendanceRate !== null ? `${honestAttendanceRate}%` : '—'}
+                </div>
               </div>
             </div>
 
-            {attendance.length === 0 ? (
+            {pastAttendance.length === 0 ? (
               <div className="hq-card p-6 text-sm text-[#6E6468] dark:text-neutral-400">
                 No attendance records yet. Join your next live class to log attendance automatically.
               </div>
@@ -3620,7 +3858,7 @@ export const StudentPortal: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#1B1B1F]/12 dark:divide-white/10">
-                      {[...attendance]
+                      {[...pastAttendance]
                         .sort((a, b) => b.sessionDate.localeCompare(a.sessionDate))
                         .map((rec) => (
                           <tr key={rec.id} className="hover:bg-[#FFF2EC]/40 dark:hover:bg-white/5">
@@ -3643,7 +3881,7 @@ export const StudentPortal: React.FC = () => {
 
                 {/* Mobile Cards */}
                 <div className="md:hidden space-y-3">
-                  {[...attendance]
+                  {[...pastAttendance]
                     .sort((a, b) => b.sessionDate.localeCompare(a.sessionDate))
                     .map((rec) => (
                       <div key={rec.id} className="hq-card p-4 flex items-center justify-between gap-3">
@@ -3771,20 +4009,28 @@ export const StudentPortal: React.FC = () => {
                     <h2 className="text-lg font-semibold">Join Another Class</h2>
                   </div>
                   <p className="text-xs sm:text-sm text-[#6E6468] dark:text-neutral-300">
-                    Enter a class join code from Teacher Hein (e.g. <code className="font-mono font-bold">A2-TEN-7K3Q</code>).
-                    If the class is full, you will be placed on the waitlist automatically.
+                    Enter a class join code from Teacher Hein (e.g. <code className="font-mono font-bold">B2-K7Q-4M9P</code>).
                   </p>
                   <form onSubmit={handleJoinWithCode} className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      value={joinCodeInput}
-                      onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                      placeholder="B2-EVE-4M9P"
-                      className="hq-input font-mono uppercase tracking-wider flex-1"
-                      required
-                    />
-                    <button type="submit" disabled={joiningCode} className="hq-btn-secondary">
-                      {joiningCode ? 'Joining…' : 'Join Class'}
+                    <div className="relative flex-1">
+                      <KeyRound className="w-4 h-4 text-[#9A8F93] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={joinCodeInput}
+                        onChange={(e) => setJoinCodeInput(formatJoinCodeInput(e.target.value))}
+                        placeholder={t('landing.joinCodePlaceholder')}
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="hq-input hq-input-with-icon font-mono uppercase tracking-wider"
+                        required
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={!isJoinCodeComplete(joinCodeInput) || joiningCode}
+                      className="hq-btn-secondary w-full sm:w-auto disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      {joiningCode ? t('landing.joiningClass') : t('landing.joinClassBtn')}
                     </button>
                   </form>
                   {joinStatusMsg && (
