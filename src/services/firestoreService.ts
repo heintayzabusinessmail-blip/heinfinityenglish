@@ -106,6 +106,7 @@ import {
   buildAutoScheduleForLevel,
   computeEndTime,
   getAllEmpowerStructureItems,
+  getStructureItemsForLevel,
   SessionLessonAssignment,
 } from '../utils/levelTemplateEngine';
 
@@ -154,25 +155,20 @@ export function toFirestoreSessionPayload(
   schoolTimeZone = DEFAULT_SCHOOL_TIMEZONE
 ): ClassSession {
   const zone = normalizeTimeZone(session.createdInTimeZone || schoolTimeZone);
-  const startIso = normalizeUtcIsoString(session.startAtUtc);
-  const endIso = normalizeUtcIsoString(session.endAtUtc);
-  const utcRange =
-    startIso && endIso
-      ? {
-          startAtUtc: startIso,
-          endAtUtc: endIso,
-          createdInTimeZone: zone,
-        }
-      : computeSessionUtcRange(
-          session.date,
-          session.startTimeMmt || '19:00',
-          session.endTimeMmt,
-          Math.round((session.durationHours || 1.5) * 60),
-          zone
-        );
+  const computedRange = session.date
+    ? computeSessionUtcRange(
+        session.date,
+        session.startTimeMmt || '19:00',
+        session.endTimeMmt,
+        Math.round((session.durationHours || 1.5) * 60),
+        zone
+      )
+    : null;
+  const startIso = computedRange?.startAtUtc || normalizeUtcIsoString(session.startAtUtc);
+  const endIso = computedRange?.endAtUtc || normalizeUtcIsoString(session.endAtUtc);
 
-  const startDateObj = new Date(utcRange.startAtUtc);
-  const endDateObj = new Date(utcRange.endAtUtc);
+  const startDateObj = new Date(startIso);
+  const endDateObj = new Date(endIso);
   const startTs = !Number.isNaN(startDateObj.getTime())
     ? Timestamp.fromDate(startDateObj)
     : Timestamp.now();
@@ -180,12 +176,45 @@ export function toFirestoreSessionPayload(
     ? Timestamp.fromDate(endDateObj)
     : Timestamp.fromMillis(startTs.toMillis() + Math.round((session.durationHours || 1.5) * 3600 * 1000));
 
+  const normalizedReleaseMode =
+    session.practiceReleaseMode === 'open_now' || session.practiceReleaseMode === 'hidden'
+      ? session.practiceReleaseMode
+      : 'follow_schedule';
+
+  const normalizedKind =
+    session.sessionKind === 'review' ? 'review_conversation' : session.sessionKind;
+
   return stripUndefinedDeep({
-    ...session,
+    id: session.id,
+    classId: session.classId,
+    className: (session.className || 'Class').slice(0, 140),
+    levelId: session.levelId,
+    teacherIds: Array.from(new Set(session.teacherIds || [])).slice(0, 5),
+    studentIds: Array.from(new Set(session.studentIds || [])).slice(0, 50),
+    ...(session.guardianIds ? { guardianIds: Array.from(new Set(session.guardianIds)).slice(0, 50) } : {}),
+    date: session.date,
+    startTimeMmt: session.startTimeMmt || '19:00',
+    endTimeMmt: session.endTimeMmt || '20:30',
     startAtUtc: startTs,
     endAtUtc: endTs,
-    createdInTimeZone: utcRange.createdInTimeZone,
-  });
+    createdInTimeZone: computedRange?.createdInTimeZone || zone,
+    durationHours: Math.max(0.25, Math.min(12, Number(session.durationHours) || 1.5)),
+    topic: (session.topic || 'Scheduled lesson').slice(0, 200),
+    ...(session.lessonCode ? { lessonCode: session.lessonCode.slice(0, 64) } : {}),
+    ...(session.lessonLevelId ? { lessonLevelId: session.lessonLevelId.slice(0, 32) } : {}),
+    ...(session.lessonTitle ? { lessonTitle: session.lessonTitle.slice(0, 200) } : {}),
+    ...(session.practiceSetId ? { practiceSetId: session.practiceSetId.slice(0, 80) } : {}),
+    ...(session.studioLessonId ? { studioLessonId: session.studioLessonId.slice(0, 120) } : {}),
+    ...(normalizedKind ? { sessionKind: normalizedKind } : {}),
+    practiceReleaseMode: normalizedReleaseMode,
+    ...(session.unitNumber !== undefined ? { unitNumber: Number(session.unitNumber) } : {}),
+    ...(session.isMakeup !== undefined ? { isMakeup: Boolean(session.isMakeup) } : {}),
+    ...(session.isExtraOrMakeup !== undefined ? { isExtraOrMakeup: Boolean(session.isExtraOrMakeup) } : {}),
+    ...(session.meetingUrl !== undefined ? { meetingUrl: (session.meetingUrl || '').slice(0, 500) } : {}),
+    ...(session.lessonNotes !== undefined ? { lessonNotes: (session.lessonNotes || '').slice(0, 2000) } : {}),
+    ...(session.attendanceConfirmed !== undefined ? { attendanceConfirmed: Boolean(session.attendanceConfirmed) } : {}),
+    status: session.status || 'Scheduled',
+  }) as ClassSession;
 }
 
 export async function writeAuditLog(
@@ -5876,6 +5905,45 @@ export async function updateClassScheduleAndSessions(params: {
   const todayIso = getMyanmarTodayIso();
   const nextJoinCodeExpiry = (joinCodeExpiresAt || newEndDate || cohort.joinCodeExpiresAt || '').slice(0, 40);
 
+  // Merge live studentIds and guardianIds from classes/{classId} and active enrollments so student schedules always show on Student Portal
+  const mergedStudentIdsSet = new Set<string>(cohort.studentIds || []);
+  const mergedGuardianIdsSet = new Set<string>(cohort.guardianIds || []);
+  try {
+    const [liveClassSnap, liveEnrSnap] = await Promise.all([
+      getDoc(doc(db, 'classes', cohort.id)),
+      getDocs(query(collection(db, 'enrollments'), where('classId', '==', cohort.id))),
+    ]);
+    if (liveClassSnap.exists()) {
+      const liveCls = liveClassSnap.data() as ClassCohort;
+      for (const sid of liveCls.studentIds || []) {
+        if (sid) mergedStudentIdsSet.add(sid);
+      }
+      for (const gid of liveCls.guardianIds || []) {
+        if (gid) mergedGuardianIdsSet.add(gid);
+      }
+    }
+    for (const d of liveEnrSnap.docs) {
+      const enr = d.data() as Enrollment;
+      if (enr.status !== 'Dropped' && enr.studentId) {
+        mergedStudentIdsSet.add(enr.studentId);
+        if (enr.guardianUid) mergedGuardianIdsSet.add(enr.guardianUid);
+      }
+    }
+  } catch {
+    // Use in-memory cohort.studentIds if offline
+  }
+
+  for (const s of existingSessions) {
+    if (s.classId === cohort.id) {
+      for (const sid of s.studentIds || []) {
+        if (sid) mergedStudentIdsSet.add(sid);
+      }
+    }
+  }
+
+  const activeStudentIds = Array.from(mergedStudentIdsSet).slice(0, 50);
+  const activeGuardianIds = Array.from(mergedGuardianIdsSet).slice(0, 50);
+
   // Separate past/completed sessions (NEVER modified or removed) from future scheduled sessions
   const classSessions = existingSessions
     .filter((s) => s.classId === cohort.id)
@@ -5888,23 +5956,77 @@ export async function updateClassScheduleAndSessions(params: {
     (s) => !(s.date < todayIso || s.status === 'Completed' || s.attendanceConfirmed)
   );
 
-  // Build existing assignments map by date so any manually set lessons on kept dates stay intact
-  const existingAssignmentsByDate: Record<string, SessionLessonAssignment> = {};
+  // Build ordered list of existing lesson assignments so changing dates NEVER scrambles or loses lesson order or quizzes
+  const orderedExistingAssignments: SessionLessonAssignment[] = [];
+  const existingAssignmentsByKey: Record<string, SessionLessonAssignment> = {};
+
   for (const s of futureScheduledSessions) {
-    if (s.lessonCode || (s.topic && s.topic !== 'Lesson to be set')) {
-      existingAssignmentsByDate[s.date] = {
+    if (s.isMakeup) continue;
+    const hasAssignedLesson = Boolean(
+      s.lessonCode || (s.topic && s.topic !== 'Lesson to be set')
+    );
+    if (hasAssignedLesson) {
+      const assignment: SessionLessonAssignment = {
         kind: s.sessionKind || (s.lessonCode ? 'lesson' : 'custom_topic'),
         lessonCode: s.lessonCode,
-        lessonLevelId: s.lessonLevelId,
-        lessonTitle: s.lessonTitle,
+        lessonLevelId: s.lessonLevelId || cohort.levelId,
+        lessonTitle: s.lessonTitle || s.topic,
         practiceSetId: s.practiceSetId,
         studioLessonId: s.studioLessonId,
         topic: s.topic,
-        practiceReleaseMode: s.practiceReleaseMode || 'follow_session_date',
+        practiceReleaseMode: s.practiceReleaseMode || 'follow_schedule',
       };
+      orderedExistingAssignments.push(assignment);
+      existingAssignmentsByKey[s.date] = assignment;
     }
   }
 
+  // Also backfill from existingClassLessons (in order) if sessions were partially missing
+  const sortedClassLessons = [...existingClassLessons]
+    .filter((li) => li.classId === cohort.id)
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+
+  const usedLessonCodesInOrder = new Set<string>(
+    orderedExistingAssignments.map((a) => a.lessonCode || '').filter(Boolean)
+  );
+  for (const li of sortedClassLessons) {
+    if (li.lessonCode && !usedLessonCodesInOrder.has(li.lessonCode)) {
+      usedLessonCodesInOrder.add(li.lessonCode);
+      orderedExistingAssignments.push({
+        kind: 'lesson',
+        lessonCode: li.lessonCode,
+        lessonLevelId: li.levelId || cohort.levelId,
+        lessonTitle: li.title,
+        practiceSetId: li.practiceSetId,
+        topic: li.title,
+        practiceReleaseMode: 'follow_schedule',
+      });
+    }
+  }
+
+  // Also fill any remaining slots in Empower order so all lessons and quizzes stay intact
+  const levelStructure = getStructureItemsForLevel(cohort.levelId, allLessons);
+  for (const item of levelStructure) {
+    if (!usedLessonCodesInOrder.has(item.lessonCode)) {
+      usedLessonCodesInOrder.add(item.lessonCode);
+      orderedExistingAssignments.push({
+        kind: 'lesson',
+        lessonCode: item.lessonCode,
+        lessonLevelId: cohort.levelId,
+        lessonTitle: `${item.shortLessonCode}: ${item.lessonName}`,
+        practiceSetId: item.practiceSetId,
+        topic: `Unit ${item.unitNumber} · ${item.shortLessonCode}: ${item.lessonName}`,
+        practiceReleaseMode: 'follow_schedule',
+      });
+    }
+  }
+
+  orderedExistingAssignments.forEach((assignment, idx) => {
+    existingAssignmentsByKey[String(idx)] = assignment;
+  });
+
+  // If the class already had Empower lessons assigned (or user chose empower_order / flexible with existing lessons),
+  // pass existingAssignmentsByKey so lesson order, lessons, and quizzes are preserved 100%
   const built = buildAutoScheduleForLevel({
     levelId: cohort.levelId,
     classId: cohort.id,
@@ -5916,7 +6038,7 @@ export async function updateClassScheduleAndSessions(params: {
     endDate: newEndDate,
     lessonPlanMode,
     selectedLessonCodes,
-    sessionAssignments: existingAssignmentsByDate,
+    sessionAssignments: existingAssignmentsByKey,
     meetingUrl: cohort.meetingUrl || '',
     skipHolidayDates,
     customSkippedDates,
@@ -5929,18 +6051,14 @@ export async function updateClassScheduleAndSessions(params: {
   const pastDatesSet = new Set(pastOrCompletedSessions.map((s) => s.date));
   const futureByDate = new Map<string, ClassSession>();
   for (const s of futureScheduledSessions) {
-    futureByDate.set(s.date, s);
+    if (!futureByDate.has(s.date)) {
+      futureByDate.set(s.date, s);
+    }
   }
 
   const targetFutureBuilt = built.sessions.filter((s) => !pastDatesSet.has(s.date));
   const targetFutureDatesSet = new Set(targetFutureBuilt.map((s) => s.date));
 
-  // Any future session not in targetFutureDatesSet (unless it is an explicit makeup session within range) will be removed
-  const sessionsToRemove = futureScheduledSessions.filter(
-    (s) =>
-      !targetFutureDatesSet.has(s.date) &&
-      !(s.isMakeup && s.date >= newStartDate && s.date <= newEndDate)
-  );
   const keptMakeupSessions = futureScheduledSessions.filter(
     (s) =>
       !targetFutureDatesSet.has(s.date) &&
@@ -5948,11 +6066,17 @@ export async function updateClassScheduleAndSessions(params: {
   );
 
   let addedCount = 0;
-  const savedFutureSessions: ClassSession[] = targetFutureBuilt.map((builtSess) => {
+  const savedFutureSessions: ClassSession[] = targetFutureBuilt.map((builtSess, idx) => {
     const existingOnDate = futureByDate.get(builtSess.date);
     if (!existingOnDate) {
       addedCount++;
     }
+    const preservedAssignment = orderedExistingAssignments[idx];
+    const shouldPreserveOrderedLesson =
+      lessonPlanMode !== 'no_lesson_link' &&
+      Boolean(preservedAssignment) &&
+      (!builtSess.lessonCode || lessonPlanMode === 'flexible');
+
     const merged: ClassSession = toFirestoreSessionPayload({
       ...builtSess,
       id: existingOnDate ? existingOnDate.id : builtSess.id,
@@ -5960,40 +6084,86 @@ export async function updateClassScheduleAndSessions(params: {
       className: cohort.name,
       levelId: cohort.levelId,
       teacherIds: cohort.teacherIds || [],
-      studentIds: cohort.studentIds || [],
-      guardianIds: cohort.guardianIds || [],
-      // If flexible mode and existing session already had a lesson/topic set, preserve it
-      ...(lessonPlanMode !== 'empower_order' && existingOnDate
+      studentIds: activeStudentIds,
+      guardianIds: activeGuardianIds,
+      ...(shouldPreserveOrderedLesson && preservedAssignment
         ? {
-            topic: existingOnDate.topic,
-            lessonCode: existingOnDate.lessonCode,
-            lessonLevelId: existingOnDate.lessonLevelId,
-            lessonTitle: existingOnDate.lessonTitle,
-            practiceSetId: existingOnDate.practiceSetId,
-            studioLessonId: existingOnDate.studioLessonId,
-            sessionKind: existingOnDate.sessionKind,
-            practiceReleaseMode: existingOnDate.practiceReleaseMode,
+            topic:
+              preservedAssignment.topic ||
+              preservedAssignment.lessonTitle ||
+              builtSess.topic,
+            lessonCode: preservedAssignment.lessonCode,
+            lessonLevelId: preservedAssignment.lessonLevelId || cohort.levelId,
+            lessonTitle: preservedAssignment.lessonTitle || preservedAssignment.topic,
+            practiceSetId: preservedAssignment.practiceSetId || builtSess.practiceSetId,
+            studioLessonId: preservedAssignment.studioLessonId,
+            sessionKind: preservedAssignment.kind || 'lesson',
+            practiceReleaseMode:
+              preservedAssignment.practiceReleaseMode || 'follow_schedule',
           }
         : {}),
     });
     return merged;
   });
 
-  const finalSessions = [
-    ...pastOrCompletedSessions.map((s) => toFirestoreSessionPayload(s)),
-    ...savedFutureSessions,
-    ...keptMakeupSessions.map((s) => toFirestoreSessionPayload(s)),
-  ].sort((a, b) => a.date.localeCompare(b.date));
+  // Deduplicate finalSessions by id so no duplicate session records can exist
+  const finalSessionsMap = new Map<string, ClassSession>();
+  for (const s of pastOrCompletedSessions) {
+    const payload = toFirestoreSessionPayload({
+      ...s,
+      studentIds: Array.from(new Set([...(s.studentIds || []), ...activeStudentIds])).slice(0, 50),
+      guardianIds: Array.from(new Set([...(s.guardianIds || []), ...activeGuardianIds])).slice(0, 50),
+    });
+    finalSessionsMap.set(payload.id, payload);
+  }
+  for (const s of savedFutureSessions) {
+    finalSessionsMap.set(s.id, s);
+  }
+  for (const s of keptMakeupSessions) {
+    const payload = toFirestoreSessionPayload({
+      ...s,
+      studentIds: activeStudentIds,
+      guardianIds: activeGuardianIds,
+    });
+    finalSessionsMap.set(payload.id, payload);
+  }
 
-  // Merge linkedPracticeSetIds from all finalSessions + built.linkedPracticeSetIds
-  const mergedPracticeSets = new Set<string>(built.linkedPracticeSetIds);
+  const finalSessions = Array.from(finalSessionsMap.values()).sort((a, b) =>
+    a.date.localeCompare(b.date)
+  );
+  const finalSessionIds = new Set(finalSessions.map((s) => s.id));
+
+  // Only remove future sessions whose ID is no longer in finalSessions
+  const sessionsToRemove = futureScheduledSessions.filter(
+    (s) => !finalSessionIds.has(s.id)
+  );
+
+  // Keep ALL existing quizzes & practice sets + newly scheduled practice sets
+  const mergedPracticeSets = new Set<string>([
+    ...(cohort.linkedPracticeSetIds || []),
+    ...built.linkedPracticeSetIds,
+  ]);
   for (const s of finalSessions) {
     if (s.practiceSetId) mergedPracticeSets.add(s.practiceSetId);
+  }
+  for (const li of sortedClassLessons) {
+    if (li.practiceSetId) mergedPracticeSets.add(li.practiceSetId);
   }
 
   const nextPriceMmk =
     priceMmk !== undefined ? Math.max(0, Number(priceMmk) || 0) : cohort.priceMmk;
   const nextBillingMode = priceBillingMode || cohort.priceBillingMode || 'per_course';
+
+  // Build updated lessonSchedule map from finalSessions so lesson release dates follow the new session dates in order
+  const nextLessonSchedule: Record<string, string> = {
+    ...(cohort.lessonSchedule || {}),
+    ...built.lessonScheduleMap,
+  };
+  for (const s of finalSessions) {
+    if (s.lessonCode && s.date) {
+      nextLessonSchedule[s.lessonCode] = s.date;
+    }
+  }
 
   const updatedCohort: ClassCohort = stripUndefinedDeep({
     ...cohort,
@@ -6004,19 +6174,21 @@ export async function updateClassScheduleAndSessions(params: {
     scheduleTimeMmt: scheduleTimeMmt.slice(0, 20),
     durationMinutes: Math.max(15, Math.min(360, Number(durationMinutes) || 90)),
     lessonPlanMode,
+    studentIds: activeStudentIds,
+    guardianIds: activeGuardianIds,
+    enrolledCount: activeStudentIds.length,
     ...(selectedLessonCodes ? { selectedLessonCodes: selectedLessonCodes.slice(0, 120) } : {}),
     ...(nextPriceMmk !== undefined ? { priceMmk: nextPriceMmk } : {}),
     priceBillingMode: nextBillingMode,
     joinCodeExpiresAt: nextJoinCodeExpiry,
     linkedPracticeSetIds: Array.from(mergedPracticeSets).slice(0, 150),
-    lessonSchedule: {
-      ...(cohort.lessonSchedule || {}),
-      ...built.lessonScheduleMap,
-    },
+    lessonSchedule: nextLessonSchedule,
     skippedDates: customSkippedDates.slice(0, 150),
     updatedAt: now,
   });
 
+  // IMPORTANT: Queue all SET operations FIRST (classes, joinCodes, sessions, lessonItems, invoices)
+  // and queue DELETE operations LAST so a class is never left without sessions!
   const ops: Array<{ type: 'set' | 'delete'; col: string; id: string; data?: unknown }> = [
     { type: 'set', col: 'classes', id: updatedCohort.id, data: updatedCohort },
   ];
@@ -6033,30 +6205,51 @@ export async function updateClassScheduleAndSessions(params: {
       levelId: updatedCohort.levelId,
       courseId: updatedCohort.courseId,
       teacherIds: updatedCohort.teacherIds,
-      teacherName: teacherDisplay.slice(0, 140),
+      teacherName: teacherDisplay.slice(0, 120),
       scheduleSummary: scheduleSummary.slice(0, 140),
       startDate: updatedCohort.startDate.slice(0, 20),
       active: updatedCohort.joinCodeActive,
       expiresAt: nextJoinCodeExpiry,
-      usedCount: (updatedCohort.studentIds || []).length,
+      usedCount: activeStudentIds.length,
       maxUses: updatedCohort.capacity,
       createdAt: updatedCohort.createdAt || now,
     });
     ops.push({ type: 'set', col: 'joinCodes', id: updatedCohort.joinCode, data: jcPayload });
   }
 
-  for (const s of sessionsToRemove) {
-    ops.push({ type: 'delete', col: 'sessions', id: s.id });
-  }
-
   for (const s of finalSessions) {
     ops.push({ type: 'set', col: 'sessions', id: s.id, data: s });
   }
 
-  for (const li of built.lessonItems) {
+  // Merge existingClassLessons + built.lessonItems so no lesson item or quiz link is ever lost
+  const lessonItemsByCodeOrId = new Map<string, LessonItem>();
+  for (const existingLi of sortedClassLessons) {
+    const key = existingLi.lessonCode || existingLi.id;
+    lessonItemsByCodeOrId.set(key, existingLi);
+  }
+  for (const builtLi of built.lessonItems) {
+    const key = builtLi.lessonCode || builtLi.id;
+    const prev = lessonItemsByCodeOrId.get(key);
+    lessonItemsByCodeOrId.set(key, {
+      ...(prev || {}),
+      ...builtLi,
+      releaseDate:
+        (builtLi.lessonCode && nextLessonSchedule[builtLi.lessonCode]) ||
+        builtLi.releaseDate ||
+        prev?.releaseDate ||
+        newStartDate,
+    });
+  }
+
+  let orderCounter = 1;
+  for (const li of lessonItemsByCodeOrId.values()) {
     const lid = sanitizeId(
       li.lessonCode ? `li_${updatedCohort.id}_${li.lessonCode}` : li.id
     );
+    const releaseDate =
+      (li.lessonCode && nextLessonSchedule[li.lessonCode]) ||
+      li.releaseDate ||
+      newStartDate;
     ops.push({
       type: 'set',
       col: 'lessonItems',
@@ -6067,9 +6260,12 @@ export async function updateClassScheduleAndSessions(params: {
         classId: updatedCohort.id,
         levelId: updatedCohort.levelId,
         scope: 'class',
+        order: li.order ?? orderCounter++,
+        releaseDate,
+        dueDate: releaseDate,
         teacherIds: updatedCohort.teacherIds || [],
-        studentIds: updatedCohort.studentIds || [],
-        createdBy: actor.uid,
+        studentIds: activeStudentIds,
+        createdBy: li.createdBy || actor.uid,
       }),
     });
   }
@@ -6115,6 +6311,11 @@ export async function updateClassScheduleAndSessions(params: {
     } catch {
       // Non-fatal
     }
+  }
+
+  // Delete obsolete sessions LAST after all sets succeed
+  for (const s of sessionsToRemove) {
+    ops.push({ type: 'delete', col: 'sessions', id: s.id });
   }
 
   try {
@@ -6420,7 +6621,7 @@ export async function repairAllEnrollmentsAndRosters(
         levelId: cleanCls.levelId,
         courseId: cleanCls.courseId,
         teacherIds: cleanCls.teacherIds,
-        teacherName: teacherDisplay.slice(0, 140),
+        teacherName: teacherDisplay.slice(0, 120),
         scheduleSummary: scheduleSummary.slice(0, 140),
         startDate: (cleanCls.startDate || '').slice(0, 20),
         active: cleanCls.joinCodeActive,
@@ -6434,7 +6635,7 @@ export async function repairAllEnrollmentsAndRosters(
     }
   }
 
-  // Upgrade all sessions to have Firestore Timestamps for startAtUtc & endAtUtc and synced studentIds
+  // Upgrade all existing sessions to have Firestore Timestamps for startAtUtc & endAtUtc and synced studentIds
   let sessionsUpgradedToTimestamp = 0;
   for (const s of sessions) {
     const parentCls = classById.get(s.classId);
@@ -6462,6 +6663,58 @@ export async function repairAllEnrollmentsAndRosters(
       }
     }
     await batch.commit();
+  }
+
+  // Finally, check if any active class lost its sessions (or has missing sessions for its startDate..endDate)
+  // and restore them in Empower lesson order with all enrolled studentIds
+  for (const cls of classById.values()) {
+    if (cls.status !== 'Active' || !cls.startDate || !cls.endDate) continue;
+    const clsSessions = sessions.filter((s) => s.classId === cls.id);
+    const clsLessons = lessonItems.filter((li) => li.classId === cls.id);
+    const preview = buildAutoScheduleForLevel({
+      levelId: cls.levelId,
+      classId: cls.id,
+      className: cls.name,
+      scheduleDays: cls.scheduleDays || ['Mon', 'Tue'],
+      startTimeMmt: cls.scheduleTimeMmt || '19:00',
+      durationMinutes: cls.durationMinutes || 90,
+      startDate: cls.startDate,
+      endDate: cls.endDate,
+      lessonPlanMode: 'empower_order',
+      skipHolidayDates: [],
+      customSkippedDates: cls.skippedDates || [],
+      includeOptionalLessons: cls.includeOptionalLessons ?? true,
+      allLessons: lessonItems,
+      existingClassLessons: clsLessons,
+    });
+    const hasUnsetFutureTopics = clsSessions.some(
+      (s) => !s.lessonCode && (!s.topic || s.topic === 'Lesson to be set')
+    );
+    if (clsSessions.length < preview.validDates.length || hasUnsetFutureTopics) {
+      await updateClassScheduleAndSessions({
+        cohort: cls,
+        newStartDate: cls.startDate,
+        newEndDate: cls.endDate,
+        durationPreset: cls.durationPreset || 'custom',
+        scheduleDays: cls.scheduleDays || ['Mon', 'Tue'],
+        scheduleTimeMmt: cls.scheduleTimeMmt || '19:00',
+        durationMinutes: cls.durationMinutes || 90,
+        lessonPlanMode:
+          cls.lessonPlanMode === 'no_lesson_link' ? 'no_lesson_link' : 'empower_order',
+        selectedLessonCodes: cls.selectedLessonCodes,
+        priceMmk: cls.priceMmk,
+        priceBillingMode: cls.priceBillingMode || 'per_course',
+        joinCodeExpiresAt: cls.joinCodeExpiresAt || cls.endDate,
+        updateUnpaidInvoices: false,
+        existingSessions: clsSessions,
+        existingClassLessons: clsLessons,
+        skipHolidayDates: [],
+        customSkippedDates: cls.skippedDates || [],
+        allLessons: lessonItems,
+        actor,
+      });
+      sessionsUpgradedToTimestamp += preview.validDates.length;
+    }
   }
 
   await writeAuditLog(

@@ -754,7 +754,7 @@ export const AdminDashboard: React.FC = () => {
     autoMaintenanceRanRef.current = true;
     void (async () => {
       try {
-        // 1. Repair enrolments, class studentIds/enrolledCount, and future session studentIds
+        // 1. Repair enrolments, class studentIds/enrolledCount, future session studentIds, and restore any missing sessions in Empower order
         await repairAllEnrollmentsAndRosters(actor);
 
         // 2. Scan data health and move any impossible future-dated attendance records to Trash
@@ -777,39 +777,6 @@ export const AdminDashboard: React.FC = () => {
           } catch {
             // Ignore storage errors
           }
-        }
-
-        // 3. Fix "Private class with Henary" if it still has the old 48-lesson auto-calculated end date (2027-05-17) -> set to 3 months (24 sessions)
-        const henaryClass = classes.find(
-          (c) =>
-            c.name.toLowerCase().includes('private class with henary') &&
-            c.endDate > '2027-03-31'
-        );
-        if (henaryClass) {
-          const threeMonthEnd = computeEndDateForDurationMonths(henaryClass.startDate, 3);
-          const classSessions = sessions.filter((s) => s.classId === henaryClass.id);
-          const classLessons = lessonItems.filter((li) => li.classId === henaryClass.id);
-          await updateClassScheduleAndSessions({
-            cohort: henaryClass,
-            newStartDate: henaryClass.startDate,
-            newEndDate: threeMonthEnd,
-            durationPreset: '3m',
-            scheduleDays: henaryClass.scheduleDays,
-            scheduleTimeMmt: henaryClass.scheduleTimeMmt,
-            durationMinutes: henaryClass.durationMinutes,
-            lessonPlanMode: henaryClass.lessonPlanMode || 'flexible',
-            selectedLessonCodes: henaryClass.selectedLessonCodes,
-            priceMmk: henaryClass.priceMmk,
-            priceBillingMode: henaryClass.priceBillingMode || 'per_course',
-            joinCodeExpiresAt: threeMonthEnd,
-            skipHolidayDates: (publicSiteConfig.holidays || []).map((h) => h.date),
-            existingSessions: classSessions,
-            existingClassLessons: classLessons,
-            allLessons: lessonItems,
-            allQuizzes: quizzes,
-            updateUnpaidInvoices: false,
-            actor,
-          });
         }
       } catch {
         // Silent maintenance

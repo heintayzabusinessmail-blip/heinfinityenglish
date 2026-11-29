@@ -289,7 +289,7 @@ service cloud.firestore {
         && isValidId(data.levelId)
         && isValidId(data.courseId)
         && isBoundedStringList(data.teacherIds, 5)
-        && isOptionalString(data, 'teacherName', 120)
+        && isOptionalString(data, 'teacherName', 200)
         && isOptionalString(data, 'scheduleSummary', 160)
         && isOptionalString(data, 'startDate', 40)
         && data.active is bool
@@ -395,7 +395,7 @@ service cloud.firestore {
         && (!('objective' in data) || (data.objective is string && data.objective.size() <= 400))
         && (!('grammar' in data) || (data.grammar is string && data.grammar.size() <= 400))
         && (!('vocabulary' in data) || (data.vocabulary is string && data.vocabulary.size() <= 400))
-        && (!('pronunciation' in data) || (data.pronunciation is string && data.pronunciation.size() <= 400))
+        && (!('pronunciation' in data) || (data.pronunciation is string && data.pronunciation is string && data.pronunciation.size() <= 400))
         && (!('everydayEnglishOrWriting' in data) || (data.everydayEnglishOrWriting is string && data.everydayEnglishOrWriting.size() <= 400))
         && (!('framework' in data) || (data.framework is string && data.framework.size() <= 80))
         && (!('practiceSetId' in data) || (data.practiceSetId is string && data.practiceSetId.size() <= 80));
@@ -445,6 +445,7 @@ service cloud.firestore {
           'startAtUtc', 'endAtUtc', 'createdInTimeZone', 'durationHours',
           'topic', 'lessonCode', 'lessonLevelId', 'lessonTitle', 'practiceSetId',
           'studioLessonId', 'sessionKind', 'practiceReleaseMode',
+          'unitNumber', 'isMakeup', 'isExtraOrMakeup',
           'meetingUrl', 'lessonNotes', 'attendanceConfirmed', 'status'
         ])
         && isValidId(data.id)
@@ -467,8 +468,11 @@ service cloud.firestore {
         && isOptionalString(data, 'lessonTitle', 200)
         && isOptionalString(data, 'practiceSetId', 80)
         && isOptionalString(data, 'studioLessonId', 120)
-        && (!('sessionKind' in data) || data.sessionKind in ['lesson', 'custom_topic', 'review_conversation', 'makeup', 'extra'])
-        && (!('practiceReleaseMode' in data) || data.practiceReleaseMode in ['follow_schedule', 'open_now', 'hidden'])
+        && (!('sessionKind' in data) || data.sessionKind in ['lesson', 'studio_lesson', 'custom_topic', 'review_conversation', 'review', 'makeup', 'extra'])
+        && (!('practiceReleaseMode' in data) || data.practiceReleaseMode in ['follow_schedule', 'follow_session_date', 'open_now', 'hidden'])
+        && isOptionalNumber(data, 'unitNumber')
+        && isOptionalBool(data, 'isMakeup')
+        && isOptionalBool(data, 'isExtraOrMakeup')
         && isOptionalString(data, 'meetingUrl', 500)
         && isOptionalString(data, 'lessonNotes', 2000)
         && isOptionalBool(data, 'attendanceConfirmed')

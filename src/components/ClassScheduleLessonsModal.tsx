@@ -527,6 +527,7 @@ export function EditClassScheduleAndLessonsModal({
   const [confirmShortenRemove, setConfirmShortenRemove] = useState(false);
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [statusBanner, setStatusBanner] = useState('');
+  const [errorBanner, setErrorBanner] = useState('');
 
   // Per-session modal & drag-and-drop state
   const [pickerSession, setPickerSession] = useState<ClassSession | null>(null);
@@ -540,6 +541,14 @@ export function EditClassScheduleAndLessonsModal({
   const [addingExtra, setAddingExtra] = useState(false);
   const [structureTick, setStructureTick] = useState(0);
 
+  const classSessions = useMemo(
+    () =>
+      existingSessions
+        .filter((s) => s.classId === cohort?.id)
+        .sort((a, b) => a.date.localeCompare(b.date)),
+    [existingSessions, cohort?.id]
+  );
+
   useEffect(() => {
     if (!open || !cohort) return;
     ensureEmpowerStructureLoaded().then(() => setStructureTick((t) => t + 1));
@@ -551,8 +560,16 @@ export function EditClassScheduleAndLessonsModal({
     setScheduleDays(cohort.scheduleDays || ['Mon', 'Tue']);
     setScheduleTimeMmt(cohort.scheduleTimeMmt || '19:00');
     setDurationMinutes(cohort.durationMinutes || 90);
+    const hasExistingEmpowerLessons =
+      existingSessions.some((s) => s.classId === cohort.id && Boolean(s.lessonCode)) ||
+      existingClassLessons.some((li) => li.classId === cohort.id && Boolean(li.lessonCode));
     setLessonPlanMode(
-      cohort.lessonPlanMode || (cohort.type === '1-on-1' ? 'flexible' : 'empower_order')
+      cohort.lessonPlanMode ||
+        (hasExistingEmpowerLessons
+          ? 'empower_order'
+          : cohort.type === '1-on-1'
+            ? 'flexible'
+            : 'empower_order')
     );
     setSelectedLessonCodes(cohort.selectedLessonCodes || []);
     setPriceMmk(cohort.priceMmk || 0);
@@ -560,17 +577,34 @@ export function EditClassScheduleAndLessonsModal({
     setJoinCodeExpiresAt(cohort.joinCodeExpiresAt || cohort.endDate);
     setConfirmShortenRemove(false);
     setStatusBanner('');
-  }, [open, cohort]);
-
-  const classSessions = useMemo(
-    () =>
-      existingSessions
-        .filter((s) => s.classId === cohort?.id)
-        .sort((a, b) => a.date.localeCompare(b.date)),
-    [existingSessions, cohort?.id]
-  );
+    setErrorBanner('');
+  }, [open, cohort?.id]);
 
   const skipHolidayDates = useMemo(() => holidays.map((h) => h.date), [holidays]);
+
+  const orderedSessionAssignments = useMemo(() => {
+    const map: Record<string, SessionLessonAssignment> = {};
+    let idx = 0;
+    for (const s of classSessions) {
+      if (s.isMakeup) continue;
+      if (s.lessonCode || (s.topic && s.topic !== 'Lesson to be set')) {
+        const assignment: SessionLessonAssignment = {
+          kind: s.sessionKind || (s.lessonCode ? 'lesson' : 'custom_topic'),
+          lessonCode: s.lessonCode,
+          lessonLevelId: s.lessonLevelId,
+          lessonTitle: s.lessonTitle,
+          practiceSetId: s.practiceSetId,
+          studioLessonId: s.studioLessonId,
+          topic: s.topic,
+          practiceReleaseMode: s.practiceReleaseMode || 'follow_schedule',
+        };
+        map[s.date] = assignment;
+        map[String(idx)] = assignment;
+        idx++;
+      }
+    }
+    return map;
+  }, [classSessions]);
 
   const previewBuilt = useMemo(() => {
     if (!cohort) return null;
@@ -585,6 +619,7 @@ export function EditClassScheduleAndLessonsModal({
       endDate,
       lessonPlanMode,
       selectedLessonCodes: selectedLessonCodes.length > 0 ? selectedLessonCodes : undefined,
+      sessionAssignments: orderedSessionAssignments,
       meetingUrl: cohort.meetingUrl || '',
       skipHolidayDates,
       customSkippedDates: cohort.skippedDates || [],
@@ -602,6 +637,7 @@ export function EditClassScheduleAndLessonsModal({
     endDate,
     lessonPlanMode,
     selectedLessonCodes,
+    orderedSessionAssignments,
     skipHolidayDates,
     allLessons,
     allQuizzes,
@@ -615,16 +651,17 @@ export function EditClassScheduleAndLessonsModal({
   );
 
   const todayIso = getMyanmarTodayIso();
+  // Only ask confirmation when the user explicitly shortens the end date to fewer total sessions than currently scheduled
   const futureSessionsToBeRemovedCount = useMemo(() => {
-    if (!previewBuilt) return 0;
-    const targetDates = new Set(previewBuilt.validDates);
+    if (!previewBuilt || !cohort) return 0;
+    const isShorteningEndDate = endDate < cohort.endDate;
+    if (!isShorteningEndDate) return 0;
     return classSessions.filter(
       (s) =>
         !(s.date < todayIso || s.status === 'Completed' || s.attendanceConfirmed) &&
-        !targetDates.has(s.date) &&
-        !(s.isMakeup && s.date >= startDate && s.date <= endDate)
+        s.date > endDate
     ).length;
-  }, [previewBuilt, classSessions, todayIso, startDate, endDate]);
+  }, [previewBuilt, cohort, classSessions, todayIso, endDate]);
 
   const classUnpaidInvoices = useMemo(
     () =>
@@ -661,6 +698,7 @@ export function EditClassScheduleAndLessonsModal({
       return;
     }
     setSavingSchedule(true);
+    setErrorBanner('');
     try {
       const res = await updateClassScheduleAndSessions({
         cohort,
@@ -686,11 +724,15 @@ export function EditClassScheduleAndLessonsModal({
       });
       setConfirmShortenRemove(false);
       setStatusBanner(
-        `Saved schedule ✓ (${res.finalSessions.length} sessions · +${res.addedCount} added, -${res.removedCount} removed${
+        `Saved schedule & dates (${startDate} to ${endDate}) ✓ Kept all lessons & quizzes in order (${res.finalSessions.length} sessions${
           res.updatedInvoicesCount > 0 ? ` · ${res.updatedInvoicesCount} unpaid invoice(s) updated` : ''
         })`
       );
       onUpdated?.();
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : 'Failed to save schedule changes. Please try again.'
+      );
     } finally {
       setSavingSchedule(false);
     }
@@ -706,7 +748,7 @@ export function EditClassScheduleAndLessonsModal({
               Edit Schedule &amp; Lessons · {cohort.name}
             </h2>
             <p className="text-xs text-[#1F1A1C]/65">
-              You decide the start date, end date, and what is taught in each session. Past sessions, attendance, and results are never changed.
+              You decide the start date, end date, and what is taught in each session. Lesson order, lessons, and quizzes are kept intact when updating dates.
             </p>
           </div>
           <button
@@ -719,6 +761,18 @@ export function EditClassScheduleAndLessonsModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {errorBanner && (
+            <div className="rounded-2xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-red-900 flex items-center justify-between">
+              <span>{errorBanner}</span>
+              <button
+                type="button"
+                onClick={() => setErrorBanner('')}
+                className="text-red-700 hover:underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           {statusBanner && (
             <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-bold text-emerald-900 flex items-center justify-between">
               <span>{statusBanner}</span>
