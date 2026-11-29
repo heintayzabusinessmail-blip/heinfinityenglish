@@ -253,6 +253,7 @@ import { GlobalSearchItem } from '../components/GlobalSearchModal';
 import { ContentStudioWorkspace } from '../components/ContentStudioWorkspace';
 import { StaffResultsWorkspace } from '../components/StaffResultsWorkspace';
 import { fetchAndBuildAttachedB2Bank } from '../utils/b2BankLoader';
+import { buildAutoScheduleForLevel } from '../utils/levelTemplateEngine';
 import { computeOwnerPracticeDashboardMetrics } from '../utils/practiceHub';
 import {
   AdminTimeDisplayMode,
@@ -931,19 +932,52 @@ export const AdminDashboard: React.FC = () => {
     showToast(`Created course "${newCourse.title}" (${formatMmk(newCourse.priceMmk)}).`);
   };
 
-  // Create Class Cohort with auto Join Code
+  // Create Class Cohort with auto Join Code, 3-month sessions, and Empower lessons
   const handleCreateClass = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!clsName.trim()) return;
+    const resolvedName =
+      clsName.trim() ||
+      `${clsLevelId} ${clsType === '1-on-1' ? 'Private Class' : 'Class Cohort'}`;
     const assignedTeacher =
       teachersList.find((t) => t.uid === clsTeacherId) || teachersList[0] || effectiveProfile!;
     const chosenCourseId =
-      clsCourseId || courses.find((c) => c.levelId === clsLevelId)?.id || courses[0]?.id || 'course_b2_empower';
-    const joinCode = generateJoinCode(clsLevelId, clsName);
+      clsCourseId ||
+      courses.find((c) => c.levelId === clsLevelId)?.id ||
+      courses[0]?.id ||
+      `course_${clsLevelId.toLowerCase()}`;
+    const joinCode = generateJoinCode(clsLevelId, resolvedName);
     const now = new Date().toISOString();
+    const classId = sanitizeId(`class_${clsLevelId.toLowerCase()}_${Date.now()}`);
+    const parsedDays = clsDays
+      .split(',')
+      .map((d) => d.trim())
+      .filter(Boolean)
+      .slice(0, 7);
+    const scheduleDays = parsedDays.length > 0 ? parsedDays : ['Mon', 'Tue'];
+    const startDate = '2026-12-01';
+    const endDate = computeEndDateForDurationMonths(startDate, 3);
+    const durationMinutes = clsType === '1-on-1' ? 60 : 90;
+
+    const autoBuilt = buildAutoScheduleForLevel({
+      levelId: clsLevelId,
+      classId,
+      className: resolvedName,
+      scheduleDays,
+      startTimeMmt: clsTime || '19:00',
+      durationMinutes,
+      startDate,
+      endDate,
+      lessonPlanMode: 'empower_order',
+      meetingUrl: clsMeetingUrl.trim(),
+      skipHolidayDates: (publicSiteConfig.holidays || []).map((h) => h.date),
+      includeOptionalLessons: true,
+      allLessons: lessonItems,
+      allQuizzes: quizzes,
+    });
+
     const cohort: ClassCohort = {
-      id: sanitizeId(`class_${clsLevelId.toLowerCase()}_${Date.now()}`),
-      name: clsName.trim(),
+      id: classId,
+      name: resolvedName,
       levelId: clsLevelId,
       courseId: chosenCourseId,
       teacherIds: [assignedTeacher.uid],
@@ -951,36 +985,59 @@ export const AdminDashboard: React.FC = () => {
       studentIds: [],
       guardianIds: [],
       type: clsType,
-      capacity: clsType === '1-on-1' ? 1 : clsCapacity,
+      capacity: clsType === '1-on-1' ? 1 : Math.max(1, Number(clsCapacity) || 12),
       enrolledCount: 0,
       waitlistEnabled: clsType === 'group',
-      scheduleDays: clsDays
-        .split(',')
-        .map((d) => d.trim())
-        .filter(Boolean)
-        .slice(0, 7),
-      scheduleTimeMmt: clsTime,
+      scheduleDays,
+      scheduleTimeMmt: clsTime || '19:00',
       createdInTimeZone: schoolTimeZone,
-      durationMinutes: clsType === '1-on-1' ? 60 : 90,
-      startDate: getMyanmarTodayIso(),
-      endDate: '2027-02-28',
+      durationMinutes,
+      startDate,
+      endDate,
+      durationPreset: '3m',
+      lessonPlanMode: 'empower_order',
       meetingUrl: clsMeetingUrl.trim(),
       joinCode,
       joinCodeActive: true,
-      joinCodeExpiresAt: '2027-02-28',
+      joinCodeExpiresAt: endDate,
+      linkedPracticeSetIds: autoBuilt.linkedPracticeSetIds,
+      lessonSchedule: autoBuilt.lessonScheduleMap,
       status: 'Active',
       published: true,
       createdAt: now,
       updatedAt: now,
     };
 
-    if (useLocalDemo) {
-      setDemoData((prev) => ({ ...prev, classes: [cohort, ...prev.classes] }));
-    } else {
-      await saveClassWithJoinCode(cohort, actor);
+    try {
+      if (useLocalDemo) {
+        setDemoData((prev) => ({
+          ...prev,
+          classes: [cohort, ...prev.classes],
+          sessions: [...autoBuilt.sessions, ...prev.sessions],
+          lessonItems: [...autoBuilt.lessonItems, ...prev.lessonItems],
+        }));
+      } else {
+        await saveClassFromWizard(
+          {
+            cohort,
+            sessions: autoBuilt.sessions,
+            copiedLessons: autoBuilt.lessonItems,
+            copiedQuizzes: [],
+            importedStudents: [],
+            existingUsers: users,
+          },
+          actor
+        );
+      }
+      setClsName('');
+      showToast(
+        `Created class "${cohort.name}" (${autoBuilt.sessions.length} sessions) with Join Code ${joinCode}.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Could not create class. Please try again.'
+      );
     }
-    setClsName('');
-    showToast(`Created class "${cohort.name}" with Join Code ${joinCode}.`);
   };
 
   const handleRegenerateCode = async (cohort: ClassCohort) => {

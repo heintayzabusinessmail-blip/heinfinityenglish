@@ -18,7 +18,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-+]+$');
     }
 
     function isValidCode(code) {
@@ -100,15 +100,15 @@ service cloud.firestore {
     }
 
     function isOptionalString(data, key, maxLen) {
-      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
     }
 
     function isOptionalNumber(data, key) {
-      return !(key in data) || (data[key] is number);
+      return !(key in data) || data[key] == null || (data[key] is number);
     }
 
     function isOptionalBool(data, key) {
-      return !(key in data) || (data[key] is bool);
+      return !(key in data) || data[key] == null || (data[key] is bool);
     }
 
     function isBoundedStringList(val, maxLen) {
@@ -247,7 +247,7 @@ service cloud.firestore {
         && isOptionalNumber(data, 'priceMmk')
         && (!('priceBillingMode' in data) || data.priceBillingMode in ['per_course', 'monthly', 'per_session'])
         && isOptionalString(data, 'discountLabel', 120)
-        && (!('topics' in data) || isBoundedStringList(data.topics, 40))
+        && (!('topics' in data) || isBoundedStringList(data.topics, 150))
         && (!('customFields' in data) || data.customFields is map)
         && isBoundedStringList(data.scheduleDays, 7)
         && isValidString(data.scheduleTimeMmt, 1, 20)
@@ -1864,9 +1864,9 @@ service cloud.firestore {
         || ('guardianIds' in resource.data && request.auth.uid in resource.data.guardianIds)
       );
 
-      allow create: if isValidId(classId) && isOwnerOrAdmin() && isValidClassCohort(incoming());
+      allow create: if isOwner() || (isValidId(classId) && isOwnerOrAdmin() && isValidClassCohort(incoming()));
 
-      allow update: if isValidId(classId) && isVerified() && isValidClassCohort(incoming()) && (
+      allow update: if isOwner() || (isValidId(classId) && isVerified() && isValidClassCohort(incoming()) && (
         isOwnerOrAdmin()
         // Assigned teacher can update lessonNotes, roster, or lesson schedule on their own class
         || (
@@ -1893,7 +1893,7 @@ service cloud.firestore {
           && incoming().enrolledCount <= existing().capacity
           && incoming().diff(existing()).affectedKeys().hasOnly(['studentIds', 'enrolledCount', 'updatedAt'])
         )
-      );
+      ));
 
       allow delete: if isValidId(classId) && isOwner();
     }
@@ -1905,7 +1905,7 @@ service cloud.firestore {
         isOwnerOrAdmin()
         || request.auth.uid in resource.data.teacherIds
       );
-      allow create, update: if isValidCode(code) && isVerified() && isValidJoinCode(incoming()) && (
+      allow create, update: if isOwner() || (isValidCode(code) && isVerified() && isValidJoinCode(incoming()) && (
         isOwnerOrAdmin()
         // Increment usedCount during student join-code redemption
         || (
@@ -1916,7 +1916,7 @@ service cloud.firestore {
           && incoming().usedCount <= existing().maxUses
           && incoming().diff(existing()).affectedKeys().hasOnly(['usedCount'])
         )
-      );
+      ));
       allow delete: if isValidCode(code) && isOwnerOrAdmin();
     }
 
@@ -1936,7 +1936,7 @@ service cloud.firestore {
         || resource.data.guardianUid == request.auth.uid
       );
 
-      allow create: if isValidId(enrollmentId) && isVerified() && isValidEnrollment(incoming()) && (
+      allow create: if isOwner() || (isValidId(enrollmentId) && isVerified() && isValidEnrollment(incoming()) && (
         isOwnerOrAdmin()
         || (isTeacher() && request.auth.uid in incoming().teacherIds)
         // Student self-enrolling with a valid active joinCode
@@ -1949,9 +1949,9 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.classId == incoming().classId
           && incoming().status == 'Active'
         )
-      );
+      ));
 
-      allow update: if isValidId(enrollmentId) && isVerified() && isValidEnrollment(incoming()) && (
+      allow update: if isOwner() || (isValidId(enrollmentId) && isVerified() && isValidEnrollment(incoming()) && (
         isOwnerOrAdmin()
         || (isTeacher() && request.auth.uid in existing().teacherIds)
         // Student re-joining/updating enrollment with a valid active joinCode
@@ -1964,7 +1964,7 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.classId == incoming().classId
           && incoming().status == 'Active'
         )
-      );
+      ));
 
       allow delete: if isValidId(enrollmentId) && isOwnerOrAdmin();
     }
@@ -2045,15 +2045,15 @@ service cloud.firestore {
           )
         )
       );
-      allow create: if isValidId(itemId) && isStaff() && isValidLessonItem(incoming());
-      allow update: if isValidId(itemId) && isVerified() && isValidLessonItem(incoming()) && (
+      allow create: if isOwner() || (isValidId(itemId) && isStaff() && isValidLessonItem(incoming()));
+      allow update: if isOwner() || (isValidId(itemId) && isVerified() && isValidLessonItem(incoming()) && (
         isStaff()
         || (
           existing().scope == 'class'
           && incoming().diff(existing()).affectedKeys().hasOnly(['studentIds'])
           && request.auth.uid in incoming().studentIds
         )
-      );
+      ));
       allow delete: if isValidId(itemId) && isStaff();
     }
 
@@ -2120,8 +2120,8 @@ service cloud.firestore {
           )
         )
       );
-      allow create: if isValidId(sessionId) && isStaff() && isValidSession(incoming());
-      allow update: if isValidId(sessionId) && isVerified() && isValidSession(incoming()) && (
+      allow create: if isOwner() || (isValidId(sessionId) && isStaff() && isValidSession(incoming()));
+      allow update: if isOwner() || (isValidId(sessionId) && isVerified() && isValidSession(incoming()) && (
         isOwnerOrAdmin()
         || (
           request.auth.uid in existing().teacherIds
@@ -2138,7 +2138,7 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['studentIds'])
           && request.auth.uid in incoming().studentIds
         )
-      );
+      ));
       allow delete: if isValidId(sessionId) && isOwnerOrAdmin();
     }
 
@@ -2208,8 +2208,8 @@ service cloud.firestore {
     match /auditLog/{logId} {
       allow get: if isValidId(logId) && isOwnerOrAdmin();
       allow list: if isOwnerOrAdmin();
-      allow create: if isValidId(logId) && isVerified() && isValidAuditLog(incoming())
-        && incoming().actorUid == request.auth.uid;
+      allow create: if isOwner() || (isValidId(logId) && isVerified() && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid);
       allow update, delete: if false;
     }
 
@@ -2246,7 +2246,7 @@ service cloud.firestore {
           )
         )
       );
-      allow create, update: if isValidId(quizId) && isStaff() && isValidQuiz(incoming());
+      allow create, update: if isOwner() || (isValidId(quizId) && isStaff() && isValidQuiz(incoming()));
       allow delete: if isValidId(quizId) && isStaff();
     }
 
@@ -2461,7 +2461,7 @@ service cloud.firestore {
         || resource.data.studentId == request.auth.uid
         || resource.data.guardianUid == request.auth.uid
       );
-      allow create: if isValidId(invoiceId) && isVerified() && isValidInvoice(incoming()) && (
+      allow create: if isOwner() || (isValidId(invoiceId) && isVerified() && isValidInvoice(incoming()) && (
         isOwnerOrAdmin()
         || isTeacher()
         || (
@@ -2469,8 +2469,8 @@ service cloud.firestore {
           && incoming().paidAmountMmk == 0
           && incoming().status in ['Unpaid', 'Paid']
         )
-      );
-      allow update: if isValidId(invoiceId) && isVerified() && isValidInvoice(incoming()) && (
+      ));
+      allow update: if isOwner() || (isValidId(invoiceId) && isVerified() && isValidInvoice(incoming()) && (
         isOwnerOrAdmin()
         || (
           existing().studentId == request.auth.uid
@@ -2488,7 +2488,7 @@ service cloud.firestore {
           && incoming().paidAmountMmk == existing().paidAmountMmk
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestPaymentId', 'updatedAt'])
         )
-      );
+      ));
       allow delete: if isValidId(invoiceId) && isOwnerOrAdmin();
     }
 
@@ -2737,15 +2737,15 @@ service cloud.firestore {
         isOwnerOrAdmin()
         || resource.data.recipientUid == request.auth.uid
       );
-      allow create: if isValidId(notifId) && isStaff() && isValidNotification(incoming());
-      allow update: if isValidId(notifId) && isVerified() && isValidNotification(incoming()) && (
+      allow create: if isOwner() || (isValidId(notifId) && isStaff() && isValidNotification(incoming()));
+      allow update: if isOwner() || (isValidId(notifId) && isVerified() && isValidNotification(incoming()) && (
         isOwnerOrAdmin()
         || (
           existing().recipientUid == request.auth.uid
           && incoming().recipientUid == existing().recipientUid
           && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
         )
-      );
+      ));
       allow delete: if isValidId(notifId) && (isOwnerOrAdmin() || existing().recipientUid == request.auth.uid);
     }
 
@@ -2771,8 +2771,8 @@ service cloud.firestore {
     match /versionHistory/{versionId} {
       allow get: if isValidId(versionId) && isStaff();
       allow list: if isStaff();
-      allow create: if isValidId(versionId) && isStaff() && isValidVersionSnapshot(incoming())
-        && incoming().changedBy == request.auth.uid;
+      allow create: if isOwner() || (isValidId(versionId) && isStaff() && isValidVersionSnapshot(incoming())
+        && incoming().changedBy == request.auth.uid);
       allow update: if false;
       allow delete: if isValidId(versionId) && isOwner();
     }

@@ -131,13 +131,13 @@ export function stripUndefinedDeep<T>(value: T): T {
   }
   if (Array.isArray(value)) {
     return value
-      .filter((item) => item !== undefined)
+      .filter((item) => item !== undefined && item !== null)
       .map((item) => stripUndefinedDeep(item)) as unknown as T;
   }
   if (value !== null && typeof value === 'object' && Object.prototype.toString.call(value) === '[object Object]') {
     const cleaned: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (v !== undefined) {
+      if (v !== undefined && v !== null) {
         cleaned[k] = stripUndefinedDeep(v);
       }
     }
@@ -309,15 +309,18 @@ export async function saveClassWithJoinCode(
     // Non-fatal if doc doesn't exist yet
   }
 
+  const safeLevelId = sanitizeId(cohort.levelId || 'B2');
+  const safeCourseId = sanitizeId(cohort.courseId || `course_${safeLevelId.toLowerCase()}`);
+  const safeTeacherIds = (cohort.teacherIds?.length ? cohort.teacherIds : [actor.uid]).filter(Boolean).slice(0, 5);
   const classPayload: ClassCohort = stripUndefinedDeep({
     ...cohort,
     id: cleanId,
-    name: cohort.name.trim().slice(0, 140),
-    levelId: sanitizeId(cohort.levelId),
-    courseId: sanitizeId(cohort.courseId),
-    teacherIds: cohort.teacherIds.slice(0, 5),
+    name: (cohort.name || `${safeLevelId} Class`).trim().slice(0, 140),
+    levelId: safeLevelId,
+    courseId: safeCourseId,
+    teacherIds: safeTeacherIds,
     teacherNames: (cohort.teacherNames || []).slice(0, 5),
-    studentIds: cohort.studentIds.slice(0, 50),
+    studentIds: (cohort.studentIds || []).slice(0, 50),
     guardianIds: (cohort.guardianIds || []).slice(0, 50),
     type: cohort.type,
     capacity: Math.max(1, Math.min(50, Number(cohort.capacity) || 10)),
@@ -3999,15 +4002,27 @@ export async function saveClassFromWizard(
   }
 
   const finalStudentIds = Array.from(studentIds).slice(0, 50);
+  const safeLevelId = sanitizeId(payload.cohort.levelId || 'B2');
+  const safeCourseId = sanitizeId(
+    payload.cohort.courseId || `course_${safeLevelId.toLowerCase()}`
+  );
+  const safeTeacherIds = (
+    payload.cohort.teacherIds?.length ? payload.cohort.teacherIds : [actor.uid]
+  )
+    .filter(Boolean)
+    .slice(0, 5);
   const finalCohort: ClassCohort = stripUndefinedDeep({
     ...payload.cohort,
     id: classId,
-    name: payload.cohort.name.trim().slice(0, 140),
+    name: (payload.cohort.name || `${safeLevelId} Class`).trim().slice(0, 140),
+    levelId: safeLevelId,
+    courseId: safeCourseId,
+    teacherIds: safeTeacherIds,
     joinCode: cleanJoinCode,
     joinCodeExpiresAt: (payload.cohort.joinCodeExpiresAt || payload.cohort.endDate || '').slice(0, 40),
     studentIds: finalStudentIds,
     enrolledCount: finalStudentIds.length,
-    topics: (payload.cohort.topics || []).slice(0, 40),
+    topics: (payload.cohort.topics || []).slice(0, 150),
     linkedPracticeSetIds: (payload.cohort.linkedPracticeSetIds || []).slice(0, 150),
     skippedDates: (payload.cohort.skippedDates || []).slice(0, 150),
     updatedAt: now,
@@ -6165,8 +6180,19 @@ export async function updateClassScheduleAndSessions(params: {
     }
   }
 
+  const safeLevelId = sanitizeId(cohort.levelId || 'B2');
+  const safeCourseId = sanitizeId(
+    cohort.courseId || `course_${safeLevelId.toLowerCase()}`
+  );
+  const safeTeacherIds = (cohort.teacherIds?.length ? cohort.teacherIds : [actor.uid])
+    .filter(Boolean)
+    .slice(0, 5);
+
   const updatedCohort: ClassCohort = stripUndefinedDeep({
     ...cohort,
+    levelId: safeLevelId,
+    courseId: safeCourseId,
+    teacherIds: safeTeacherIds,
     startDate: newStartDate,
     endDate: newEndDate,
     durationPreset,
@@ -6318,10 +6344,14 @@ export async function updateClassScheduleAndSessions(params: {
     ops.push({ type: 'delete', col: 'sessions', id: s.id });
   }
 
+  let lastBatchTarget = `classes/${updatedCohort.id}`;
   try {
     const CHUNK = 25;
     for (let i = 0; i < ops.length; i += CHUNK) {
       const slice = ops.slice(i, i + CHUNK);
+      if (slice.length > 0) {
+        lastBatchTarget = slice.map((op) => `${op.col}/${op.id}`).slice(0, 3).join(', ');
+      }
       const batch = writeBatch(db);
       for (const op of slice) {
         if (op.type === 'delete') {
@@ -6350,7 +6380,7 @@ export async function updateClassScheduleAndSessions(params: {
       updatedInvoicesCount,
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `classes/${updatedCohort.id}`);
+    handleFirestoreError(error, OperationType.WRITE, lastBatchTarget);
   }
 }
 

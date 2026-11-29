@@ -266,6 +266,7 @@ export function ClassWizardModal({
   const [importedStudents, setImportedStudents] = useState<
     Array<{ name: string; email: string; phone?: string }>
   >([]);
+  const [wizardError, setWizardError] = useState<string | null>(null);
 
   // Ensure Empower CSV structure is loaded into memory
   useEffect(() => {
@@ -358,11 +359,23 @@ export function ClassWizardModal({
     }
 
     const defaultLvl = levels[0]?.id || 'B2';
+    const defaultCourse =
+      courses.find((c) => isSameLevel(c.levelId, defaultLvl))?.id ||
+      courses[0]?.id ||
+      `course_${defaultLvl.toLowerCase()}`;
     const defaultStart = '2026-12-01';
     const defaultEnd = computeEndDateForDurationMonths(defaultStart, 3);
+    setWizardError(null);
+    setLevelId(defaultLvl);
+    setCourseId(defaultCourse);
+    setName('');
+    setMainTeacherId(teachers[0]?.uid || '');
+    setCoTeacherId('');
+    setVolunteerTeacherId('');
     setStartDate(defaultStart);
     setEndDate(defaultEnd);
     setDurationPreset('3m');
+    setJoinCode(generateJoinCode(defaultLvl, 'Class'));
     setJoinCodeExpiresAt(defaultEnd);
     setLessonPlanMode('empower_order');
     setSelectedLessonCodes([]);
@@ -373,6 +386,7 @@ export function ClassWizardModal({
     setDefaultSpeakingMode('optional');
     setCustomOrderedLessonCodes([]);
     setCustomSkippedDates([]);
+    setImportedStudents([]);
     setTopics(getRealUnitTopicsForLevel(defaultLvl, allLessons));
 
     // Check saved draft for new class
@@ -705,15 +719,25 @@ export function ClassWizardModal({
   };
 
   const handleFinish = async () => {
-    if (!name.trim()) return;
+    const resolvedName =
+      name.trim() ||
+      `${formatLevelDisplayCode(levelId)} ${
+        classType === '1-on-1' ? 'Private Class' : 'Class Cohort'
+      }`;
+    if (!name.trim()) {
+      setName(resolvedName);
+    }
+    setWizardError(null);
     setSaving(true);
     try {
       const selectedTeacherIds = Array.from(
-        new Set([mainTeacherId, coTeacherId, volunteerTeacherId].filter(Boolean))
-      );
+        new Set(
+          [mainTeacherId || teachers[0]?.uid, coTeacherId, volunteerTeacherId].filter(Boolean)
+        )
+      ) as string[];
       const selectedTeacherNames = selectedTeacherIds.map((uid) => {
         const found = teachers.find((t) => t.uid === uid);
-        if (!found) return 'Teacher';
+        if (!found) return 'Teacher Hein';
         return found.role === 'owner'
           ? `${found.displayName.replace(/\s*\(Owner\)\s*$/i, '')} (Owner)`
           : found.displayName;
@@ -736,11 +760,18 @@ export function ClassWizardModal({
           ? {}
           : autoScheduleResult.lessonScheduleMap;
 
+      const effectiveJoinCode =
+        joinCode.trim().toUpperCase() || generateJoinCode(levelId, resolvedName);
+
       const cohort: ClassCohort = {
         id: editingCohort?.id || '',
-        name: name.trim(),
-        levelId,
-        courseId: courseId || filteredCourses[0]?.id || courses[0]?.id || 'course_general',
+        name: resolvedName,
+        levelId: levelId || 'B2',
+        courseId:
+          courseId ||
+          filteredCourses[0]?.id ||
+          courses[0]?.id ||
+          `course_${(levelId || 'B2').toLowerCase()}`,
         teacherIds: selectedTeacherIds,
         teacherNames: selectedTeacherNames,
         studentIds: editingCohort?.studentIds || [],
@@ -750,7 +781,7 @@ export function ClassWizardModal({
         enrolledCount: editingCohort?.enrolledCount || 0,
         waitlistEnabled,
         scheduleDays: scheduleDays.length > 0 ? scheduleDays : ['Tue', 'Thu'],
-        scheduleTimeMmt: startTimeMmt,
+        scheduleTimeMmt: startTimeMmt || '19:00',
         durationMinutes: Math.max(30, Number(durationMinutes) || 60),
         startDate,
         endDate, // NEVER overwritten by lesson count!
@@ -760,7 +791,7 @@ export function ClassWizardModal({
           ? { selectedLessonCodes: selectedLessonCodes.slice(0, 120) }
           : {}),
         meetingUrl: meetingUrl.trim(),
-        joinCode: joinCode.trim().toUpperCase(),
+        joinCode: effectiveJoinCode,
         joinCodeActive: true,
         joinCodeExpiresAt: (joinCodeExpiresAt || endDate).slice(0, 40),
         lessonNotes: editingCohort?.lessonNotes || '',
@@ -797,6 +828,10 @@ export function ClassWizardModal({
 
       localStorage.removeItem(DRAFT_KEY);
       setCreatedCohort(saved || cohort);
+    } catch (err) {
+      setWizardError(
+        err instanceof Error ? err.message : 'Could not save class. Please try again.'
+      );
     } finally {
       setSaving(false);
     }
@@ -924,6 +959,11 @@ export function ClassWizardModal({
         ) : (
           <>
             {/* Step Progress Bar */}
+            {wizardError && (
+              <div className="mx-5 mt-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-800">
+                {wizardError}
+              </div>
+            )}
             <div className="border-b border-black/10 bg-white/80 px-5 py-3 overflow-x-auto">
               <div className="flex items-center gap-2 min-w-max">
                 {STEP_LABELS.map((label, idx) => (
@@ -2356,30 +2396,29 @@ export function ClassWizardModal({
               </button>
 
               <div className="flex items-center gap-2">
-                {step < STEP_LABELS.length - 1 ? (
+                {step < STEP_LABELS.length - 1 && (
                   <button
                     type="button"
                     onClick={() => setStep((s) => Math.min(STEP_LABELS.length - 1, s + 1))}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-[#8A1F31] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#701827] cursor-pointer"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#8A1F31]/30 bg-white px-4 py-2 text-xs font-bold text-[#8A1F31] hover:bg-[#FFF2EC] cursor-pointer"
                   >
                     Next step
                     <ChevronRight className="h-4 w-4" />
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={saving || !name.trim()}
-                    onClick={() => void handleFinish()}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#8A1F31] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#701827] disabled:opacity-40 cursor-pointer"
-                  >
-                    <Sparkles className="h-4 w-4" />
-                    {saving
-                      ? 'Saving class...'
-                      : editingCohort
-                        ? 'Save Class Changes'
-                        : 'Create Class'}
-                  </button>
                 )}
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleFinish()}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#8A1F31] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#701827] disabled:opacity-40 cursor-pointer"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  {saving
+                    ? 'Saving class...'
+                    : editingCohort
+                      ? 'Save Class Changes'
+                      : 'Create Class'}
+                </button>
               </div>
             </div>
           </>
