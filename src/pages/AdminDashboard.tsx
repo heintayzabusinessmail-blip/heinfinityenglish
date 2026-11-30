@@ -2076,11 +2076,11 @@ export const AdminDashboard: React.FC = () => {
     }
     const { receiptNumber } = await recordStaffPaymentOnInvoice({
       ...params,
+      note: params.notes,
       existingInvoices: invoices,
-      actor: {
-        ...actor,
-        displayName: effectiveProfile?.displayName || 'Teacher Hein',
-      },
+      existingInvoicePayments: payments.filter((p) => p.invoiceId === params.invoice.id),
+      recordedByName: effectiveProfile?.displayName || 'Teacher Hein',
+      actor,
     });
     showToast(`Payment received · ${formatMmk(params.amountMmk)} · Receipt ${receiptNumber}`);
   };

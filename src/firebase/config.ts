@@ -9,17 +9,21 @@ import { doc, getDocFromServer, getFirestore, initializeFirestore } from 'fireba
 import { getStorage } from 'firebase/storage';
 import rawFirebaseConfig from '../../firebase-applet-config.json';
 
+const viteEnv: Record<string, string | undefined> =
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+const isBrowser = typeof window !== 'undefined';
+
 export const firebaseConfig = {
   ...rawFirebaseConfig,
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || rawFirebaseConfig.apiKey,
+  apiKey: viteEnv.VITE_FIREBASE_API_KEY || rawFirebaseConfig.apiKey,
   authDomain: 'rich-ego-vlcf1.firebaseapp.com',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || rawFirebaseConfig.projectId,
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || rawFirebaseConfig.storageBucket,
+  projectId: viteEnv.VITE_FIREBASE_PROJECT_ID || rawFirebaseConfig.projectId,
+  storageBucket: viteEnv.VITE_FIREBASE_STORAGE_BUCKET || rawFirebaseConfig.storageBucket,
   messagingSenderId:
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || rawFirebaseConfig.messagingSenderId,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || rawFirebaseConfig.appId,
+    viteEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || rawFirebaseConfig.messagingSenderId,
+  appId: viteEnv.VITE_FIREBASE_APP_ID || rawFirebaseConfig.appId,
   firestoreDatabaseId:
-    import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || rawFirebaseConfig.firestoreDatabaseId,
+    viteEnv.VITE_FIREBASE_FIRESTORE_DATABASE_ID || rawFirebaseConfig.firestoreDatabaseId,
 };
 
 const app = initializeApp(firebaseConfig);
@@ -33,9 +37,11 @@ export const auth = getAuth(app);
 export const storage = getStorage(app);
 
 // Keep users signed in across page loads and tabs using browserLocalPersistence
-export const authPersistenceReady = setPersistence(auth, browserLocalPersistence).catch((err) => {
-  console.error('[Heinfinity Auth] Failed to configure browserLocalPersistence:', err);
-});
+export const authPersistenceReady = isBrowser
+  ? setPersistence(auth, browserLocalPersistence).catch((err) => {
+      console.error('[Heinfinity Auth] Failed to configure browserLocalPersistence:', err);
+    })
+  : Promise.resolve();
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -109,4 +115,6 @@ async function testConnection() {
   }
 }
 
-testConnection();
+if (isBrowser) {
+  testConnection();
+}

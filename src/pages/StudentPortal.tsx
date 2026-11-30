@@ -996,7 +996,7 @@ export const StudentPortal: React.FC = () => {
             initialStudioLessonsSnapRef.current = false;
             setPublishedStudioLessons(
               snap.docs
-                .map((d) => normalizeLessonRecord(d.data() as ContentLessonDoc).record)
+                .map((d) => normalizeLessonRecord(d.data() as ContentLessonDoc).item)
                 .filter((l) => l.status === 'published')
             );
           },
@@ -5119,11 +5119,12 @@ export const StudentPortal: React.FC = () => {
                             : prev.filter((id) => id !== ctxDoneKey)
                         );
                         if (!useLocalDemo) {
-                          await toggleStudentLessonCompleted(
-                            effectiveProfile.uid,
-                            ctxDoneKey,
-                            nextDone
-                          ).catch(() => undefined);
+                          await toggleStudentLessonCompleted({
+                            studentUid: effectiveProfile.uid,
+                            lessonKey: ctxDoneKey,
+                            completed: nextDone,
+                            currentCompletedIds: localCompletedLessonIds,
+                          }).catch(() => undefined);
                         }
                       }}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
