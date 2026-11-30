@@ -71,9 +71,12 @@ import {
   createAssessmentFromBlueprint,
   createBlankLessonBlock,
   createBlankSkillAssessment,
+  ensureAllCanonicalLevels,
   getStatusDisplay,
   makeBlockId,
+  normalizeLessonRecord,
 } from '../utils/contentStudio';
+import { auditAndRepairCurriculumMismatches } from '../services/firestoreService';
 import { LessonBlockEditor, LessonBlockStudentView } from './LessonBlockEditor';
 import { AssessmentStudentRunner, SkillAssessmentEditor } from './SkillAssessmentEditor';
 import {
@@ -223,6 +226,18 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
   const canPublishDirectly = isOwnerOrAdmin || isTrustedTeacher;
   const [practiceSetsOpen, setPracticeSetsOpen] = useState(false);
 
+  // B7: Always include all 6 canonical CEFR levels (A1, A2, B1, B1P, B2, C1) so L1-A1 lessons never fall back to A2
+  const canonicalLevels = useMemo(() => ensureAllCanonicalLevels(levels), [levels]);
+  // B7: Normalize all loaded contentLessons in memory so L1=A1, L2=A2, L3=B1, L4=B1+, L5=B2, L6=C1
+  const normalizedContentLessons = useMemo(
+    () => contentLessons.map((l) => normalizeLessonRecord(l).item),
+    [contentLessons]
+  );
+  const [curriculumAuditSummary, setCurriculumAuditSummary] = useState<{
+    checkedCount: number;
+    fixedCount: number;
+  } | null>(null);
+
   // Top bar search & filters
   const [searchQuery, setSearchQuery] = useState('');
   const [levelFilter, setLevelFilter] = useState('all');
@@ -237,7 +252,27 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
   const [selected, setSelected] = useState<SelectedStudioItem>(null);
   const [editorTab, setEditorTab] = useState<EditorTab>('edit');
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'phone'>('desktop');
+  const [previewClassId, setPreviewClassId] = useState<string>('');
+  const [previewStudentUid, setPreviewStudentUid] = useState<string>('');
+  const [previewStage, setPreviewStage] = useState<'before_class' | 'during_class' | 'after_class'>('during_class');
   const [mobilePanel, setMobilePanel] = useState<'tree' | 'editor' | 'settings'>('editor');
+
+  // Auto-run B7 curriculum mismatch check & repair once on load for Owner/Admin
+  const ranAuditRef = useRef(false);
+  useEffect(() => {
+    if (!isOwnerOrAdmin || ranAuditRef.current) return;
+    ranAuditRef.current = true;
+    auditAndRepairCurriculumMismatches(actor)
+      .then((res) => {
+        setCurriculumAuditSummary({
+          checkedCount: res.checkedCount,
+          fixedCount: res.fixedCount,
+        });
+      })
+      .catch(() => {
+        // non-blocking
+      });
+  }, [isOwnerOrAdmin, actor]);
 
   // Draft working copy, Undo stack & autosave state
   const [draftLesson, setDraftLesson] = useState<ContentLessonDoc | null>(null);
@@ -325,7 +360,7 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
   }, [questionDrafts, localAiDrafts]);
 
   // New item target defaults (prefer B2 whenever available)
-  const defaultLevelId = levels.find((l) => l.id === 'B2')?.id || levels[0]?.id || 'B2';
+  const defaultLevelId = canonicalLevels.find((l) => l.id === 'B2')?.id || canonicalLevels[0]?.id || 'B2';
   const defaultCourseId =
     courses.find((c) => c.levelId === defaultLevelId)?.id || courses[0]?.id || 'course_b2';
   const [newItemLevelId, setNewItemLevelId] = useState(defaultLevelId);
@@ -407,7 +442,7 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
       return;
     }
     if (selected.kind === 'lesson') {
-      const found = contentLessons.find((l) => l.id === selected.id) || null;
+      const found = normalizedContentLessons.find((l) => l.id === selected.id) || null;
       setDraftLesson(found ? { ...found } : null);
       setDraftAssessment(null);
     } else {
@@ -415,7 +450,7 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
       setDraftAssessment(found ? { ...found } : null);
       setDraftLesson(null);
     }
-  }, [selected?.kind, selected?.id]);
+  }, [selected?.kind, selected?.id, normalizedContentLessons]);
 
   // Close context menu on window click
   useEffect(() => {
@@ -608,19 +643,19 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
   const filteredLessons = useMemo(() => {
     if (typeFilter === 'assessment') return [];
     const q = searchQuery.trim().toLowerCase();
-    return contentLessons.filter((l) => {
+    return normalizedContentLessons.filter((l) => {
       if (levelFilter !== 'all' && l.levelId !== levelFilter) return false;
       if (unitFilter !== 'all' && String(l.unitNumber) !== unitFilter) return false;
       if (skillFilter !== 'all' && l.skill !== skillFilter) return false;
       if (statusFilter !== 'all' && l.status !== statusFilter) return false;
       if (authorFilter !== 'all' && l.authorUid !== authorFilter) return false;
       if (q) {
-        const hay = `${l.title} ${l.summary} ${(l.tags || []).join(' ')} ${l.templateName || ''} ${l.levelId} unit ${l.unitNumber}`.toLowerCase();
+        const hay = `${l.title} ${l.summary} ${(l.tags || []).join(' ')} ${l.templateName || ''} ${l.levelId} unit ${l.unitNumber} ${l.lessonCode || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [contentLessons, typeFilter, searchQuery, levelFilter, unitFilter, skillFilter, statusFilter, authorFilter]);
+  }, [normalizedContentLessons, typeFilter, searchQuery, levelFilter, unitFilter, skillFilter, statusFilter, authorFilter]);
 
   const filteredAssessments = useMemo(() => {
     if (typeFilter === 'lesson') return [];
@@ -641,10 +676,7 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
 
   // Build hierarchical tree: Level -> Course -> Unit -> Lessons + Assessments + Quizzes
   const treeHierarchy = useMemo(() => {
-    const levelList: Level[] =
-      levels.length > 0
-        ? levels
-        : [{ id: 'B2', name: 'B2 Upper-Intermediate', code: 'B2', order: 1, unitCount: 10, published: true }];
+    const levelList: Level[] = canonicalLevels;
     return levelList
       .filter((lvl) => levelFilter === 'all' || lvl.id === levelFilter)
       .map((lvl) => {
@@ -726,7 +758,7 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
 
         return { level: lvl, courses: courseNodes, totalCount };
       });
-  }, [levels, courses, filteredLessons, filteredAssessments, quizzes, levelFilter, unitFilter, searchQuery, statusFilter]);
+  }, [canonicalLevels, courses, filteredLessons, filteredAssessments, quizzes, levelFilter, unitFilter, searchQuery, statusFilter]);
 
   const toggleNode = (key: string) => {
     setExpandedNodes((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -1816,7 +1848,7 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
             aria-label="Filter by level"
           >
             <option value="all">All levels</option>
-            {levels.map((l) => (
+            {canonicalLevels.map((l) => (
               <option key={l.id} value={l.id}>
                 {l.id} — {l.name}
               </option>
@@ -2737,15 +2769,110 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
                 )}
 
                 {editorTab === 'preview' && draftLesson && (
-                  <LessonBlockStudentView
-                    lesson={draftLesson}
-                    quizzes={quizzes}
-                    studentName="Preview Student"
-                    classNameLabel={`${draftLesson.levelId} Class Preview`}
-                    allowedDomains={allowedPracticeDomains}
-                    deviceFrame={previewDevice}
-                    isPreview
-                  />
+                  <div className="space-y-4">
+                    {/* B6: Preview as Student with Class, Student & Time Slider */}
+                    <div className="p-3.5 rounded-2xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                            Class:
+                          </span>
+                          <select
+                            value={previewClassId}
+                            onChange={(e) => {
+                              setPreviewClassId(e.target.value);
+                              setPreviewStudentUid('');
+                            }}
+                            className="hq-input text-xs py-1 max-w-[180px]"
+                          >
+                            <option value="">All {draftLesson.levelId} classes</option>
+                            {classes.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name} ({c.levelId})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                            Student:
+                          </span>
+                          <select
+                            value={previewStudentUid}
+                            onChange={(e) => setPreviewStudentUid(e.target.value)}
+                            className="hq-input text-xs py-1 max-w-[190px]"
+                          >
+                            <option value="">Default student view</option>
+                            {students
+                              .filter((s) => {
+                                if (!previewClassId) return true;
+                                const cls = classes.find((c) => c.id === previewClassId);
+                                return cls ? (cls.studentIds || []).includes(s.uid) : true;
+                              })
+                              .map((s) => (
+                                <option key={s.uid} value={s.uid}>
+                                  {s.displayName || s.email} ({s.timeZone || 'Asia/Yangon'})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                            Time slider:
+                          </span>
+                          <div className="inline-flex rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-0.5">
+                            {(
+                              [
+                                { id: 'before_class', label: 'Before class' },
+                                { id: 'during_class', label: 'During class' },
+                                { id: 'after_class', label: 'After class' },
+                              ] as const
+                            ).map((st) => (
+                              <button
+                                key={st.id}
+                                type="button"
+                                onClick={() => setPreviewStage(st.id)}
+                                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                  previewStage === st.id
+                                    ? 'bg-[#8A1F31] text-white'
+                                    : 'text-[#6E6468] hover:text-[#1F1A1C]'
+                                }`}
+                              >
+                                {st.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                      {curriculumAuditSummary && (
+                        <span className="text-[11px] font-medium text-[#1E633D]">
+                          Curriculum verified ({curriculumAuditSummary.checkedCount} checked · {curriculumAuditSummary.fixedCount} auto-fixed)
+                        </span>
+                      )}
+                    </div>
+
+                    <LessonBlockStudentView
+                      lesson={draftLesson}
+                      quizzes={quizzes}
+                      studentName={
+                        students.find((s) => s.uid === previewStudentUid)?.displayName || 'Preview Student'
+                      }
+                      studentUid={previewStudentUid || undefined}
+                      studentTimeZone={
+                        students.find((s) => s.uid === previewStudentUid)?.timeZone || 'Asia/Yangon'
+                      }
+                      sessionStage={previewStage}
+                      classNameLabel={
+                        classes.find((c) => c.id === previewClassId)?.name ||
+                        `${draftLesson.levelId} Class Preview`
+                      }
+                      allowedDomains={allowedPracticeDomains}
+                      deviceFrame={previewDevice}
+                      isPreview
+                    />
+                  </div>
                 )}
 
                 {editorTab === 'preview' && draftAssessment && (
@@ -2913,7 +3040,7 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
                     onChange={(e) => updateActiveSettings({ levelId: e.target.value })}
                     className="hq-input text-xs"
                   >
-                    {levels.map((l) => (
+                    {canonicalLevels.map((l) => (
                       <option key={l.id} value={l.id}>
                         {l.id}
                       </option>

@@ -82,10 +82,16 @@ export const PrintableReceipt: React.FC<PrintableReceiptProps> = ({
               <p className="text-xs text-[#6E6468] mt-0.5">
                 {t('documents.invoiceNumber')}: <span className="font-mono font-medium text-[#1F1A1C]">{invoice.invoiceNumber}</span>
               </p>
-              <span className="inline-flex items-center gap-1 mt-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#E8F5EE] text-[#1F6A41]">
-                <ShieldCheck className="w-3.5 h-3.5" />
-                {invoice.status === 'Paid' ? t('student.paid') : invoice.status}
-              </span>
+              {invoice.receiptVoided ? (
+                <span className="inline-flex items-center gap-1 mt-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FCEBEA] text-[#C4342D] border border-[#C4342D]/40">
+                  VOID · {invoice.voidReason || 'Payment undone'}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 mt-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#E8F5EE] text-[#1F6A41]">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {invoice.status === 'Paid' ? t('student.paid') : invoice.status}
+                </span>
+              )}
             </div>
           </div>
 

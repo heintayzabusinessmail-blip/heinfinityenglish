@@ -52,6 +52,10 @@ export function countryCodeToFlag(code: string): string {
   );
 }
 
+export function getCountryFlag(code?: string): string {
+  return countryCodeToFlag(code || 'MM');
+}
+
 // Multi-timezone countries with friendly city choices
 const MULTI_ZONE_OVERRIDES: Record<string, CountryTimeZoneOption[]> = {
   US: [
@@ -440,6 +444,13 @@ export function getTimeZoneOffsetSummary(timeZone: string): string {
   const dt = DateTime.now().setZone(normalizeTimeZone(timeZone));
   if (!dt.isValid) return 'UTC+06:30';
   return `UTC${dt.toFormat('ZZ')}`;
+}
+
+export function getShortTimeZoneLabel(timeZone?: string): string {
+  const norm = normalizeTimeZone(timeZone);
+  const city = getCityLabelForTimeZone(norm);
+  const offset = getTimeZoneOffsetSummary(norm);
+  return `${city} (${offset})`;
 }
 
 /**

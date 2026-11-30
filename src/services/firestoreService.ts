@@ -10,6 +10,7 @@ import {
   query,
   where,
   Timestamp,
+  serverTimestamp,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import {
@@ -86,6 +87,15 @@ import {
   ImportJobDoc,
   ContentApprovalDoc,
   WaitlistEntry,
+  GuidesSettingsDoc,
+  StudentActivityEvent,
+  StudentActivityEventType,
+  StudentPresenceDoc,
+  StudentPresenceStatus,
+  TeacherAlertSettings,
+  UserGuideProgress,
+  ClassLessonDoc,
+  LessonTeacherNoteDoc,
 } from '../types/hq';
 import {
   generateNextInvoiceNumber,
@@ -101,7 +111,14 @@ import {
   sha256Hex,
 } from '../utils/myanmar';
 import { extractQuizKeyDocument, isSameLevel } from '../utils/quizEngine';
-import { computeAssessmentTotals, extractAssessmentKeyDocument } from '../utils/contentStudio';
+import {
+  CANONICAL_CEFR_LEVELS,
+  cleanUnitTitle,
+  computeAssessmentTotals,
+  extractAssessmentKeyDocument,
+  normalizeLessonRecord,
+  parseCanonicalLessonCode,
+} from '../utils/contentStudio';
 import {
   buildAutoScheduleForLevel,
   computeEndTime,
@@ -2561,12 +2578,42 @@ export async function createInvoice(
     invoice: Omit<Invoice, 'id' | 'createdAt' | 'updatedAt'>;
     couponToIncrement?: Coupon;
     creditToConsume?: { credit: StoreCredit; amountUsedMmk: number };
+    existingInvoicesForReceipt?: Invoice[];
+    initialPayment?: {
+      amountMmk: number;
+      method: string;
+      paymentDate: string;
+      transactionId?: string;
+      proofUrls?: string[];
+      note?: string;
+      existingInvoices?: Invoice[];
+      receiptPrefix?: string;
+      recordedByName?: string;
+      enrollment?: Enrollment;
+      cohort?: ClassCohort;
+    };
   },
-  actor: { uid: string; email: string; role: string }
+  actor: { uid: string; email: string; role: string; displayName?: string }
 ): Promise<Invoice> {
   const id = makeId('inv');
   const now = new Date().toISOString();
-  const payload: Invoice = {
+  const totalMmk = Math.max(0, Math.round(params.invoice.totalMmk));
+  const initPay = params.initialPayment;
+  const hasInitPayment = Boolean(initPay && initPay.amountMmk > 0);
+  const payId = hasInitPayment ? makeId('pay') : '';
+  const paidAmountMmk = hasInitPayment
+    ? Math.min(totalMmk, Math.max(1, Math.round(initPay!.amountMmk)))
+    : Math.max(0, Math.round(params.invoice.paidAmountMmk));
+  const finalStatus: InvoiceStatus = hasInitPayment
+    ? paidAmountMmk >= totalMmk
+      ? 'Paid'
+      : 'Partially paid'
+    : params.invoice.status;
+  const receiptNumber = hasInitPayment
+    ? generateNextReceiptNumber(initPay!.existingInvoices || [], initPay!.receiptPrefix || 'RC-2026')
+    : params.invoice.receiptNumber;
+
+  const payload: Invoice = stripUndefinedDeep({
     ...params.invoice,
     id,
     invoiceNumber: params.invoice.invoiceNumber.trim().slice(0, 40),
@@ -2588,14 +2635,17 @@ export async function createInvoice(
     discountLabel: (params.invoice.discountLabel || '').slice(0, 120),
     couponCode: (params.invoice.couponCode || '').slice(0, 32),
     creditAppliedMmk: Math.max(0, Math.round(params.invoice.creditAppliedMmk || 0)),
-    totalMmk: Math.max(0, Math.round(params.invoice.totalMmk)),
-    paidAmountMmk: Math.max(0, Math.round(params.invoice.paidAmountMmk)),
+    totalMmk,
+    paidAmountMmk,
+    status: finalStatus,
     dueDate: params.invoice.dueDate.slice(0, 20),
+    ...(hasInitPayment ? { paidAt: now, latestPaymentId: payId } : {}),
+    ...(receiptNumber ? { receiptNumber: receiptNumber.slice(0, 48) } : {}),
     notes: (params.invoice.notes || '').trim().slice(0, 1000),
     createdBy: actor.uid,
     createdAt: now,
     updatedAt: now,
-  };
+  });
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'invoices', id), payload);
@@ -2616,15 +2666,78 @@ export async function createInvoice(
     });
   }
 
+  if (hasInitPayment && initPay) {
+    const cleanProofUrls = (initPay.proofUrls || []).filter(Boolean).slice(0, 6);
+    const paymentPayload: PaymentProof = stripUndefinedDeep({
+      id: payId,
+      invoiceId: id,
+      invoiceNumber: payload.invoiceNumber,
+      enrollmentId: payload.enrollmentId || '',
+      studentId: payload.studentId,
+      studentName: payload.studentName,
+      guardianUid: payload.guardianUid || '',
+      className: payload.className || '',
+      levelId: payload.levelId || '',
+      method: (initPay.method || 'KBZPay').trim().slice(0, 60),
+      amountMmk: paidAmountMmk,
+      transactionId: (initPay.transactionId || '').trim().slice(0, 120),
+      paymentDate: (initPay.paymentDate || getMyanmarTodayIso()).slice(0, 20),
+      proofUrl: (cleanProofUrls[0] || '').slice(0, 200000),
+      ...(cleanProofUrls.length > 0 ? { proofUrls: cleanProofUrls } : {}),
+      note: (initPay.note || '').trim().slice(0, 600),
+      status: 'Verified',
+      receiptNumber: receiptNumber || 'RC-2026-0001',
+      verifiedBy: actor.uid,
+      verifiedAt: now,
+      recordedBy: actor.uid,
+      recordedByName: (initPay.recordedByName || (actor.role === 'owner' ? 'Hein' : actor.email)).slice(0, 120),
+      source: 'staff',
+      createdAt: now,
+    });
+    batch.set(doc(db, 'payments', payId), paymentPayload);
+
+    // Auto-activate enrollment if Pending payment
+    if (initPay.enrollment && initPay.enrollment.status === 'Pending payment') {
+      batch.update(doc(db, 'enrollments', initPay.enrollment.id), {
+        status: 'Active',
+        updatedAt: now,
+      });
+      if (initPay.cohort && !initPay.cohort.studentIds.includes(initPay.enrollment.studentId)) {
+        const nextStudents = [...initPay.cohort.studentIds, initPay.enrollment.studentId].slice(0, 50);
+        batch.update(doc(db, 'classes', initPay.cohort.id), {
+          studentIds: nextStudents,
+          enrolledCount: nextStudents.length,
+          updatedAt: now,
+        });
+      }
+    }
+
+    // Notify student in EN + Myanmar
+    if (payload.studentId) {
+      const notifId = makeId('ntf');
+      const notifPayload: AppNotification = {
+        id: notifId,
+        recipientUid: payload.studentId,
+        type: 'payment_verified',
+        title: `Payment received · ${paidAmountMmk.toLocaleString()} MMK · Receipt ${receiptNumber}`,
+        body: `ငွေပေးချေမှု လက်ခံရရှိပါသည် (${paidAmountMmk.toLocaleString()} MMK · ပြေစာ ${receiptNumber})။ Invoice ${payload.invoiceNumber} is now ${finalStatus}.`,
+        linkTab: 'invoices',
+        read: false,
+        createdAt: now,
+      };
+      batch.set(doc(db, 'notifications', notifId), notifPayload);
+    }
+  }
+
   try {
     await batch.commit();
     await writeAuditLog(
       actor,
-      'INVOICE_CREATED',
+      hasInitPayment ? 'INVOICE_CREATED_WITH_PAYMENT' : 'INVOICE_CREATED',
       'invoice',
       id,
       '',
-      `${payload.invoiceNumber} · ${payload.studentName} · ${payload.totalMmk.toLocaleString()} Ks (${payload.status})`
+      `${payload.invoiceNumber} · ${payload.studentName} · ${payload.totalMmk.toLocaleString()} Ks (${payload.status}${receiptNumber ? ` · Receipt ${receiptNumber}` : ''})`
     );
     return payload;
   } catch (error) {
@@ -2704,12 +2817,14 @@ export async function submitPaymentProof(params: {
   transactionId: string;
   paymentDate: string;
   proofUrl?: string;
+  proofUrls?: string[];
   note?: string;
 }): Promise<PaymentProof> {
-  const { invoice, method, amountMmk, transactionId, paymentDate, proofUrl, note } = params;
+  const { invoice, method, amountMmk, transactionId, paymentDate, proofUrl, proofUrls, note } = params;
   const payId = makeId('pay');
   const now = new Date().toISOString();
-  const payload: PaymentProof = {
+  const cleanUrls = (proofUrls || (proofUrl ? [proofUrl] : [])).filter(Boolean).slice(0, 6);
+  const payload: PaymentProof = stripUndefinedDeep({
     id: payId,
     invoiceId: invoice.id,
     invoiceNumber: invoice.invoiceNumber,
@@ -2723,11 +2838,15 @@ export async function submitPaymentProof(params: {
     amountMmk: Math.max(1, Math.round(amountMmk)),
     transactionId: transactionId.trim().slice(0, 120),
     paymentDate: paymentDate.slice(0, 20),
-    proofUrl: (proofUrl || '').trim().slice(0, 200000),
+    proofUrl: (cleanUrls[0] || proofUrl || '').trim().slice(0, 200000),
+    ...(cleanUrls.length > 0 ? { proofUrls: cleanUrls } : {}),
     note: (note || '').trim().slice(0, 600),
     status: 'Pending',
+    source: 'student',
+    recordedBy: invoice.studentId,
+    recordedByName: invoice.studentName.slice(0, 120),
     createdAt: now,
-  };
+  });
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'payments', payId), payload);
@@ -2750,7 +2869,7 @@ export async function submitPaymentProof(params: {
  * 1) Payment status -> Verified + official receipt number
  * 2) Invoice paidAmountMmk updated, status -> Paid (or Partially paid), receiptNumber set
  * 3) If linked enrollment is 'Pending payment', auto-activates to 'Active' and adds student to class roster
- * 4) Writes mandatory AuditLog entry
+ * 4) Writes mandatory AuditLog entry & sends bilingual notification
  */
 export async function verifyPaymentProof(params: {
   payment: PaymentProof;
@@ -2764,7 +2883,9 @@ export async function verifyPaymentProof(params: {
   const { payment, invoice, existingInvoices, receiptPrefix, enrollment, cohort, actor } = params;
   const now = new Date().toISOString();
   const receiptNumber =
-    invoice.receiptNumber || generateNextReceiptNumber(existingInvoices, receiptPrefix || 'HE-REC-2026');
+    invoice.receiptNumber && !invoice.receiptVoided
+      ? invoice.receiptNumber
+      : generateNextReceiptNumber(existingInvoices, receiptPrefix || 'RC-2026');
   const nextPaidAmountMmk = Math.round((invoice.paidAmountMmk || 0) + payment.amountMmk);
   const nextInvoiceStatus: InvoiceStatus =
     nextPaidAmountMmk >= invoice.totalMmk ? 'Paid' : 'Partially paid';
@@ -2780,6 +2901,7 @@ export async function verifyPaymentProof(params: {
     paidAmountMmk: nextPaidAmountMmk,
     status: nextInvoiceStatus,
     receiptNumber,
+    receiptVoided: false,
     paidAt: now,
     updatedAt: now,
   });
@@ -2805,6 +2927,22 @@ export async function verifyPaymentProof(params: {
     }
   }
 
+  // Send notification to student
+  if (invoice.studentId) {
+    const notifId = makeId('ntf');
+    const notifPayload: AppNotification = {
+      id: notifId,
+      recipientUid: invoice.studentId,
+      type: 'payment_verified',
+      title: `Payment received · ${payment.amountMmk.toLocaleString()} MMK · Receipt ${receiptNumber}`,
+      body: `ငွေပေးချေမှု လက်ခံရရှိပါသည် (${payment.amountMmk.toLocaleString()} MMK · ပြေစာ ${receiptNumber})။ Invoice ${invoice.invoiceNumber} is now ${nextInvoiceStatus}.`,
+      linkTab: 'invoices',
+      read: false,
+      createdAt: now,
+    };
+    batch.set(doc(db, 'notifications', notifId), notifPayload);
+  }
+
   try {
     await batch.commit();
     await writeAuditLog(
@@ -2816,6 +2954,271 @@ export async function verifyPaymentProof(params: {
       `Verified ${payment.amountMmk.toLocaleString()} Ks (${payment.method} #${payment.transactionId}) · Receipt ${receiptNumber} · Invoice ${nextInvoiceStatus}`
     );
     return { receiptNumber, nextInvoiceStatus, nextPaidAmountMmk };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `payments/${payment.id}`);
+  }
+}
+
+/**
+ * Staff records a payment directly on an existing invoice ("Record payment / Mark as paid").
+ * If there are any Pending student payment proofs for this invoice, links/verifies the matching
+ * pending proof instead of creating a duplicate so payments are never double-counted.
+ */
+export async function recordStaffPaymentOnInvoice(params: {
+  invoice: Invoice;
+  amountMmk: number;
+  method: string;
+  paymentDate: string;
+  transactionId?: string;
+  proofUrls?: string[];
+  note?: string;
+  notes?: string;
+  existingInvoices?: Invoice[];
+  existingInvoicesForReceipt?: Invoice[];
+  existingInvoicePayments?: PaymentProof[];
+  receiptPrefix?: string;
+  recordedByName?: string;
+  enrollment?: Enrollment;
+  cohort?: ClassCohort;
+  actor: { uid: string; email: string; role: string; displayName?: string };
+}): Promise<{ payment: PaymentProof; receiptNumber: string; nextInvoiceStatus: InvoiceStatus; nextPaidAmountMmk: number }> {
+  const {
+    invoice,
+    amountMmk,
+    method,
+    paymentDate,
+    transactionId,
+    proofUrls,
+    note,
+    notes,
+    existingInvoices = params.existingInvoicesForReceipt || [],
+    existingInvoicePayments = [],
+    receiptPrefix,
+    recordedByName,
+    enrollment,
+    cohort,
+    actor,
+  } = params;
+  const now = new Date().toISOString();
+  const cleanAmount = Math.max(1, Math.round(amountMmk));
+  const receiptNumber =
+    invoice.receiptNumber && !invoice.receiptVoided
+      ? invoice.receiptNumber
+      : generateNextReceiptNumber(existingInvoices, receiptPrefix || 'RC-2026');
+  const nextPaidAmountMmk = Math.round((invoice.paidAmountMmk || 0) + cleanAmount);
+  const nextInvoiceStatus: InvoiceStatus =
+    nextPaidAmountMmk >= invoice.totalMmk ? 'Paid' : 'Partially paid';
+
+  const cleanUrls = (proofUrls || []).filter(Boolean).slice(0, 6);
+  const pendingProof = existingInvoicePayments.find(
+    (p) => p.invoiceId === invoice.id && p.status === 'Pending'
+  );
+  const payId = pendingProof ? pendingProof.id : makeId('pay');
+  const mergedUrls = Array.from(
+    new Set([
+      ...(pendingProof?.proofUrls || (pendingProof?.proofUrl ? [pendingProof.proofUrl] : [])),
+      ...cleanUrls,
+    ])
+  ).filter(Boolean).slice(0, 6);
+
+  const paymentPayload: PaymentProof = stripUndefinedDeep({
+    id: payId,
+    invoiceId: invoice.id,
+    invoiceNumber: invoice.invoiceNumber,
+    enrollmentId: invoice.enrollmentId || '',
+    studentId: invoice.studentId,
+    studentName: invoice.studentName.slice(0, 120),
+    guardianUid: invoice.guardianUid || '',
+    className: (invoice.className || '').slice(0, 140),
+    levelId: (invoice.levelId || '').slice(0, 32),
+    method: (method || pendingProof?.method || 'KBZPay').trim().slice(0, 60),
+    amountMmk: cleanAmount,
+    transactionId: (transactionId || pendingProof?.transactionId || '').trim().slice(0, 120),
+    paymentDate: (paymentDate || pendingProof?.paymentDate || getMyanmarTodayIso()).slice(0, 20),
+    proofUrl: (mergedUrls[0] || '').slice(0, 200000),
+    ...(mergedUrls.length > 0 ? { proofUrls: mergedUrls } : {}),
+    ...(pendingProof?.studentProofUrls ? { studentProofUrls: pendingProof.studentProofUrls } : {}),
+    note: (note || notes || pendingProof?.note || '').trim().slice(0, 600),
+    status: 'Verified',
+    receiptNumber,
+    verifiedBy: actor.uid,
+    verifiedAt: now,
+    recordedBy: pendingProof?.recordedBy || actor.uid,
+    recordedByName:
+      (recordedByName || (actor.role === 'owner' ? 'Hein' : actor.email)).slice(0, 120),
+    source: pendingProof ? pendingProof.source || 'student' : 'staff',
+    createdAt: pendingProof?.createdAt || now,
+  });
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'payments', payId), paymentPayload);
+  batch.update(doc(db, 'invoices', invoice.id), {
+    paidAmountMmk: nextPaidAmountMmk,
+    status: nextInvoiceStatus,
+    receiptNumber,
+    receiptVoided: false,
+    latestPaymentId: payId,
+    paidAt: now,
+    updatedAt: now,
+  });
+
+  if (enrollment && enrollment.status === 'Pending payment') {
+    batch.update(doc(db, 'enrollments', enrollment.id), {
+      status: 'Active',
+      updatedAt: now,
+    });
+    if (cohort && !cohort.studentIds.includes(enrollment.studentId)) {
+      const nextStudents = [...cohort.studentIds, enrollment.studentId].slice(0, 50);
+      batch.update(doc(db, 'classes', cohort.id), {
+        studentIds: nextStudents,
+        enrolledCount: nextStudents.length,
+        updatedAt: now,
+      });
+    }
+  }
+
+  if (invoice.studentId) {
+    const notifId = makeId('ntf');
+    const notifPayload: AppNotification = {
+      id: notifId,
+      recipientUid: invoice.studentId,
+      type: 'payment_verified',
+      title: `Payment received · ${cleanAmount.toLocaleString()} MMK · Receipt ${receiptNumber}`,
+      body: `ငွေပေးချေမှု လက်ခံရရှိပါသည် (${cleanAmount.toLocaleString()} MMK · ပြေစာ ${receiptNumber})။ Invoice ${invoice.invoiceNumber} is now ${nextInvoiceStatus}.`,
+      linkTab: 'invoices',
+      read: false,
+      createdAt: now,
+    };
+    batch.set(doc(db, 'notifications', notifId), notifPayload);
+  }
+
+  try {
+    await batch.commit();
+    await writeAuditLog(
+      actor,
+      'STAFF_PAYMENT_RECORDED',
+      'payment',
+      payId,
+      `Invoice ${invoice.invoiceNumber} (${invoice.status})`,
+      `Recorded ${cleanAmount.toLocaleString()} Ks via ${paymentPayload.method} · Receipt ${receiptNumber} · Invoice ${nextInvoiceStatus}`
+    );
+    return { payment: paymentPayload, receiptNumber, nextInvoiceStatus, nextPaidAmountMmk };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `payments/${payId}`);
+  }
+}
+
+/**
+ * Owner can Undo a verified payment (with a reason saved in auditLog; the receipt is marked void, never deleted).
+ */
+export async function undoVerifiedPayment(params: {
+  payment: PaymentProof;
+  invoice: Invoice;
+  reason: string;
+  allInvoicePayments: PaymentProof[];
+  actor: { uid: string; email: string; role: string };
+}): Promise<{ nextPaidAmountMmk: number; nextStatus: InvoiceStatus }> {
+  const { payment, invoice, reason, allInvoicePayments, actor } = params;
+  const now = new Date().toISOString();
+  const cleanReason = reason.trim().slice(0, 600) || 'Reversed by Owner';
+
+  const remainingVerifiedPayments = allInvoicePayments.filter(
+    (p) => p.invoiceId === invoice.id && p.id !== payment.id && p.status === 'Verified'
+  );
+  const nextPaidAmountMmk = Math.max(
+    0,
+    remainingVerifiedPayments.reduce((sum, p) => sum + (Number(p.amountMmk) || 0), 0)
+  );
+  const baseStatus: InvoiceStatus =
+    nextPaidAmountMmk >= invoice.totalMmk
+      ? 'Paid'
+      : nextPaidAmountMmk > 0
+      ? 'Partially paid'
+      : 'Unpaid';
+  const nextStatus = getEffectiveInvoiceStatus({
+    ...invoice,
+    paidAmountMmk: nextPaidAmountMmk,
+    status: baseStatus,
+  });
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'payments', payment.id), {
+    status: 'Voided',
+    voidReason: cleanReason,
+    voidedAt: now,
+    voidedBy: actor.uid,
+  });
+  batch.update(doc(db, 'invoices', invoice.id), {
+    paidAmountMmk: nextPaidAmountMmk,
+    status: nextStatus,
+    ...(remainingVerifiedPayments.length === 0 ? { receiptVoided: true } : {}),
+    updatedAt: now,
+  });
+
+  try {
+    await batch.commit();
+    await writeAuditLog(
+      actor,
+      'PAYMENT_UNDONE_RECEIPT_VOIDED',
+      'payment',
+      payment.id,
+      `Receipt ${payment.receiptNumber || invoice.receiptNumber || ''} (${payment.amountMmk.toLocaleString()} Ks)`,
+      `Voided payment on ${invoice.invoiceNumber} · Reason: ${cleanReason} · New balance paid: ${nextPaidAmountMmk.toLocaleString()} Ks (${nextStatus})`
+    );
+    return { nextPaidAmountMmk, nextStatus };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `payments/${payment.id}`);
+  }
+}
+
+/**
+ * Student attaches supplementary payment screenshot(s) to an already-paid/verified payment
+ * on their invoice ("Add my payment screenshot") without double-counting the payment.
+ */
+export async function attachStudentScreenshotToExistingPayment(
+  params:
+    | {
+        payment: PaymentProof;
+        newProofUrls: string[];
+      }
+    | {
+        paymentId: string;
+        screenshotUrl: string;
+        student?: { uid: string; displayName: string };
+      }
+): Promise<PaymentProof | void> {
+  if ('paymentId' in params) {
+    const snap = await getDoc(doc(db, 'payments', params.paymentId));
+    if (!snap.exists()) return;
+    const existing = snap.data() as PaymentProof;
+    return attachStudentScreenshotToExistingPayment({
+      payment: existing,
+      newProofUrls: [params.screenshotUrl],
+    });
+  }
+  const { payment, newProofUrls } = params;
+  const mergedStudentUrls = Array.from(
+    new Set([...(payment.studentProofUrls || []), ...newProofUrls.filter(Boolean)])
+  ).slice(0, 6);
+  const mergedAllUrls = Array.from(
+    new Set([
+      ...(payment.proofUrls || (payment.proofUrl ? [payment.proofUrl] : [])),
+      ...newProofUrls.filter(Boolean),
+    ])
+  ).slice(0, 6);
+
+  try {
+    await updateDoc(doc(db, 'payments', payment.id), {
+      studentProofUrls: mergedStudentUrls,
+      proofUrls: mergedAllUrls,
+      proofUrl: (mergedAllUrls[0] || payment.proofUrl || '').slice(0, 200000),
+    });
+    return {
+      ...payment,
+      studentProofUrls: mergedStudentUrls,
+      proofUrls: mergedAllUrls,
+      proofUrl: mergedAllUrls[0] || payment.proofUrl,
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `payments/${payment.id}`);
   }
@@ -3620,7 +4023,7 @@ export async function sendDirectMessage(
   const payload: DirectMessage = {
     ...msgInput,
     id,
-    threadId: msgInput.threadId.slice(0, 128),
+    threadId: (msgInput.threadId || `thread_${sanitizeId(msgInput.studentId)}`).slice(0, 128),
     studentId: sanitizeId(msgInput.studentId),
     studentName: msgInput.studentName.trim().slice(0, 120),
     senderUid: sanitizeId(msgInput.senderUid),
@@ -3635,6 +4038,31 @@ export async function sendDirectMessage(
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `messages/${id}`);
   }
+}
+
+export async function createDirectMessage(
+  msgInput: Partial<DirectMessage> & {
+    studentId: string;
+    studentName: string;
+    senderUid: string;
+    senderName: string;
+    senderRole: DirectMessage['senderRole'];
+    body: string;
+  },
+  _actor?: { uid: string; email: string; role: string; displayName?: string }
+): Promise<DirectMessage> {
+  return sendDirectMessage({
+    threadId: msgInput.threadId || `thread_${sanitizeId(msgInput.studentId)}`,
+    studentId: msgInput.studentId,
+    studentName: msgInput.studentName,
+    classId: msgInput.classId,
+    teacherIds: msgInput.teacherIds || [],
+    guardianUid: msgInput.guardianUid,
+    senderUid: msgInput.senderUid,
+    senderName: msgInput.senderName,
+    senderRole: msgInput.senderRole,
+    body: msgInput.body,
+  });
 }
 
 export async function createNotification(
@@ -4631,50 +5059,76 @@ export async function saveContentLesson(
   actor: { uid: string; email: string; role: string },
   recordVersion = false
 ): Promise<ContentLessonDoc> {
-  const cleanId = sanitizeId(lesson.id || makeId('cl'));
+  const normalizedResult = normalizeLessonRecord(lesson);
+  const normalizedLesson = normalizedResult.item;
+  const cleanId = sanitizeId(normalizedLesson.id || makeId('cl'));
   const now = new Date().toISOString();
   const payload: ContentLessonDoc = {
-    ...lesson,
+    ...normalizedLesson,
     id: cleanId,
     nodeType: 'lesson',
-    levelId: sanitizeId(lesson.levelId || 'B2'),
-    courseId: sanitizeId(lesson.courseId || 'course_b2'),
-    unitNumber: Math.max(1, Math.min(50, Number(lesson.unitNumber) || 1)),
-    title: (lesson.title || 'Untitled lesson').trim().slice(0, 180),
-    summary: (lesson.summary || '').slice(0, 600),
-    skill: lesson.skill || 'Mixed',
-    order: Math.max(0, Number(lesson.order) || 1),
-    status: lesson.status || 'draft',
-    templateName: (lesson.templateName || '').slice(0, 120),
-    blocks: (lesson.blocks || []).slice(0, 60).map((b, idx) => ({ ...b, order: idx + 1 })),
-    visibilityScope: lesson.visibilityScope || 'all_level',
-    assignedClassIds: (lesson.assignedClassIds || []).slice(0, 30),
-    assignedStudentIds: (lesson.assignedStudentIds || []).slice(0, 80),
-    releaseAt: (lesson.releaseAt || '').slice(0, 40),
-    dueAt: (lesson.dueAt || '').slice(0, 40),
-    closeAt: (lesson.closeAt || '').slice(0, 40),
-    points: Math.max(0, Math.min(500, Number(lesson.points) || 0)),
-    attemptsAllowed: Math.max(0, Math.min(50, Number(lesson.attemptsAllowed) || 0)),
-    prerequisiteItemId: (lesson.prerequisiteItemId || '').slice(0, 128),
-    prerequisiteLabel: (lesson.prerequisiteLabel || '').slice(0, 200),
-    prerequisiteMinPct: Math.max(0, Math.min(100, Number(lesson.prerequisiteMinPct) || 0)),
-    prerequisiteOverrides: lesson.prerequisiteOverrides || {},
-    differentiationGroup: (lesson.differentiationGroup || '').slice(0, 80),
-    completionRequirement: lesson.completionRequirement || 'view',
-    completionMinPct: Math.max(0, Math.min(100, Number(lesson.completionMinPct) || 0)),
-    tags: (lesson.tags || []).slice(0, 20).map((t) => t.trim().slice(0, 50)).filter(Boolean),
-    authorUid: sanitizeId(lesson.authorUid || actor.uid),
-    authorName: (lesson.authorName || (actor.role === 'owner' ? 'Teacher Hein' : actor.email)).slice(0, 120),
-    teacherIds: (lesson.teacherIds && lesson.teacherIds.length > 0 ? lesson.teacherIds : [actor.uid]).slice(0, 10),
-    locked: Boolean(lesson.locked),
-    approvalComment: (lesson.approvalComment || '').slice(0, 600),
-    createdAt: lesson.createdAt || now,
+    levelId: sanitizeId(normalizedLesson.levelId || 'B2'),
+    courseId: sanitizeId(normalizedLesson.courseId || 'course_b2'),
+    unitNumber: Math.max(1, Math.min(50, Number(normalizedLesson.unitNumber) || 1)),
+    title: (normalizedLesson.title || 'Untitled lesson').trim().slice(0, 180),
+    summary: (normalizedLesson.summary || '').slice(0, 600),
+    skill: normalizedLesson.skill || 'Mixed',
+    order: Math.max(0, Number(normalizedLesson.order) || 1),
+    status: normalizedLesson.status || 'draft',
+    templateName: (normalizedLesson.templateName || '').slice(0, 120),
+    blocks: (normalizedLesson.blocks || []).slice(0, 60).map((b, idx) => ({ ...b, order: idx + 1 })),
+    visibilityScope: normalizedLesson.visibilityScope || 'all_level',
+    assignedClassIds: (normalizedLesson.assignedClassIds || []).slice(0, 30),
+    assignedStudentIds: (normalizedLesson.assignedStudentIds || []).slice(0, 80),
+    releaseAt: (normalizedLesson.releaseAt || '').slice(0, 40),
+    dueAt: (normalizedLesson.dueAt || '').slice(0, 40),
+    closeAt: (normalizedLesson.closeAt || '').slice(0, 40),
+    points: Math.max(0, Math.min(500, Number(normalizedLesson.points) || 0)),
+    attemptsAllowed: Math.max(0, Math.min(50, Number(normalizedLesson.attemptsAllowed) || 0)),
+    prerequisiteItemId: (normalizedLesson.prerequisiteItemId || '').slice(0, 128),
+    prerequisiteLabel: (normalizedLesson.prerequisiteLabel || '').slice(0, 200),
+    prerequisiteMinPct: Math.max(0, Math.min(100, Number(normalizedLesson.prerequisiteMinPct) || 0)),
+    prerequisiteOverrides: normalizedLesson.prerequisiteOverrides || {},
+    differentiationGroup: (normalizedLesson.differentiationGroup || '').slice(0, 80),
+    completionRequirement: normalizedLesson.completionRequirement || 'view',
+    completionMinPct: Math.max(0, Math.min(100, Number(normalizedLesson.completionMinPct) || 0)),
+    tags: (normalizedLesson.tags || []).slice(0, 20).map((t) => t.trim().slice(0, 50)).filter(Boolean),
+    authorUid: sanitizeId(normalizedLesson.authorUid || actor.uid),
+    authorName: (normalizedLesson.authorName || (actor.role === 'owner' ? 'Teacher Hein' : actor.email)).slice(0, 120),
+    teacherIds: (normalizedLesson.teacherIds && normalizedLesson.teacherIds.length > 0 ? normalizedLesson.teacherIds : [actor.uid]).slice(0, 10),
+    locked: Boolean(normalizedLesson.locked),
+    approvalComment: (normalizedLesson.approvalComment || '').slice(0, 600),
+    createdAt: normalizedLesson.createdAt || now,
     updatedAt: now,
   };
 
   const cleanPayload = stripUndefinedDeep(payload);
   try {
     await setDoc(doc(db, 'contentTree', cleanId), cleanPayload);
+
+    // Sync any teacher_note blocks to staff-only /lessonTeacherNotes collection (B8)
+    const teacherNotesText = (cleanPayload.blocks || [])
+      .filter((b) => b.type === 'teacher_note')
+      .map((b) => `${b.title ? `${b.title}: ` : ''}${b.text || ''}`.trim())
+      .filter(Boolean)
+      .join('\n\n');
+    if (teacherNotesText) {
+      const noteId = sanitizeId(`tn_master_${cleanId}`);
+      await setDoc(
+        doc(db, 'lessonTeacherNotes', noteId),
+        stripUndefinedDeep({
+          id: noteId,
+          lessonId: cleanId,
+          lessonCode: cleanPayload.lessonCode || cleanId,
+          notes: teacherNotesText.slice(0, 15000),
+          teacherIds: cleanPayload.teacherIds || [actor.uid],
+          updatedBy: actor.uid,
+          updatedByName: cleanPayload.authorName || actor.email,
+          updatedAt: now,
+        })
+      );
+    }
+
     if (recordVersion) {
       const verId = makeId('ver');
       await setDoc(doc(db, 'versionHistory', verId), {
@@ -7256,6 +7710,714 @@ export async function removeDataHealthFindings(
   );
   return removed;
 }
+
+// ==========================================
+// Part 8 & 9: Interactive "How to Use" Guides & Live Student Activity Monitor
+// ==========================================
+
+export async function saveUserGuideProgress(
+  uid: string,
+  guideProgress: UserGuideProgress
+): Promise<void> {
+  if (!uid) return;
+  const now = new Date().toISOString();
+  const cleanProgress = stripUndefinedDeep({
+    ...guideProgress,
+    completedStepIds: (guideProgress.completedStepIds || []).slice(0, 20),
+    updatedAt: now,
+  });
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      guideProgress: cleanProgress,
+      updatedAt: now,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function saveStudentPrivacyNoticeAccepted(uid: string): Promise<void> {
+  if (!uid) return;
+  const now = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      privacyNoticeAccepted: true,
+      updatedAt: now,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function saveTeacherAlertSettings(
+  uid: string,
+  settings: TeacherAlertSettings
+): Promise<void> {
+  if (!uid) return;
+  const now = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      teacherAlertSettings: {
+        inactive7d: Boolean(settings.inactive7d),
+        lowScore60: Boolean(settings.lowScore60),
+        missed2Classes: Boolean(settings.missed2Classes),
+        newMarking: Boolean(settings.newMarking),
+      },
+      updatedAt: now,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function saveStudentPrivateTeacherNote(
+  studentId: string,
+  privateNotes: string
+): Promise<void> {
+  if (!studentId) return;
+  const now = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'users', studentId), {
+      privateNotes: (privateNotes || '').slice(0, 2000),
+      updatedAt: now,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${studentId}`);
+  }
+}
+
+export async function getGuidesSettings(): Promise<GuidesSettingsDoc | null> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'guides'));
+    if (!snap.exists()) return null;
+    return snap.data() as GuidesSettingsDoc;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveGuidesSettings(
+  docData: GuidesSettingsDoc,
+  actor?: { uid: string; email: string; role: string }
+): Promise<void> {
+  const now = new Date().toISOString();
+  const payload = stripUndefinedDeep({
+    roleGuides: docData.roleGuides,
+    updatedAt: now,
+  });
+  try {
+    await setDoc(doc(db, 'settings', 'guides'), payload);
+    if (actor) {
+      await writeAuditLog(
+        actor,
+        'GUIDES_SETTINGS_UPDATED',
+        'settings',
+        'guides',
+        'How to use guides',
+        'Updated role walkthrough steps'
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'settings/guides');
+  }
+}
+
+export async function updateStudentPresence(input: {
+  studentId: string;
+  studentName: string;
+  status: StudentPresenceStatus;
+  currentPage: string;
+  currentActivity: string;
+  currentSetId?: string;
+  currentSetTitle?: string;
+  currentLessonCode?: string;
+  currentQuestionIndex?: number;
+  currentTotalQuestions?: number;
+  currentScoreSoFar?: number;
+  classId?: string;
+  className?: string;
+  levelId?: string;
+  teacherIds: string[];
+  country?: string;
+  timeZone?: string;
+}): Promise<void> {
+  if (!input.studentId) return;
+  const cleanUid = sanitizeId(input.studentId);
+  const now = new Date().toISOString();
+  const base = stripUndefinedDeep({
+    studentId: cleanUid,
+    studentName: (input.studentName || 'Student').trim().slice(0, 120),
+    status: input.status,
+    currentPage: (input.currentPage || 'Home').trim().slice(0, 120),
+    currentActivity: (input.currentActivity || 'Viewing Student Portal').trim().slice(0, 240),
+    currentSetId: input.currentSetId ? input.currentSetId.slice(0, 128) : undefined,
+    currentSetTitle: input.currentSetTitle ? input.currentSetTitle.slice(0, 180) : undefined,
+    currentLessonCode: input.currentLessonCode ? input.currentLessonCode.slice(0, 64) : undefined,
+    currentQuestionIndex:
+      typeof input.currentQuestionIndex === 'number' ? input.currentQuestionIndex : undefined,
+    currentTotalQuestions:
+      typeof input.currentTotalQuestions === 'number' ? input.currentTotalQuestions : undefined,
+    currentScoreSoFar:
+      typeof input.currentScoreSoFar === 'number' ? input.currentScoreSoFar : undefined,
+    classId: input.classId ? input.classId.slice(0, 128) : undefined,
+    className: input.className ? input.className.slice(0, 140) : undefined,
+    levelId: input.levelId ? input.levelId.slice(0, 64) : undefined,
+    teacherIds: Array.from(new Set((input.teacherIds || []).filter(Boolean))).slice(0, 10),
+    country: input.country ? input.country.slice(0, 12) : undefined,
+    timeZone: input.timeZone ? input.timeZone.slice(0, 64) : undefined,
+    updatedAt: now,
+  });
+  try {
+    await setDoc(doc(db, 'presence', cleanUid), {
+      ...base,
+      lastActiveAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking background presence heartbeat
+  }
+}
+
+export async function logStudentActivityEvent(input: {
+  studentId: string;
+  studentName: string;
+  classId?: string;
+  className?: string;
+  levelId?: string;
+  teacherIds: string[];
+  type: StudentActivityEventType;
+  lessonCode?: string;
+  setId?: string;
+  setTitle?: string;
+  details: string;
+  scorePct?: number;
+  isCorrect?: boolean;
+  timeTakenSec?: number;
+  questionIndex?: number;
+  totalQuestions?: number;
+}): Promise<void> {
+  if (!input.studentId) return;
+  const cleanId = makeId('act');
+  const now = new Date().toISOString();
+  const base = stripUndefinedDeep({
+    id: cleanId,
+    studentId: sanitizeId(input.studentId),
+    studentName: (input.studentName || 'Student').trim().slice(0, 120),
+    classId: input.classId ? input.classId.slice(0, 128) : undefined,
+    className: input.className ? input.className.slice(0, 140) : undefined,
+    levelId: input.levelId ? input.levelId.slice(0, 64) : undefined,
+    teacherIds: Array.from(new Set((input.teacherIds || []).filter(Boolean))).slice(0, 10),
+    type: input.type,
+    lessonCode: input.lessonCode ? input.lessonCode.slice(0, 64) : undefined,
+    setId: input.setId ? input.setId.slice(0, 128) : undefined,
+    setTitle: input.setTitle ? input.setTitle.slice(0, 180) : undefined,
+    details: (input.details || input.type).trim().slice(0, 400),
+    scorePct: typeof input.scorePct === 'number' ? Math.round(input.scorePct) : undefined,
+    isCorrect: typeof input.isCorrect === 'boolean' ? input.isCorrect : undefined,
+    timeTakenSec: typeof input.timeTakenSec === 'number' ? Math.max(0, Math.round(input.timeTakenSec)) : undefined,
+    questionIndex: typeof input.questionIndex === 'number' ? input.questionIndex : undefined,
+    totalQuestions: typeof input.totalQuestions === 'number' ? input.totalQuestions : undefined,
+    createdAtIso: now,
+  });
+  try {
+    await setDoc(doc(db, 'activityEvents', cleanId), {
+      ...base,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking background activity logger
+  }
+}
+
+export async function cleanupExpiredActivityEvents(
+  retentionDays = 180,
+  actor?: { uid: string; email: string; role: string }
+): Promise<number> {
+  const days = Math.max(7, Math.min(730, Number(retentionDays) || 180));
+  const cutoffMs = Date.now() - days * 86400000;
+  try {
+    const snap = await getDocs(collection(db, 'activityEvents'));
+    const expiredDocs = snap.docs.filter((d) => {
+      const data = d.data() as StudentActivityEvent;
+      const iso = data.createdAtIso;
+      if (iso) {
+        const ms = Date.parse(iso);
+        if (!Number.isNaN(ms) && ms < cutoffMs) return true;
+      }
+      const ts = data.createdAt as { toMillis?: () => number } | undefined;
+      if (ts && typeof ts.toMillis === 'function') {
+        return ts.toMillis() < cutoffMs;
+      }
+      return false;
+    });
+    if (expiredDocs.length === 0) return 0;
+    let deleted = 0;
+    for (let i = 0; i < expiredDocs.length; i += 400) {
+      const chunk = expiredDocs.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const docSnap of chunk) {
+        batch.delete(docSnap.ref);
+        deleted++;
+      }
+      await batch.commit();
+    }
+    if (actor && deleted > 0) {
+      await writeAuditLog(
+        actor,
+        'ACTIVITY_EVENTS_RETENTION_CLEANUP',
+        'activityEvents',
+        'retention_cleanup',
+        `${days} days`,
+        `Automatically deleted ${deleted} activity event(s) older than ${days} days`
+      );
+    }
+    return deleted;
+  } catch {
+    return 0;
+  }
+}
+
+// ==========================================
+// PART B & B7: Class Lessons, Staff-Only Teacher Notes & Curriculum Auto-Repair
+// ==========================================
+
+export async function saveLessonTeacherNotes(params: {
+  id: string;
+  lessonId: string;
+  classId?: string;
+  lessonCode?: string;
+  notes: string;
+  teacherIds: string[];
+  actor: { uid: string; email: string; role: string };
+}): Promise<LessonTeacherNoteDoc> {
+  const cleanId = sanitizeId(params.id);
+  const now = new Date().toISOString();
+  const payload: LessonTeacherNoteDoc = stripUndefinedDeep({
+    id: cleanId,
+    targetType: params.classId ? 'class' : 'master',
+    lessonId: sanitizeId(params.lessonId),
+    ...(params.classId ? { classId: sanitizeId(params.classId) } : {}),
+    ...(params.lessonCode ? { lessonCode: params.lessonCode.slice(0, 64) } : {}),
+    notesText: (params.notes || '').slice(0, 15000),
+    teacherIds: Array.from(new Set([...(params.teacherIds || []), params.actor.uid])).slice(0, 10),
+    updatedByUid: params.actor.uid,
+    updatedByName: (params.actor.role === 'owner' ? 'Teacher Hein' : params.actor.email).slice(0, 120),
+    updatedAt: now,
+  });
+  try {
+    await setDoc(doc(db, 'lessonTeacherNotes', cleanId), payload);
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `lessonTeacherNotes/${cleanId}`);
+  }
+}
+
+export async function getLessonTeacherNotes(noteDocId: string): Promise<LessonTeacherNoteDoc | null> {
+  try {
+    const snap = await getDoc(doc(db, 'lessonTeacherNotes', sanitizeId(noteDocId)));
+    if (!snap.exists()) return null;
+    return snap.data() as LessonTeacherNoteDoc;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveClassLesson(params: {
+  classLesson: Omit<ClassLessonDoc, 'createdAt' | 'updatedAt'> & { createdAt?: string };
+  cohort: ClassCohort;
+  teacherNotesText?: string;
+  recordVersion?: boolean;
+  notifyStudents?: boolean;
+  actor: { uid: string; email: string; role: string };
+}): Promise<ClassLessonDoc> {
+  const { classLesson, cohort, teacherNotesText, recordVersion = true, notifyStudents = true, actor } = params;
+  const cleanId = sanitizeId(
+    classLesson.id || `cl_${cohort.id}_${classLesson.lessonCode || classLesson.masterLessonId}`
+  );
+  const now = new Date().toISOString();
+
+  // Strip teacher_note blocks from classLessons document so students can never read them (B8)
+  const studentSafeBlocks = (classLesson.blocks || [])
+    .filter((b) => b.type !== 'teacher_note')
+    .slice(0, 60)
+    .map((b, idx) => ({ ...b, order: idx + 1 }));
+
+  const teacherNoteBlocksText = (classLesson.blocks || [])
+    .filter((b) => b.type === 'teacher_note')
+    .map((b) => `${b.title ? `${b.title}: ` : ''}${b.body || ''}`.trim())
+    .filter(Boolean)
+    .join('\n\n');
+
+  const combinedTeacherNotes = [teacherNotesText || '', teacherNoteBlocksText]
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join('\n\n');
+
+  const teacherIds = Array.from(
+    new Set(
+      [cohort.teacherUid, ...(cohort.coTeacherUids || []), ...(cohort.teacherIds || []), actor.uid].filter(
+        (id): id is string => Boolean(id)
+      )
+    )
+  ).slice(0, 10);
+
+  const payload: ClassLessonDoc = stripUndefinedDeep({
+    ...classLesson,
+    id: cleanId,
+    classId: sanitizeId(cohort.id),
+    className: (cohort.name || classLesson.className || '').slice(0, 140),
+    masterLessonId: sanitizeId(classLesson.masterLessonId || classLesson.lessonCode || cleanId),
+    lessonCode: (classLesson.lessonCode || classLesson.masterLessonId || '').slice(0, 64),
+    levelId: sanitizeId(classLesson.levelId || cohort.levelId || 'B1'),
+    unitNumber: Math.max(1, Math.min(50, Number(classLesson.unitNumber) || 1)),
+    title: (classLesson.title || 'Class Lesson').trim().slice(0, 180),
+    summary: (classLesson.summary || '').slice(0, 600),
+    skill: classLesson.skill || 'Mixed',
+    isCustomised: Boolean(classLesson.isCustomised),
+    lastSyncedMasterUpdatedAt: classLesson.lastSyncedMasterUpdatedAt || now,
+    blocks: studentSafeBlocks,
+    teacherIds,
+    studentIds: (cohort.studentIds || []).slice(0, 80),
+    updatedByUid: actor.uid,
+    updatedByName: (actor.role === 'owner' ? 'Teacher Hein' : actor.email).slice(0, 120),
+    createdAt: classLesson.createdAt || now,
+    updatedAt: now,
+  });
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'classLessons', cleanId), payload);
+
+  const noteDocId = sanitizeId(`tn_class_${cohort.id}_${payload.lessonCode || payload.masterLessonId}`);
+  if (teacherNotesText !== undefined || teacherNoteBlocksText) {
+    batch.set(
+      doc(db, 'lessonTeacherNotes', noteDocId),
+      stripUndefinedDeep({
+        id: noteDocId,
+        lessonId: payload.masterLessonId,
+        classId: cohort.id,
+        lessonCode: payload.lessonCode,
+        notes: combinedTeacherNotes.slice(0, 15000),
+        teacherIds,
+        updatedBy: actor.uid,
+        updatedByName: payload.updatedByName,
+        updatedAt: now,
+      })
+    );
+  }
+
+  if (recordVersion) {
+    const verId = makeId('ver');
+    batch.set(doc(db, 'versionHistory', verId), {
+      id: verId,
+      entityType: 'lesson',
+      entityId: cleanId,
+      entityLabel: `${cohort.name} · ${payload.lessonCode} ${payload.title}`.slice(0, 180),
+      snapshotJson: JSON.stringify(payload).slice(0, 79000),
+      changedBy: actor.uid,
+      changedByEmail: actor.email,
+      reason: payload.isCustomised ? 'Class lesson customised save' : 'Class lesson synced from master',
+      createdAt: now,
+    });
+  }
+
+  const shouldNotify =
+    notifyStudents &&
+    cohort.notifyStudentsOnLessonUpdate !== false &&
+    Array.isArray(cohort.studentIds) &&
+    cohort.studentIds.length > 0;
+
+  if (shouldNotify) {
+    const shortCode = (payload.lessonCode || '').split('-').pop() || payload.lessonCode || '';
+    for (const studentUid of cohort.studentIds.slice(0, 50)) {
+      const notifId = makeId('ntf');
+      const notifPayload: AppNotification = {
+        id: notifId,
+        recipientUid: studentUid,
+        type: 'general',
+        title: `New materials for ${shortCode} · ${payload.title}`,
+        body: `${cohort.name}: Lesson materials and activities were updated just now.`,
+        linkTab: 'lessons',
+        read: false,
+        createdAt: now,
+      };
+      batch.set(doc(db, 'notifications', notifId), notifPayload);
+    }
+  }
+
+  try {
+    await batch.commit();
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `classLessons/${cleanId}`);
+  }
+}
+
+export async function resetClassLessonToMaster(params: {
+  classLessonId: string;
+  actor: { uid: string; email: string; role: string };
+}): Promise<void> {
+  const cleanId = sanitizeId(params.classLessonId);
+  try {
+    await deleteDoc(doc(db, 'classLessons', cleanId));
+    await writeAuditLog(
+      params.actor,
+      'CLASS_LESSON_RESET_TO_MASTER',
+      'classLessons',
+      cleanId,
+      'Customised copy',
+      'Reset class lesson to live master'
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `classLessons/${cleanId}`);
+  }
+}
+
+export async function toggleStudentLessonCompleted(
+  studentUidOrParams:
+    | string
+    | {
+        studentUid: string;
+        lessonKey: string;
+        completed: boolean;
+        currentCompletedIds?: string[];
+      },
+  lessonKeyArg?: string,
+  completedArg?: boolean,
+  currentCompletedIdsArg?: string[]
+): Promise<string[]> {
+  const studentUid =
+    typeof studentUidOrParams === 'string' ? studentUidOrParams : studentUidOrParams.studentUid;
+  const lessonKey =
+    typeof studentUidOrParams === 'string' ? lessonKeyArg || '' : studentUidOrParams.lessonKey;
+  const completed =
+    typeof studentUidOrParams === 'string' ? Boolean(completedArg) : studentUidOrParams.completed;
+  const currentCompletedIds =
+    typeof studentUidOrParams === 'string'
+      ? currentCompletedIdsArg || []
+      : studentUidOrParams.currentCompletedIds || [];
+  const cleanKey = lessonKey.trim().slice(0, 128);
+  const nextSet = new Set(currentCompletedIds.filter(Boolean));
+  if (completed) {
+    nextSet.add(cleanKey);
+  } else {
+    nextSet.delete(cleanKey);
+  }
+  const nextList = Array.from(nextSet).slice(0, 500);
+  try {
+    await updateDoc(doc(db, 'users', studentUid), {
+      completedLessonIds: nextList,
+      updatedAt: new Date().toISOString(),
+    });
+    return nextList;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${studentUid}`);
+  }
+}
+
+/**
+ * PART B7: Checks ALL lessons (contentTree + lessonItems), quizzes, questionBank, and units:
+ * - Ensures all 6 canonical CEFR levels (A1, A2, B1, B1P, B2, C1) exist in /levels
+ * - Ensures L1=A1, L2=A2, L3=B1, L4=B1+, L5=B2, L6=C1 (e.g. L1-A1-U01-1A -> Level A1, Unit 1)
+ * - Fixes doubled unit titles ("Unit 1: Unit 01 · Communicating" -> "Unit 1 · Communicating")
+ * Returns exact counts of records checked and fixed.
+ */
+export async function auditAndRepairCurriculumMismatches(
+  actor?: { uid: string; email: string; role: string }
+): Promise<{
+  checkedCount: number;
+  fixedCount: number;
+  fixedLevelsCount: number;
+  fixedLessonsCount: number;
+  fixedQuizzesCount: number;
+  fixedQuestionsCount: number;
+  fixedUnitsCount: number;
+  sampleFixes: string[];
+}> {
+  const now = new Date().toISOString();
+  const operations: { ref: ReturnType<typeof doc>; data: Record<string, unknown> }[] = [];
+  const sampleFixes: string[] = [];
+  let checkedCount = 0;
+  let fixedLevelsCount = 0;
+  let fixedLessonsCount = 0;
+  let fixedQuizzesCount = 0;
+  let fixedQuestionsCount = 0;
+  let fixedUnitsCount = 0;
+
+  // 1. Ensure all 6 canonical levels exist in /levels
+  const levelsSnap = await getDocs(collection(db, 'levels'));
+  const existingLevelIds = new Set(levelsSnap.docs.map((d) => d.id.toUpperCase()));
+  for (const canonical of CANONICAL_CEFR_LEVELS) {
+    checkedCount++;
+    if (!existingLevelIds.has(canonical.id.toUpperCase())) {
+      operations.push({
+        ref: doc(db, 'levels', canonical.id),
+        data: { ...canonical, createdAt: now },
+      });
+      fixedLevelsCount++;
+      sampleFixes.push(`Added missing CEFR Level ${canonical.id} (${canonical.code})`);
+    }
+  }
+
+  // 2. Check & repair /contentTree
+  const contentSnap = await getDocs(collection(db, 'contentTree'));
+  for (const d of contentSnap.docs) {
+    checkedCount++;
+    const raw = d.data() as ContentLessonDoc;
+    const { item: record, changed: fixed, fixSummary } = normalizeLessonRecord({
+      ...raw,
+      id: raw.id || d.id,
+    });
+    if (fixed) {
+      operations.push({
+        ref: doc(db, 'contentTree', d.id),
+        data: stripUndefinedDeep({ ...record, updatedAt: now }),
+      });
+      fixedLessonsCount++;
+      if (sampleFixes.length < 15) {
+        sampleFixes.push(fixSummary || `Lesson ${raw.lessonCode || d.id} normalized`);
+      }
+    }
+  }
+
+  // 3. Check & repair /lessonItems
+  const lessonItemsSnap = await getDocs(collection(db, 'lessonItems'));
+  for (const d of lessonItemsSnap.docs) {
+    checkedCount++;
+    const raw = d.data() as LessonItem;
+    const { item: record, changed: fixed, fixSummary } = normalizeLessonRecord({
+      ...raw,
+      id: raw.id || d.id,
+    });
+    if (fixed) {
+      operations.push({
+        ref: doc(db, 'lessonItems', d.id),
+        data: stripUndefinedDeep({ ...record, updatedAt: now }),
+      });
+      fixedLessonsCount++;
+      if (sampleFixes.length < 15) {
+        sampleFixes.push(fixSummary || `LessonItem ${raw.lessonCode || d.id} normalized`);
+      }
+    }
+  }
+
+  // 4. Check & repair /quizzes
+  const quizzesSnap = await getDocs(collection(db, 'quizzes'));
+  for (const d of quizzesSnap.docs) {
+    checkedCount++;
+    const raw = d.data() as Quiz;
+    const parsed = parseCanonicalLessonCode(raw.lessonCode || raw.id || d.id);
+    if (parsed) {
+      const wrongLevel = (raw.levelId || '').toUpperCase() !== parsed.levelId.toUpperCase();
+      const wrongUnit = Number(raw.unitNumber) !== parsed.unitNumber;
+      if (wrongLevel || wrongUnit) {
+        operations.push({
+          ref: doc(db, 'quizzes', d.id),
+          data: stripUndefinedDeep({
+            ...raw,
+            levelId: parsed.levelId,
+            unitNumber: parsed.unitNumber,
+            updatedAt: now,
+          }),
+        });
+        fixedQuizzesCount++;
+        if (sampleFixes.length < 15) {
+          sampleFixes.push(
+            `Quiz ${raw.id || d.id}: levelId ${raw.levelId}->${parsed.levelId}, unit ${raw.unitNumber}->${parsed.unitNumber}`
+          );
+        }
+      }
+    }
+  }
+
+  // 5. Check & repair /questionBank
+  const qbSnap = await getDocs(collection(db, 'questionBank'));
+  for (const d of qbSnap.docs) {
+    checkedCount++;
+    const raw = d.data() as QuestionBankItem;
+    const parsed = parseCanonicalLessonCode(raw.lessonCode || raw.id || d.id);
+    if (parsed) {
+      const wrongLevel = (raw.levelId || '').toUpperCase() !== parsed.levelId.toUpperCase();
+      const wrongUnit = Number(raw.unitNumber) !== parsed.unitNumber;
+      if (wrongLevel || wrongUnit) {
+        operations.push({
+          ref: doc(db, 'questionBank', d.id),
+          data: stripUndefinedDeep({
+            ...raw,
+            levelId: parsed.levelId,
+            unitNumber: parsed.unitNumber,
+            updatedAt: now,
+          }),
+        });
+        fixedQuestionsCount++;
+      }
+    }
+  }
+
+  // 6. Check & repair /units (fix doubled titles like "Unit 1: Unit 01 · Communicating" -> "Unit 1 · Communicating" and levelId mismatches)
+  const unitsSnap = await getDocs(collection(db, 'units'));
+  for (const d of unitsSnap.docs) {
+    checkedCount++;
+    const raw = d.data() as Unit;
+    const cleanedTitle = cleanUnitTitle(raw.unitNumber, raw.title);
+    const idMatch = d.id.toUpperCase().match(/^UNIT_(A1|A2|B1P|B1|B2|C1)_U(\d{1,2})$/);
+    const expectedLevelId = idMatch ? idMatch[1] : raw.levelId;
+    const expectedNumber = idMatch ? parseInt(idMatch[2], 10) : raw.unitNumber;
+    if (
+      cleanedTitle !== raw.title ||
+      (expectedLevelId && raw.levelId !== expectedLevelId) ||
+      (expectedNumber && raw.unitNumber !== expectedNumber)
+    ) {
+      operations.push({
+        ref: doc(db, 'units', d.id),
+        data: stripUndefinedDeep({
+          ...raw,
+          title: cleanedTitle,
+          levelId: expectedLevelId || raw.levelId,
+          unitNumber: expectedNumber || raw.unitNumber,
+        }),
+      });
+      fixedUnitsCount++;
+      if (sampleFixes.length < 15) {
+        sampleFixes.push(`Unit ${d.id}: "${raw.title}" -> "${cleanedTitle}"`);
+      }
+    }
+  }
+
+  // Commit in safe batches of 400
+  for (let i = 0; i < operations.length; i += 400) {
+    const chunk = operations.slice(i, i + 400);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      batch.set(op.ref, op.data);
+    }
+    await batch.commit();
+  }
+
+  const fixedCount =
+    fixedLevelsCount + fixedLessonsCount + fixedQuizzesCount + fixedQuestionsCount + fixedUnitsCount;
+
+  if (actor && fixedCount > 0) {
+    await writeAuditLog(
+      actor,
+      'CURRICULUM_MISMATCH_REPAIR',
+      'contentTree',
+      'batch_audit',
+      `Checked ${checkedCount} items`,
+      `Fixed ${fixedCount} items (Levels: ${fixedLevelsCount}, Lessons: ${fixedLessonsCount}, Quizzes: ${fixedQuizzesCount}, Questions: ${fixedQuestionsCount}, Units: ${fixedUnitsCount})`
+    );
+  }
+
+  return {
+    checkedCount,
+    fixedCount,
+    fixedLevelsCount,
+    fixedLessonsCount,
+    fixedQuizzesCount,
+    fixedQuestionsCount,
+    fixedUnitsCount,
+    sampleFixes,
+  };
+}
+
 
 
 

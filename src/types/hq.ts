@@ -4,6 +4,7 @@ export interface UserProfile {
   uid: string;
   email: string;
   displayName: string;
+  name?: string;
   nickname?: string;
   photoUrl?: string;
   role: UserRole;
@@ -31,9 +32,29 @@ export interface UserProfile {
   languages?: string[];
   availableTrialTimes?: string[];
   teacherTitle?: string;
+  guideProgress?: UserGuideProgress;
+  privacyNoticeAccepted?: boolean;
+  teacherAlertSettings?: TeacherAlertSettings;
+  completedLessonIds?: string[];
   status: 'Active' | 'Pending' | 'Inactive';
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UserGuideProgress {
+  completedStepIds: string[];
+  currentStepIndex?: number;
+  tourDismissCount?: number;
+  tourFinished?: boolean;
+  tourPermanentlyDismissed?: boolean;
+  updatedAt: string;
+}
+
+export interface TeacherAlertSettings {
+  inactive7d: boolean;
+  lowScore60: boolean;
+  missed2Classes: boolean;
+  newMarking: boolean;
 }
 
 export interface RoleInvite {
@@ -82,6 +103,7 @@ export interface Course {
 
 export type ClassDurationPreset = '1m' | '2m' | '3m' | '6m' | 'custom';
 export type LessonPlanMode = 'empower_order' | 'flexible' | 'no_lesson_link';
+export type ClassLessonMode = 'master_auto_sync' | 'customised_per_class' | 'teacher_prepared_only';
 export type ClassPriceBillingMode = 'per_course' | 'monthly' | 'per_session';
 export type SessionKind =
   | 'lesson'
@@ -98,6 +120,8 @@ export interface ClassCohort {
   levelId: string;
   courseId: string;
   teacherIds: string[];
+  teacherUid?: string;
+  coTeacherUids?: string[];
   teacherNames?: string[];
   studentIds: string[];
   guardianIds?: string[];
@@ -120,6 +144,9 @@ export interface ClassCohort {
   endDate: string;
   durationPreset?: ClassDurationPreset;
   lessonPlanMode?: LessonPlanMode;
+  classLessonMode?: ClassLessonMode;
+  lessonMode?: ClassLessonMode;
+  notifyStudentsOnLessonUpdate?: boolean;
   selectedLessonCodes?: string[];
   meetingUrl?: string;
   joinCode: string;
@@ -205,6 +232,7 @@ export interface Unit {
   id: string;
   levelId: string;
   unitNumber: number;
+  number?: number;
   title: string;
   summary?: string;
   published: boolean;
@@ -289,9 +317,12 @@ export interface ClassSession {
   teacherIds: string[];
   studentIds: string[];
   guardianIds?: string[];
+  sessionNumber?: number;
   date: string; // YYYY-MM-DD in school time zone
   startTimeMmt: string; // HH:mm
+  startTime?: string;
   endTimeMmt: string; // HH:mm
+  startTimeUtc?: string;
   startAtUtc?: string | unknown; // Firestore Timestamp in DB or ISO UTC string in memory
   endAtUtc?: string | unknown; // Firestore Timestamp in DB or ISO UTC string in memory
   createdInTimeZone?: string; // IANA timezone when created
@@ -367,6 +398,7 @@ export interface GeneralSettings {
   internationalCurrencies?: InternationalCurrencyOption[];
   internationalPaymentMethods?: InternationalPaymentMethod[];
   developerDemoEnabled?: boolean; // Owner-only developer demo workspace switch (default OFF)
+  activityRetentionDays?: number; // Default 180 days for student activityEvents
   updatedAt?: string;
 }
 
@@ -602,6 +634,7 @@ export interface QuizKeyDocument {
 export interface Quiz {
   id: string;
   levelId: string;
+  courseId?: string;
   classId?: string;
   unitNumber: number;
   skill?: QuestionSkill;
@@ -665,6 +698,8 @@ export interface QuizAnswerRecord {
   status?: 'Auto-graded' | 'Waiting for teacher' | 'Approved' | 'Skipped (optional)';
   overrideReason?: string;
   explanation?: string;
+  timeTakenSec?: number;
+  questionPrompt?: string;
 }
 
 export interface QuizScoreOverrideEntry {
@@ -730,12 +765,14 @@ export interface Submission {
   teacherIds: string[];
   assessmentType: SubmissionAssessmentType;
   title: string;
+  assignmentTitle?: string;
   quizId?: string;
   questionId?: string;
   unitNumber?: number;
   lessonCode?: string;
   isOptional?: boolean;
   contentText?: string;
+  content?: string;
   wordCount?: number;
   linkUrl?: string;
   status: 'Submitted' | 'Graded';
@@ -744,6 +781,7 @@ export interface Submission {
   score?: number;
   maxScore: number;
   approvedFeedback?: string;
+  feedback?: string;
   aiDraftScore?: number;
   aiDraftRubricScores?: Record<string, number>;
   aiDraftFeedback?: string;
@@ -886,7 +924,14 @@ export type PaymentMethodName =
   | 'KBZ Bank Transfer'
   | 'AYA Bank Transfer'
   | 'CB Bank Transfer'
-  | 'Yoma Bank Transfer';
+  | 'Yoma Bank Transfer'
+  | 'Cash';
+
+export type PaymentMethod =
+  | PaymentMethodName
+  | 'Bank transfer'
+  | 'Other'
+  | (string & {});
 
 export interface PaymentMethodConfig {
   id: string;
@@ -981,15 +1026,21 @@ export interface Invoice {
   dueDate: string; // YYYY-MM-DD
   status: InvoiceStatus;
   latestPaymentId?: string;
-  receiptNumber?: string; // e.g. HE-REC-2026-0001
+  receiptNumber?: string; // e.g. RC-2026-0001
   paidAt?: string;
   notes?: string;
   createdBy?: string;
+  recordedByRole?: 'owner' | 'admin' | 'staff' | 'student';
+  recordedByName?: string;
+  receiptVoided?: boolean;
+  voidReason?: string;
+  voidedAt?: string;
+  voidedBy?: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export type PaymentProofStatus = 'Pending' | 'Verified' | 'Rejected';
+export type PaymentProofStatus = 'Pending' | 'Verified' | 'Rejected' | 'Voided';
 
 export interface PaymentProof {
   id: string;
@@ -1005,16 +1056,26 @@ export interface PaymentProof {
   amountMmk: number;
   transactionId: string;
   paymentDate: string; // YYYY-MM-DD
-  proofUrl?: string; // Compressed thumbnail data URL or Google Drive/image URL
+  proofUrl?: string; // Primary URL or compressed thumbnail data URL
+  proofUrls?: string[]; // Multiple uploaded screenshots/PDFs (staff or student)
+  studentProofUrls?: string[]; // Supplementary screenshots added by student on an already-paid invoice
   note?: string;
+  notes?: string;
   status: PaymentProofStatus;
+  source?: 'student' | 'staff';
+  recordedBy?: string;
+  recordedByName?: string;
   rejectionReason?: string;
   receiptNumber?: string;
   verifiedBy?: string;
   verifiedAt?: string;
+  voidReason?: string;
+  voidedBy?: string;
+  voidedAt?: string;
   // Extensible fields for future server-side merchant API integration (no secrets in frontend!)
   gatewayProvider?: string;
   gatewayRef?: string;
+  submittedAt?: string;
   createdAt: string;
 }
 
@@ -1306,6 +1367,7 @@ export interface DirectMessage {
   threadId: string; // e.g. thread_{studentId}_{teacherId} or thread_{studentId}_admin
   studentId: string;
   studentName: string;
+  classId?: string;
   guardianUid?: string;
   teacherIds: string[];
   senderUid: string;
@@ -1323,7 +1385,9 @@ export type NotificationType =
   | 'payment_verified'
   | 'announcement'
   | 'reschedule'
-  | 'message';
+  | 'message'
+  | 'lesson_updated'
+  | 'general';
 
 export interface AppNotification {
   id: string;
@@ -1332,6 +1396,7 @@ export interface AppNotification {
   title: string;
   body: string;
   linkPath?: string;
+  linkTab?: string;
   read: boolean;
   createdAt: string;
 }
@@ -1431,7 +1496,7 @@ export type ContentStatus =
   | 'scheduled'
   | 'archived';
 
-export type ContentVisibilityScope = 'all_level' | 'chosen_classes' | 'chosen_students';
+export type ContentVisibilityScope = 'all_level' | 'chosen_classes' | 'chosen_students' | 'selected_classes';
 
 export type LessonBlockType =
   | 'heading'
@@ -1442,11 +1507,15 @@ export type LessonBlockType =
   | 'audio'
   | 'slides'
   | 'file'
+  | 'pdf'
   | 'practice_website'
+  | 'practice_embed'
   | 'vocabulary'
+  | 'vocab_list'
   | 'grammar'
   | 'pronunciation'
   | 'quiz'
+  | 'quiz_embed'
   | 'assignment'
   | 'discussion'
   | 'live_class'
@@ -1481,15 +1550,44 @@ export interface DiscussionReplyItem {
   createdAt: string;
 }
 
+export type BlockVisibilityWindow =
+  | 'before_class'
+  | 'during_class'
+  | 'after_class'
+  | 'always'
+  | 'hidden';
+
+export type BlockAssignTarget = 'all_students' | 'chosen_students' | 'all';
+
+export interface LessonBlockLinkItem {
+  id: string;
+  label: string;
+  url: string;
+}
+
 export interface LessonBlock {
   id: string;
   type: LessonBlockType;
   title?: string;
-  stageLabel?: string; // e.g. Lead-in, Pre-teach, Gist, Detail, Clarification, Controlled practice, Freer practice, DEC, Homework
-  order: number;
+  stageLabel?: string; // e.g. Lead-in, Warm-up, Pre-teach, Gist, Detail, Clarification, Controlled practice, Freer practice, DEC, Homework
+  order?: number;
+  // Block visibility & per-student assignment (Part B2 & B4)
+  visibilityWindow?: BlockVisibilityWindow; // default 'always'
+  assignTo?: BlockAssignTarget; // default 'all_students'
+  assignedStudentIds?: string[]; // when assignTo === 'chosen_students'
+  // File upload metadata (Firebase Storage)
+  fileName?: string;
+  fileSizeBytes?: number;
+  fileMimeType?: string;
+  storagePath?: string;
+  dueDateIso?: string;
+  links?: LessonBlockLinkItem[];
   // Heading / Text / Goals / Teacher Note
   headingLevel?: 'h2' | 'h3';
   text?: string;
+  body?: string;
+  prompt?: string;
+  maxPoints?: number;
   accentColor?: 'ink' | 'crimson' | 'gold' | 'blush';
   goals?: string[];
   // Media & Embeds
@@ -1524,12 +1622,62 @@ export interface LessonBlock {
   durationMinutes?: number;
 }
 
+export interface ClassLessonDoc {
+  id: string; // e.g. cl_{classId}_{lessonKey}
+  classId: string;
+  className: string;
+  levelId: string;
+  unitNumber: number;
+  unitTitle?: string;
+  lessonCode?: string; // e.g. L1-A1-U01-1B
+  shortLessonCode?: string; // e.g. 1B
+  masterLessonId?: string;
+  sessionId?: string;
+  sessionNumber?: number;
+  title: string;
+  summary?: string;
+  skill: QuestionSkill;
+  isCustomised: boolean; // false = using master (auto-sync), true = customised for this class
+  lastSyncedMasterAt?: string;
+  lastSyncedMasterUpdatedAt?: string;
+  practiceSetId?: string;
+  canDoStatements?: string[];
+  warmUpText?: string;
+  version?: number;
+  blocks: LessonBlock[]; // Student-safe blocks (teacher_note blocks are stored in /lessonTeacherNotes)
+  teacherIds: string[];
+  studentIds: string[];
+  guardianIds?: string[];
+  updatedByUid: string;
+  updatedByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LessonTeacherNoteDoc {
+  id: string; // e.g. tn_master_{lessonId} or tn_class_{classId}_{lessonKey}
+  targetType?: 'master' | 'class';
+  lessonId: string;
+  classId?: string;
+  lessonCode?: string;
+  teacherIds: string[];
+  notesText?: string;
+  notes?: string;
+  noteBlocks?: LessonBlock[];
+  updatedByUid?: string;
+  updatedBy?: string;
+  updatedByName: string;
+  updatedAt: string;
+}
+
 export interface ContentLessonDoc {
   id: string;
   nodeType: 'lesson';
   levelId: string;
   courseId: string;
   unitNumber: number;
+  unitTitle?: string;
+  lessonNumber?: number;
   lessonCode?: string; // e.g. L5-B2-U03-3A
   shortLessonCode?: string; // e.g. 3A
   lessonType?: string;
@@ -1544,6 +1692,9 @@ export interface ContentLessonDoc {
   practiceSetId?: string; // e.g. L5-B2-U03-3A-PRAC
   title: string;
   summary?: string;
+  canDoStatements?: string[];
+  warmUpText?: string;
+  version?: number;
   skill: QuestionSkill;
   order: number;
   status: ContentStatus;
@@ -1800,3 +1951,114 @@ export interface SeedStatusDoc {
   };
   updatedAt?: string;
 }
+
+// ==========================================
+// Part 8: Interactive Role-Locked "How to Use" Walkthrough Guides
+// ==========================================
+
+export type GuidePortalRole = 'student' | 'teacher' | 'owner' | 'guardian';
+
+export interface GuideMiniCard {
+  titleEn: string;
+  titleMy: string;
+  descEn: string;
+  descMy: string;
+}
+
+export interface GuideStepConfig {
+  id: string;
+  order: number;
+  iconName: string;
+  estimatedMinutes: number;
+  tabNameEn: string;
+  tabNameMy: string;
+  titleEn: string;
+  titleMy: string;
+  descriptionEn: string;
+  descriptionMy: string;
+  openButtonLabelEn: string;
+  openButtonLabelMy: string;
+  targetTab: string;
+  spotlightId: string;
+  spotlightTextEn: string;
+  spotlightTextMy: string;
+  miniCards: [GuideMiniCard, GuideMiniCard, GuideMiniCard];
+  tipEn: string;
+  tipMy: string;
+  hidden?: boolean;
+}
+
+export interface RoleGuideConfig {
+  role: GuidePortalRole;
+  steps: GuideStepConfig[];
+}
+
+export interface GuidesSettingsDoc {
+  roleGuides: Record<GuidePortalRole, GuideStepConfig[]>;
+  updatedAt: string;
+}
+
+// ==========================================
+// Part 9: Live Student Activity Monitor (Presence & Activity Events)
+// ==========================================
+
+export type StudentPresenceStatus = 'online' | 'idle' | 'offline';
+
+export interface StudentPresenceDoc {
+  studentId: string;
+  studentName: string;
+  status: StudentPresenceStatus;
+  lastActiveAt: unknown; // Firestore serverTimestamp() / Timestamp / ISO string in memory
+  currentPage: string;
+  currentActivity: string;
+  currentSetId?: string;
+  currentSetTitle?: string;
+  currentLessonCode?: string;
+  currentQuestionIndex?: number;
+  currentTotalQuestions?: number;
+  currentScoreSoFar?: number;
+  classId?: string;
+  className?: string;
+  levelId?: string;
+  teacherIds: string[];
+  country?: string;
+  timeZone?: string;
+  updatedAt: string;
+}
+
+export type StudentActivityEventType =
+  | 'signed_in'
+  | 'opened_lesson'
+  | 'opened_practice_set'
+  | 'answered_question'
+  | 'skipped_speaking'
+  | 'submitted_set'
+  | 'submitted_writing_speaking'
+  | 'joined_live_class'
+  | 'viewed_results'
+  | 'viewed_invoice'
+  | 'viewed_paid_invoice'
+  | 'uploaded_payment_proof';
+
+export interface StudentActivityEvent {
+  id: string;
+  studentId: string;
+  studentName: string;
+  classId?: string;
+  className?: string;
+  levelId?: string;
+  teacherIds: string[];
+  type: StudentActivityEventType;
+  lessonCode?: string;
+  setId?: string;
+  setTitle?: string;
+  details: string;
+  scorePct?: number;
+  isCorrect?: boolean;
+  timeTakenSec?: number;
+  questionIndex?: number;
+  totalQuestions?: number;
+  createdAt: unknown; // Firestore serverTimestamp() / Timestamp
+  createdAtIso: string;
+}
+

@@ -1,0 +1,90 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerEmail() {
+      return isVerified() && request.auth.token.email == 'heintayzabusinessmail@gmail.com';
+    }
+
+    function isOwnerOrAdmin() {
+      return isOwnerEmail() || (
+        isVerified()
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role in ['owner', 'admin']
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status in ['Active', 'active']
+      );
+    }
+
+    function isStaff() {
+      return isOwnerOrAdmin() || (
+        isVerified()
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'teacher'
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status in ['Active', 'active']
+      );
+    }
+
+    function isValidReceiptUpload() {
+      return request.resource != null
+        && request.resource.size <= 5 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*')
+          || request.resource.contentType == 'application/pdf'
+        );
+    }
+
+    function isValidLessonUpload() {
+      return request.resource != null
+        && request.resource.size <= 20 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('audio/.*')
+          || request.resource.contentType.matches('image/.*')
+          || request.resource.contentType == 'application/pdf'
+          || request.resource.contentType.matches('application/vnd\\.openxmlformats-officedocument.*')
+          || request.resource.contentType.matches('application/vnd\\.ms-powerpoint.*')
+          || request.resource.contentType.matches('application/msword.*')
+        );
+    }
+
+    // Payment proof screenshots & PDFs:
+    // - Owner/Admin can upload or read screenshots for any student.
+    // - A student (or linked guardian) can only read/upload under their own studentId folder.
+    // - Teachers cannot read or write any payment files.
+    match /payments/{studentId}/{paymentId}/{fileName} {
+      allow read: if isVerified() && (
+        isOwnerOrAdmin()
+        || request.auth.uid == studentId
+      );
+      allow create, update: if isVerified() && isValidReceiptUpload() && (
+        isOwnerOrAdmin()
+        || request.auth.uid == studentId
+      );
+      allow delete: if isOwnerEmail();
+    }
+
+    // Master lesson files: lessons/{lessonId}/...
+    match /lessons/{lessonId}/{allPaths=**} {
+      allow read: if isVerified();
+      allow create, update: if isStaff() && isValidLessonUpload();
+      allow delete: if isStaff();
+    }
+
+    // Class-specific lesson files: classes/{classId}/lessons/{lessonId}/...
+    match /classes/{classId}/lessons/{lessonId}/{allPaths=**} {
+      allow read: if isVerified();
+      allow create, update: if isStaff() && isValidLessonUpload();
+      allow delete: if isStaff();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

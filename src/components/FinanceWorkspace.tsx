@@ -21,6 +21,10 @@ import {
   RotateCcw,
   HeartHandshake,
   Lock,
+  Upload,
+  FileText,
+  X,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   ClassCohort,
@@ -35,6 +39,7 @@ import {
   Invoice,
   InvoiceStatus,
   Level,
+  PaymentMethod,
   PaymentProof,
   PayrollRecord,
   PricePlan,
@@ -52,6 +57,8 @@ import {
   getEffectiveInvoiceStatus,
   getInvoiceDaysOverdue,
   getInvoiceReminderType,
+  STAFF_PAYMENT_METHOD_OPTIONS,
+  uploadPaymentProofFiles,
 } from '../utils/finance';
 import { formatMmk, formatMyanmarDate, getMyanmarTodayIso } from '../utils/myanmar';
 import { StatusChip } from './StatusChip';
@@ -85,6 +92,15 @@ interface FinanceWorkspaceProps {
     invoice: Omit<Invoice, 'id' | 'createdAt' | 'updatedAt'>;
     couponToIncrement?: Coupon;
     creditToConsume?: { credit: StoreCredit; amountUsedMmk: number };
+    initialPayment?: {
+      amountMmk: number;
+      method: PaymentMethod;
+      paymentDate: string;
+      transactionId?: string;
+      proofUrls: string[];
+      proofUrl?: string;
+      notes?: string;
+    };
   }) => Promise<void>;
   onUpdateInvoiceStatus: (invoice: Invoice, status: InvoiceStatus, note?: string) => Promise<void>;
   onSyncOverdue: () => Promise<number>;
@@ -111,6 +127,20 @@ interface FinanceWorkspaceProps {
   ) => Promise<void>;
   onDeleteCoupon: (couponId: string) => Promise<void>;
   onSaveFinanceSettings: (settings: FinanceSettings) => Promise<void>;
+  onRecordStaffPayment?: (params: {
+    invoice: Invoice;
+    amountMmk: number;
+    method: PaymentMethod;
+    paymentDate: string;
+    transactionId?: string;
+    proofUrls: string[];
+    notes?: string;
+  }) => Promise<void>;
+  onUndoPayment?: (params: {
+    payment: PaymentProof;
+    invoice: Invoice;
+    reason: string;
+  }) => Promise<void>;
 }
 
 const EXPENSE_CATEGORIES: ExpenseCategory[] = [
@@ -173,6 +203,8 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
   onSaveCoupon,
   onDeleteCoupon,
   onSaveFinanceSettings,
+  onRecordStaffPayment,
+  onUndoPayment,
 }) => {
   const todayIso = getMyanmarTodayIso();
   const [subTab, setSubTab] = useState<FinanceSubTab>(requestedSubTab || 'queue');
@@ -199,6 +231,33 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
   const [refundMethod, setRefundMethod] = useState<string>('KBZPay');
   const [refundReason, setRefundReason] = useState<string>('');
   const [refundAsCredit, setRefundAsCredit] = useState<boolean>(true);
+
+  // Create Invoice "Payment status" state (Unpaid / Paid in full / Partly paid)
+  const [newInvPayOption, setNewInvPayOption] = useState<'unpaid' | 'paid_full' | 'partly_paid'>('unpaid');
+  const [newInvReceivedMmk, setNewInvReceivedMmk] = useState<number>(180000);
+  const [newInvPayMethod, setNewInvPayMethod] = useState<PaymentMethod>('KBZPay');
+  const [newInvPayDate, setNewInvPayDate] = useState<string>(todayIso);
+  const [newInvTxId, setNewInvTxId] = useState<string>('');
+  const [newInvPayNote, setNewInvPayNote] = useState<string>('');
+  const [newInvFiles, setNewInvFiles] = useState<File[]>([]);
+  const [newInvFileError, setNewInvFileError] = useState<string | null>(null);
+
+  // Record Payment on Existing Invoice modal state
+  const [recordPayTarget, setRecordPayTarget] = useState<Invoice | null>(null);
+  const [recPayAmountMmk, setRecPayAmountMmk] = useState<number>(0);
+  const [recPayMethod, setRecPayMethod] = useState<PaymentMethod>('KBZPay');
+  const [recPayDate, setRecPayDate] = useState<string>(todayIso);
+  const [recPayTxId, setRecPayTxId] = useState<string>('');
+  const [recPayNote, setRecPayNote] = useState<string>('');
+  const [recPayFiles, setRecPayFiles] = useState<File[]>([]);
+  const [recPayFileError, setRecPayFileError] = useState<string | null>(null);
+
+  // Undo Payment modal state (Owner only)
+  const [undoPayTarget, setUndoPayTarget] = useState<{ payment: PaymentProof; invoice: Invoice } | null>(null);
+  const [undoReason, setUndoReason] = useState<string>('');
+
+  // Full-size screenshot preview lightbox
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   // Invoice Filter + Create Invoice Form
   const [invFilterStatus, setInvFilterStatus] = useState<string>('ALL');
@@ -426,6 +485,37 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
     selectedStudentCredits,
   ]);
 
+  useEffect(() => {
+    if (newInvPayOption === 'paid_full') {
+      setNewInvReceivedMmk(invoicePreviewMath.totalMmk);
+    } else if (newInvPayOption === 'partly_paid' && newInvReceivedMmk >= invoicePreviewMath.totalMmk) {
+      setNewInvReceivedMmk(Math.max(1000, Math.round(invoicePreviewMath.totalMmk / 2)));
+    }
+  }, [newInvPayOption, invoicePreviewMath.totalMmk]);
+
+  const validateAndAddProofFiles = (
+    incoming: FileList | null,
+    current: File[],
+    setter: React.Dispatch<React.SetStateAction<File[]>>,
+    setError: React.Dispatch<React.SetStateAction<string | null>>
+  ) => {
+    if (!incoming || incoming.length === 0) return;
+    setError(null);
+    const next = [...current];
+    for (const file of Array.from(incoming)) {
+      if (file.size > 5 * 1024 * 1024) {
+        setError(`"${file.name}" exceeds the 5 MB limit.`);
+        continue;
+      }
+      if (!file.type.startsWith('image/') && file.type !== 'application/pdf') {
+        setError(`"${file.name}" must be an image or PDF.`);
+        continue;
+      }
+      next.push(file);
+    }
+    setter(next);
+  };
+
   const handleSelectPricePlan = (planId: string) => {
     setNewInvPlanId(planId);
     const plan = pricePlans.find((p) => p.id === planId);
@@ -462,8 +552,23 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
       newInvDesc.trim() ||
       (cohort ? `${cohort.name} — Tuition` : 'Heinfinity English Tuition');
 
+    const isRecordingPayment = newInvPayOption === 'paid_full' || newInvPayOption === 'partly_paid';
+    const paymentAmt =
+      newInvPayOption === 'paid_full'
+        ? invoicePreviewMath.totalMmk
+        : Math.max(1, Math.min(invoicePreviewMath.totalMmk, Math.round(newInvReceivedMmk || 0)));
+
     setBusyId('create_inv');
     try {
+      let uploadedProofUrls: string[] = [];
+      if (isRecordingPayment && newInvFiles.length > 0) {
+        uploadedProofUrls = await uploadPaymentProofFiles(
+          newInvFiles,
+          stu.uid,
+          invNumber
+        );
+      }
+
       await onCreateInvoice({
         invoice: {
           invoiceNumber: invNumber,
@@ -511,12 +616,35 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
                 amountUsedMmk: invoicePreviewMath.creditAppliedMmk,
               }
             : undefined,
+        initialPayment:
+          isRecordingPayment && paymentAmt > 0
+            ? {
+                amountMmk: paymentAmt,
+                method: newInvPayMethod,
+                paymentDate: newInvPayDate || todayIso,
+                transactionId: newInvTxId.trim() || undefined,
+                proofUrls: uploadedProofUrls,
+                proofUrl: uploadedProofUrls[0] || '',
+                notes: newInvPayNote.trim() || undefined,
+              }
+            : undefined,
       });
       setNewInvDesc('');
       setNewInvNotes('');
       setNewInvCouponCode('');
       setNewInvManualDiscount(0);
-      notify(`Invoice ${invNumber} created for ${stu.displayName} (${formatMmk(invoicePreviewMath.totalMmk)}).`);
+      setNewInvPayOption('unpaid');
+      setNewInvTxId('');
+      setNewInvPayNote('');
+      setNewInvFiles([]);
+      setNewInvFileError(null);
+      notify(
+        isRecordingPayment
+          ? `Invoice ${invNumber} created & payment of ${formatMmk(paymentAmt)} recorded for ${stu.displayName}.`
+          : `Invoice ${invNumber} created for ${stu.displayName} (${formatMmk(invoicePreviewMath.totalMmk)}).`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to create invoice.');
     } finally {
       setBusyId(null);
     }
@@ -1124,6 +1252,211 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
               </label>
             )}
 
+            {/* Payment Status Selector (Unpaid / Paid in full / Partly paid) */}
+            <div className="rounded-2xl border border-[#8A1F31]/20 bg-[#FFF2EC]/60 dark:bg-[#181417] p-4 space-y-3">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#8A1F31]">
+                Payment status
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {[
+                  {
+                    id: 'unpaid' as const,
+                    title: 'Unpaid: send to student',
+                    sub: 'Default — student pays later & uploads proof',
+                  },
+                  {
+                    id: 'paid_full' as const,
+                    title: 'Paid in full: I already received the payment',
+                    sub: 'Mark Paid now, upload screenshot & issue receipt',
+                  },
+                  {
+                    id: 'partly_paid' as const,
+                    title: 'Partly paid: I received part of the payment',
+                    sub: 'Record partial amount & keep balance open',
+                  },
+                ].map((opt) => {
+                  const selected = newInvPayOption === opt.id;
+                  return (
+                    <label
+                      key={opt.id}
+                      className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer transition-colors ${
+                        selected
+                          ? 'bg-white dark:bg-[#231B1F] border-[#8A1F31] ring-2 ring-[#8A1F31]/15'
+                          : 'bg-white/70 dark:bg-[#1A1518] border-black/15 hover:border-[#8A1F31]/50'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="newInvPayOption"
+                        checked={selected}
+                        onChange={() => setNewInvPayOption(opt.id)}
+                        className="mt-0.5 accent-[#8A1F31]"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#1B1B1F] dark:text-white">
+                          {opt.title}
+                        </div>
+                        <div className="text-[11px] text-[#6E6468] dark:text-neutral-400 mt-0.5">
+                          {opt.sub}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+
+              {(newInvPayOption === 'paid_full' || newInvPayOption === 'partly_paid') && (
+                <div className="pt-3 border-t border-[#8A1F31]/15 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold mb-1">
+                        Amount received (MMK) *
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={invoicePreviewMath.totalMmk}
+                        value={
+                          newInvPayOption === 'paid_full'
+                            ? invoicePreviewMath.totalMmk
+                            : newInvReceivedMmk
+                        }
+                        readOnly={newInvPayOption === 'paid_full'}
+                        onChange={(e) => setNewInvReceivedMmk(Number(e.target.value))}
+                        className="input-hq w-full min-h-[42px] font-mono"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Payment method *</label>
+                      <select
+                        value={newInvPayMethod}
+                        onChange={(e) => setNewInvPayMethod(e.target.value as PaymentMethod)}
+                        className="input-hq w-full min-h-[42px]"
+                      >
+                        {STAFF_PAYMENT_METHOD_OPTIONS.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">
+                        Payment date (Myanmar time) *
+                      </label>
+                      <input
+                        type="date"
+                        value={newInvPayDate}
+                        onChange={(e) => setNewInvPayDate(e.target.value)}
+                        className="input-hq w-full min-h-[42px]"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">
+                        Transaction ID (optional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={
+                          newInvPayMethod === 'Cash'
+                            ? 'Not needed for cash'
+                            : 'e.g. KBZPay ref / last 6 digits'
+                        }
+                        value={newInvTxId}
+                        onChange={(e) => setNewInvTxId(e.target.value)}
+                        className="input-hq w-full min-h-[42px] font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold mb-1">
+                        Upload screenshot / receipt (Image or PDF, max 5 MB, multiple files allowed)
+                      </label>
+                      <label
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          validateAndAddProofFiles(
+                            e.dataTransfer.files,
+                            newInvFiles,
+                            setNewInvFiles,
+                            setNewInvFileError
+                          );
+                        }}
+                        className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border-2 border-dashed border-[#8A1F31]/35 bg-white hover:bg-[#FFF2EC]/50 cursor-pointer text-xs font-semibold text-[#8A1F31]"
+                      >
+                        <Upload className="w-4 h-4 shrink-0" />
+                        <span>Drag &amp; drop or tap to attach screenshot / PDF</span>
+                        <input
+                          type="file"
+                          accept="image/*,application/pdf"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => {
+                            validateAndAddProofFiles(
+                              e.target.files,
+                              newInvFiles,
+                              setNewInvFiles,
+                              setNewInvFileError
+                            );
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      {newInvFileError && (
+                        <p className="text-xs text-[#C4342D] font-semibold mt-1">
+                          {newInvFileError}
+                        </p>
+                      )}
+                      {newInvFiles.length > 0 && (
+                        <div className="flex flex-wrap gap-2 mt-2">
+                          {newInvFiles.map((f, idx) => (
+                            <div
+                              key={`${f.name}-${idx}`}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-black/15 text-xs"
+                            >
+                              {f.type === 'application/pdf' ? (
+                                <FileText className="w-3.5 h-3.5 text-[#8A1F31]" />
+                              ) : (
+                                <ImageIcon className="w-3.5 h-3.5 text-[#2E8B57]" />
+                              )}
+                              <span className="max-w-[160px] truncate">{f.name}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setNewInvFiles((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="text-[#C4342D] hover:opacity-75 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold mb-1">
+                        Payment Note (optional)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder='e.g. "Paid by mother via KBZPay"'
+                        value={newInvPayNote}
+                        onChange={(e) => setNewInvPayNote(e.target.value)}
+                        className="input-hq w-full min-h-[42px]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-black/10">
               <div className="text-sm">
                 <span className="text-[#6E6468]">Net Payable Total: </span>
@@ -1147,7 +1480,11 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
                 className="btn-primary min-h-[44px] px-6 py-2 text-sm flex items-center gap-1.5 cursor-pointer"
               >
                 <Receipt className="w-4 h-4" />
-                {busyId === 'create_inv' ? 'Creating...' : 'Create Invoice'}
+                {busyId === 'create_inv'
+                  ? 'Saving...'
+                  : newInvPayOption === 'unpaid'
+                    ? 'Create Invoice'
+                    : 'Create invoice & record payment'}
               </button>
             </div>
           </form>
@@ -1258,16 +1595,128 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
                       </div>
                     </div>
 
+                    {/* Payment History on the Invoice */}
+                    {(() => {
+                      const invPayments = payments
+                        .filter((p) => p.invoiceId === inv.id)
+                        .sort((a, b) =>
+                          (b.paymentDate || b.createdAt || '').localeCompare(
+                            a.paymentDate || a.createdAt || ''
+                          )
+                        );
+                      if (invPayments.length === 0) return null;
+                      return (
+                        <div className="mt-3 pt-2.5 border-t border-black/10 space-y-1.5">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-[#6E6468]">
+                            Payment history ({invPayments.length})
+                          </div>
+                          {invPayments.map((p) => {
+                            const allUrls = Array.from(
+                              new Set([
+                                ...(p.proofUrls || []),
+                                ...(p.proofUrl ? [p.proofUrl] : []),
+                                ...(p.studentProofUrls || []),
+                              ])
+                            );
+                            const recordedByLabel =
+                              p.source === 'staff'
+                                ? p.recordedByName || 'Teacher Hein'
+                                : 'Student';
+                            return (
+                              <div
+                                key={p.id}
+                                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FFF2EC]/50 border border-black/10 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-bold tabular-nums">
+                                    {formatMyanmarDate(p.paymentDate || p.createdAt)}
+                                  </span>
+                                  <span>·</span>
+                                  <span className="font-semibold text-[#8A1F31]">{p.method}</span>
+                                  <span>·</span>
+                                  <span className="font-mono font-bold">
+                                    {formatMmk(p.amountMmk)}
+                                  </span>
+                                  {p.transactionId && (
+                                    <span className="font-mono text-[11px] text-[#6E6468]">
+                                      (Ref: {p.transactionId})
+                                    </span>
+                                  )}
+                                  <span className="px-2 py-0.5 rounded-md bg-white border border-black/10 text-[11px] font-semibold">
+                                    Recorded by: {recordedByLabel}
+                                  </span>
+                                  <StatusChip label={p.status} />
+                                  {p.note && (
+                                    <span className="italic text-[#6E6468]">“{p.note}”</span>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {allUrls.map((url, uIdx) => (
+                                    <button
+                                      key={`${p.id}-proof-${uIdx}`}
+                                      type="button"
+                                      onClick={() => setLightboxUrl(url)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-[#8A1F31]/30 text-[11px] font-bold text-[#8A1F31] hover:bg-[#FFF2EC] cursor-pointer"
+                                      title="Click to view full size"
+                                    >
+                                      <ImageIcon className="w-3.5 h-3.5" />
+                                      Screenshot {allUrls.length > 1 ? uIdx + 1 : ''}
+                                    </button>
+                                  ))}
+                                  {isOwner && p.status === 'Verified' && onUndoPayment && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setUndoPayTarget({ payment: p, invoice: inv });
+                                        setUndoReason('');
+                                      }}
+                                      className="px-2.5 py-1 rounded-lg border border-[#C4342D]/40 text-[#C4342D] text-[11px] font-bold hover:bg-[#C4342D]/10 cursor-pointer"
+                                    >
+                                      Undo payment
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+
                     {/* Action buttons */}
                     <div className="mt-3 pt-3 border-t border-black/10 flex flex-wrap items-center gap-2">
-                      {(inv.paidAmountMmk > 0 || inv.status === 'Paid') && (
+                      {balance > 0 &&
+                        inv.effectiveStatus !== 'Cancelled' &&
+                        inv.effectiveStatus !== 'Refunded' &&
+                        onRecordStaffPayment && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRecordPayTarget(inv);
+                              setRecPayAmountMmk(balance);
+                              setRecPayMethod('KBZPay');
+                              setRecPayDate(todayIso);
+                              setRecPayTxId('');
+                              setRecPayNote('');
+                              setRecPayFiles([]);
+                              setRecPayFileError(null);
+                            }}
+                            className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#8A1F31] text-white text-xs font-bold flex items-center gap-1.5 hover:bg-[#701827] cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 text-[#FFD23F]" />
+                            Record payment / Mark as paid
+                          </button>
+                        )}
+
+                      {(inv.paidAmountMmk > 0 || inv.status === 'Paid' || inv.receiptVoided) && (
                         <button
                           type="button"
                           onClick={() => setReceiptInvoice(inv)}
                           className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] text-[#1F1A1C] dark:text-[#F4EDEF] hover:bg-[#FAF5F4] text-xs font-medium flex items-center gap-1 cursor-pointer transition-colors"
                         >
                           <Printer className="w-3.5 h-3.5 text-[#8A1F31] dark:text-[#E0596F]" />
-                          Receipt PDF
+                          {inv.receiptVoided ? 'Voided Receipt PDF' : 'Receipt PDF'}
                         </button>
                       )}
 
@@ -2506,6 +2955,301 @@ export const FinanceWorkspace: React.FC<FinanceWorkspaceProps> = ({
                 Confirm Refund
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Record Payment / Mark as Paid Modal */}
+      {recordPayTarget && onRecordStaffPayment && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-lg bg-white rounded-2xl border border-[#EFE5E3] shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display font-semibold text-lg flex items-center gap-2 text-[#8A1F31]">
+                <CheckCircle2 className="w-5 h-5" />
+                Record Payment / Mark as Paid — {recordPayTarget.invoiceNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRecordPayTarget(null)}
+                className="p-1.5 rounded-lg hover:bg-black/5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#6E6468]">
+              Student: <strong>{recordPayTarget.studentName}</strong> · Balance Due:{' '}
+              <strong className="text-[#8A1F31]">
+                {formatMmk(Math.max(0, recordPayTarget.totalMmk - recordPayTarget.paidAmountMmk))}
+              </strong>
+            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold mb-1">Amount received (MMK) *</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={Math.max(1, recordPayTarget.totalMmk - recordPayTarget.paidAmountMmk)}
+                  value={recPayAmountMmk}
+                  onChange={(e) => setRecPayAmountMmk(Number(e.target.value))}
+                  className="input-hq w-full min-h-[42px] font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Payment method *</label>
+                <select
+                  value={recPayMethod}
+                  onChange={(e) => setRecPayMethod(e.target.value as PaymentMethod)}
+                  className="input-hq w-full min-h-[42px]"
+                >
+                  {STAFF_PAYMENT_METHOD_OPTIONS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Payment date (MMT) *</label>
+                <input
+                  type="date"
+                  value={recPayDate}
+                  onChange={(e) => setRecPayDate(e.target.value)}
+                  className="input-hq w-full min-h-[42px]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Transaction ID (optional)</label>
+                <input
+                  type="text"
+                  placeholder={recPayMethod === 'Cash' ? 'Not needed for cash' : 'Optional ref #'}
+                  value={recPayTxId}
+                  onChange={(e) => setRecPayTxId(e.target.value)}
+                  className="input-hq w-full min-h-[42px] font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold mb-1">
+                Upload screenshot / receipt (Image or PDF, max 5 MB, multiple files allowed)
+              </label>
+              <label
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  validateAndAddProofFiles(
+                    e.dataTransfer.files,
+                    recPayFiles,
+                    setRecPayFiles,
+                    setRecPayFileError
+                  );
+                }}
+                className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl border-2 border-dashed border-[#8A1F31]/35 bg-[#FFF2EC]/50 hover:bg-[#FFF2EC] cursor-pointer text-xs font-semibold text-[#8A1F31]"
+              >
+                <Upload className="w-4 h-4 shrink-0" />
+                <span>Drag &amp; drop or tap to attach screenshot / PDF</span>
+                <input
+                  type="file"
+                  accept="image/*,application/pdf"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    validateAndAddProofFiles(
+                      e.target.files,
+                      recPayFiles,
+                      setRecPayFiles,
+                      setRecPayFileError
+                    );
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              {recPayFileError && (
+                <p className="text-xs text-[#C4342D] font-semibold mt-1">{recPayFileError}</p>
+              )}
+              {recPayFiles.length > 0 && (
+                <div className="flex flex-wrap gap-2 mt-2">
+                  {recPayFiles.map((f, idx) => (
+                    <div
+                      key={`${f.name}-${idx}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FFF2EC] border border-black/15 text-xs"
+                    >
+                      <span className="max-w-[180px] truncate">{f.name}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRecPayFiles((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-[#C4342D] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold mb-1">Note (optional)</label>
+              <input
+                type="text"
+                placeholder='e.g. "Paid by mother via KBZPay"'
+                value={recPayNote}
+                onChange={(e) => setRecPayNote(e.target.value)}
+                className="input-hq w-full min-h-[42px]"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setRecordPayTarget(null)}
+                className="min-h-[42px] px-4 rounded-xl border border-black/20 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyId === 'rec_staff_pay' || recPayAmountMmk <= 0}
+                onClick={async () => {
+                  setBusyId('rec_staff_pay');
+                  try {
+                    let uploadedUrls: string[] = [];
+                    if (recPayFiles.length > 0) {
+                      uploadedUrls = await uploadPaymentProofFiles(
+                        recPayFiles,
+                        recordPayTarget.studentId,
+                        recordPayTarget.id
+                      );
+                    }
+                    await onRecordStaffPayment({
+                      invoice: recordPayTarget,
+                      amountMmk: recPayAmountMmk,
+                      method: recPayMethod,
+                      paymentDate: recPayDate || todayIso,
+                      transactionId: recPayTxId.trim() || undefined,
+                      proofUrls: uploadedUrls,
+                      notes: recPayNote.trim() || undefined,
+                    });
+                    setRecordPayTarget(null);
+                  } catch (err) {
+                    notify(err instanceof Error ? err.message : 'Failed to record payment.');
+                  } finally {
+                    setBusyId(null);
+                  }
+                }}
+                className="btn-primary min-h-[42px] px-5 text-xs cursor-pointer"
+              >
+                {busyId === 'rec_staff_pay' ? 'Recording...' : 'Record payment & issue receipt'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Owner Undo Payment Modal */}
+      {undoPayTarget && onUndoPayment && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl border border-[#EFE5E3] shadow-2xl p-5 space-y-4">
+            <h3 className="font-display font-semibold text-lg text-[#C4342D] flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5" />
+              Undo Payment — {undoPayTarget.invoice.invoiceNumber}
+            </h3>
+            <p className="text-xs text-[#6E6468]">
+              This will reverse <strong>{formatMmk(undoPayTarget.payment.amountMmk)}</strong>, mark receipt{' '}
+              <strong>{undoPayTarget.payment.receiptNumber || undoPayTarget.invoice.receiptNumber}</strong> as{' '}
+              <strong>VOID</strong> (never deleted), and log your reason in the Audit Log.
+            </p>
+            <div>
+              <label className="block text-xs font-bold mb-1">Reason for undoing payment *</label>
+              <input
+                type="text"
+                placeholder="e.g. Recorded on wrong student invoice"
+                value={undoReason}
+                onChange={(e) => setUndoReason(e.target.value)}
+                className="input-hq w-full min-h-[42px]"
+                required
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setUndoPayTarget(null)}
+                className="min-h-[42px] px-4 rounded-xl border border-black/20 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!undoReason.trim() || busyId === 'undo_pay'}
+                onClick={async () => {
+                  if (!undoReason.trim()) return;
+                  setBusyId('undo_pay');
+                  try {
+                    await onUndoPayment({
+                      payment: undoPayTarget.payment,
+                      invoice: undoPayTarget.invoice,
+                      reason: undoReason.trim(),
+                    });
+                    setUndoPayTarget(null);
+                  } finally {
+                    setBusyId(null);
+                  }
+                }}
+                className="min-h-[42px] px-5 rounded-xl bg-[#C4342D] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {busyId === 'undo_pay' ? 'Voiding...' : 'Undo payment & mark receipt VOID'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full-size Screenshot / PDF Lightbox */}
+      {lightboxUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setLightboxUrl(null)}
+        >
+          <div
+            className="max-w-3xl w-full bg-white rounded-2xl p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#8A1F31]">Payment Screenshot / Receipt</span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={lightboxUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs font-bold text-[#8A1F31] underline flex items-center gap-1"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Open in new tab
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setLightboxUrl(null)}
+                  className="p-1 rounded-lg hover:bg-black/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            {lightboxUrl.toLowerCase().includes('.pdf') ? (
+              <iframe
+                src={lightboxUrl}
+                title="Payment PDF Proof"
+                className="w-full h-[70vh] rounded-xl border"
+              />
+            ) : (
+              <img
+                src={lightboxUrl}
+                alt="Payment screenshot"
+                className="max-h-[75vh] mx-auto rounded-xl object-contain"
+              />
+            )}
           </div>
         </div>
       )}

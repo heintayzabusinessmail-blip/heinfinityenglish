@@ -48,6 +48,7 @@ import {
   TrendingDown,
   BarChart3,
   Shield,
+  Activity,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
@@ -58,6 +59,7 @@ import {
   AuditLogEntry,
   Certificate,
   ClassCohort,
+  ClassLessonDoc,
   ClassSession,
   Coupon,
   Course,
@@ -74,6 +76,7 @@ import {
   LessonItem,
   LessonItemType,
   Level,
+  PaymentMethod,
   PaymentProof,
   PayrollRecord,
   PricePlan,
@@ -86,6 +89,7 @@ import {
   Submission,
   Unit,
   UnitProgress,
+  UserGuideProgress,
   UserProfile,
   UserRole,
   WaitlistEntry,
@@ -198,6 +202,8 @@ import {
   scanDataHealth,
   removeDataHealthFindings,
   updateClassScheduleAndSessions,
+  recordStaffPaymentOnInvoice,
+  undoVerifiedPayment,
 } from '../services/firestoreService';
 import {
   computeAttendanceRate,
@@ -273,8 +279,17 @@ import {
   getTimeZoneOffsetSummary,
   normalizeTimeZone,
 } from '../utils/worldTime';
+import {
+  computeGuideBadgeText,
+  FirstSignInTourModal,
+  InteractiveGuideWorkspace,
+  SpotlightTooltipBanner,
+} from '../components/InteractiveGuideWorkspace';
+import { StudentActivityMonitorWorkspace } from '../components/StudentActivityMonitorWorkspace';
 
 type AdminTab =
+  | 'guide'
+  | 'student_monitor'
   | 'overview'
   | 'content'
   | 'results'
@@ -431,6 +446,18 @@ export const AdminDashboard: React.FC = () => {
   const [testBlueprints, setTestBlueprints] = useState<TestBlueprintDoc[]>([]);
   const [importJobs, setImportJobs] = useState<ImportJobDoc[]>([]);
   const [approvals, setApprovals] = useState<ContentApprovalDoc[]>([]);
+  const [classLessonsDocs, setClassLessonsDocs] = useState<ClassLessonDoc[]>([]);
+  const [localGuideProgress, setLocalGuideProgress] = useState<UserGuideProgress | undefined>(
+    effectiveProfile?.guideProgress
+  );
+  const [activeSpotlight, setActiveSpotlight] = useState<{
+    id: string;
+    title: string;
+    text: string;
+  } | null>(null);
+  useEffect(() => {
+    setLocalGuideProgress(effectiveProfile?.guideProgress);
+  }, [effectiveProfile?.guideProgress]);
   const [classWizardOpen, setClassWizardOpen] = useState(false);
   const [editingWizardClass, setEditingWizardClass] = useState<ClassCohort | null>(null);
   const [applyTemplateCohort, setApplyTemplateCohort] = useState<ClassCohort | null>(null);
@@ -687,6 +714,7 @@ export const AdminDashboard: React.FC = () => {
     );
     // Part 7 Practice Hub & Results mastery collection
     bind<StudentMasteryDoc>('studentMastery', setStudentMastery);
+    bind<ClassLessonDoc>('classLessons', setClassLessonsDocs);
 
     unsubs.push(
       onSnapshot(
@@ -1919,12 +1947,32 @@ export const AdminDashboard: React.FC = () => {
     invoice: Omit<Invoice, 'id' | 'createdAt' | 'updatedAt'>;
     couponToIncrement?: Coupon;
     creditToConsume?: { credit: StoreCredit; amountUsedMmk: number };
+    initialPayment?: {
+      amountMmk: number;
+      method: PaymentMethod;
+      paymentDate: string;
+      transactionId?: string;
+      proofUrls: string[];
+      proofUrl?: string;
+      notes?: string;
+    };
   }) => {
     if (useLocalDemo) {
       const now = new Date().toISOString();
+      const paidAmt = params.initialPayment ? Math.max(0, params.initialPayment.amountMmk) : 0;
+      const status: InvoiceStatus =
+        paidAmt >= params.invoice.totalMmk && params.invoice.totalMmk > 0
+          ? 'Paid'
+          : paidAmt > 0
+            ? 'Partially paid'
+            : params.invoice.status;
       const created: Invoice = {
         ...params.invoice,
         id: `inv_demo_${Date.now()}`,
+        paidAmountMmk: paidAmt,
+        status,
+        paidAt: paidAmt > 0 ? now : undefined,
+        receiptNumber: paidAmt > 0 ? generateNextReceiptNumber(invoices) : undefined,
         createdAt: now,
         updatedAt: now,
       };
@@ -1946,11 +1994,142 @@ export const AdminDashboard: React.FC = () => {
             : prev.credits,
       }));
     } else {
-      await createInvoice(params, actor);
+      await createInvoice(
+        {
+          ...params,
+          initialPayment: params.initialPayment
+            ? {
+                ...params.initialPayment,
+                existingInvoices: invoices,
+                recordedByName: effectiveProfile?.displayName || 'Teacher Hein',
+              }
+            : undefined,
+        },
+        actor
+      );
     }
     showToast(
-      `Created invoice ${params.invoice.invoiceNumber} for ${params.invoice.studentName} (${formatMmk(params.invoice.totalMmk)}).`
+      params.initialPayment
+        ? `Created invoice ${params.invoice.invoiceNumber} & recorded payment (${formatMmk(params.initialPayment.amountMmk)}).`
+        : `Created invoice ${params.invoice.invoiceNumber} for ${params.invoice.studentName} (${formatMmk(params.invoice.totalMmk)}).`
     );
+  };
+
+  const handleRecordStaffPayment = async (params: {
+    invoice: Invoice;
+    amountMmk: number;
+    method: PaymentMethod;
+    paymentDate: string;
+    transactionId?: string;
+    proofUrls: string[];
+    notes?: string;
+  }) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const newPaid = Math.min(params.invoice.totalMmk, (params.invoice.paidAmountMmk || 0) + params.amountMmk);
+      const nextStatus: InvoiceStatus = newPaid >= params.invoice.totalMmk ? 'Paid' : 'Partially paid';
+      const receiptNumber = params.invoice.receiptNumber || generateNextReceiptNumber(invoices);
+      const createdPayment: PaymentProof = {
+        id: `pay_demo_${Date.now()}`,
+        invoiceId: params.invoice.id,
+        invoiceNumber: params.invoice.invoiceNumber,
+        studentId: params.invoice.studentId,
+        studentName: params.invoice.studentName,
+        guardianUid: params.invoice.guardianUid || '',
+        amountMmk: params.amountMmk,
+        method: params.method,
+        transactionId: params.transactionId || (params.method === 'Cash' ? 'CASH' : 'STAFF-REC'),
+        paymentDate: params.paymentDate,
+        proofUrl: params.proofUrls[0] || '',
+        proofUrls: params.proofUrls,
+        notes: params.notes || '',
+        status: 'Verified',
+        source: 'staff',
+        recordedBy: actor.uid,
+        recordedByName: effectiveProfile?.displayName || 'Teacher Hein',
+        verifiedBy: actor.uid,
+        verifiedAt: now,
+        receiptNumber,
+        submittedAt: now,
+        createdAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        payments: [createdPayment, ...prev.payments],
+        invoices: prev.invoices.map((i) =>
+          i.id === params.invoice.id
+            ? {
+                ...i,
+                paidAmountMmk: newPaid,
+                status: nextStatus,
+                paidAt: now,
+                receiptNumber,
+                receiptVoided: false,
+                latestPaymentId: createdPayment.id,
+                updatedAt: now,
+              }
+            : i
+        ),
+      }));
+      showToast(`Recorded payment ${formatMmk(params.amountMmk)} · Receipt ${receiptNumber}.`);
+      return;
+    }
+    const { receiptNumber } = await recordStaffPaymentOnInvoice({
+      ...params,
+      existingInvoices: invoices,
+      actor: {
+        ...actor,
+        displayName: effectiveProfile?.displayName || 'Teacher Hein',
+      },
+    });
+    showToast(`Payment received · ${formatMmk(params.amountMmk)} · Receipt ${receiptNumber}`);
+  };
+
+  const handleUndoPayment = async (params: {
+    payment: PaymentProof;
+    invoice: Invoice;
+    reason: string;
+  }) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const nextPaid = Math.max(0, (params.invoice.paidAmountMmk || 0) - params.payment.amountMmk);
+      const nextStatus: InvoiceStatus = nextPaid > 0 ? 'Partially paid' : 'Unpaid';
+      setDemoData((prev) => ({
+        ...prev,
+        payments: prev.payments.map((p) =>
+          p.id === params.payment.id
+            ? {
+                ...p,
+                status: 'Voided',
+                receiptVoided: true,
+                voidReason: params.reason,
+                voidedAt: now,
+                voidedBy: actor.uid,
+              }
+            : p
+        ),
+        invoices: prev.invoices.map((i) =>
+          i.id === params.invoice.id
+            ? {
+                ...i,
+                paidAmountMmk: nextPaid,
+                status: nextStatus,
+                receiptVoided: nextPaid <= 0,
+                voidReason: params.reason,
+                updatedAt: now,
+              }
+            : i
+        ),
+      }));
+      showToast(`Undid payment for ${params.invoice.invoiceNumber} (Receipt marked VOID).`);
+      return;
+    }
+    await undoVerifiedPayment({
+      ...params,
+      allInvoicePayments: payments.filter((p) => p.invoiceId === params.invoice.id),
+      actor,
+    });
+    showToast(`Undid payment for ${params.invoice.invoiceNumber} (Receipt marked VOID in Audit Log).`);
   };
 
   const handleUpdateInvoiceStatus = async (
@@ -3199,22 +3378,33 @@ export const AdminDashboard: React.FC = () => {
     [users]
   );
 
+  const guideBadgeInfo = computeGuideBadgeText('owner', localGuideProgress);
+
   const adminSidebarGroups: SidebarNavGroup[] = [
     {
       title: t('nav.home'),
       items: [
         {
+          id: 'guide',
+          label: t('nav.howToUse', 'How to use'),
+          icon: <Sparkles className="w-[18px] h-[18px] text-[#FFD23F]" />,
+          active: activeTab === 'guide',
+          badge: guideBadgeInfo.isFinished ? undefined : guideBadgeInfo.badgeText,
+          onClick: () => selectAdminTab('guide'),
+        },
+        {
           id: 'overview',
           label: t('nav.overview'),
           icon: <Home className="w-[18px] h-[18px]" />,
           active: activeTab === 'overview',
-          onClick: () => setActiveTab('overview'),
+          onClick: () => selectAdminTab('overview'),
         },
         {
-          id: 'guide',
-          label: t('nav.howToUse'),
-          icon: <HelpCircle className="w-[18px] h-[18px]" />,
-          to: '/guide',
+          id: 'student_monitor',
+          label: t('nav.studentActivity', 'Student Activity'),
+          icon: <Activity className="w-[18px] h-[18px]" />,
+          active: activeTab === 'student_monitor',
+          onClick: () => selectAdminTab('student_monitor'),
         },
       ],
     },
@@ -3587,6 +3777,16 @@ export const AdminDashboard: React.FC = () => {
           title: t('nav.manualControl'),
           summary: t('nav.manualControl'),
         };
+      case 'guide':
+        return {
+          title: t('nav.howToUse', 'How to use'),
+          summary: '6 Easy Steps to Use Heinfinity English (Owner / Admin Guide)',
+        };
+      case 'student_monitor':
+        return {
+          title: t('nav.studentActivity', 'Student Activity Monitor (Live)'),
+          summary: 'See every student online status, current activity, practice progress, and school overview',
+        };
     }
   })();
 
@@ -3597,7 +3797,8 @@ export const AdminDashboard: React.FC = () => {
       pageHeader={adminPageHeader}
       notificationBanner={adminNotificationBanner}
       searchItems={adminSearchItems}
-      fullWidth={activeTab === 'content'}
+      fullWidth={activeTab === 'content' || activeTab === 'student_monitor'}
+      onOpenGuide={() => selectAdminTab('guide')}
       topBarExtra={
         <AdminTimeZoneSwitcher
           mode={timeDisplayMode}
@@ -3611,6 +3812,70 @@ export const AdminDashboard: React.FC = () => {
       }
     >
       <div className="space-y-6">
+        <FirstSignInTourModal
+          role="owner"
+          profile={
+            effectiveProfile
+              ? { ...effectiveProfile, guideProgress: localGuideProgress }
+              : null
+          }
+          onStartTour={() => selectAdminTab('guide')}
+          onProgressUpdated={(next) => setLocalGuideProgress(next)}
+        />
+
+        {activeSpotlight && (
+          <SpotlightTooltipBanner
+            spotlight={activeSpotlight}
+            onBackToGuide={() => {
+              setActiveSpotlight(null);
+              selectAdminTab('guide');
+            }}
+            onDismiss={() => setActiveSpotlight(null)}
+          />
+        )}
+
+        {activeTab === 'guide' && (
+          <InteractiveGuideWorkspace
+            role="owner"
+            profile={
+              effectiveProfile
+                ? { ...effectiveProfile, guideProgress: localGuideProgress }
+                : null
+            }
+            onProgressUpdated={(next) => setLocalGuideProgress(next)}
+            onNavigateToStepTarget={(targetTab, spotlight) => {
+              setActiveSpotlight(spotlight);
+              if (targetTab === 'content_studio') {
+                selectAdminTab('content');
+              } else {
+                selectAdminTab(targetTab as AdminTab);
+              }
+            }}
+          />
+        )}
+
+        {activeTab === 'student_monitor' && (
+          <StudentActivityMonitorWorkspace
+            viewerProfile={effectiveProfile}
+            isOwnerOrAdmin={true}
+            users={users}
+            classes={classes}
+            enrollments={enrollments}
+            levels={levels}
+            sessions={sessions}
+            attendance={attendance}
+            quizzes={quizzes}
+            quizAttempts={quizAttempts}
+            submissions={submissions}
+            lessonItems={sortedLessonItems}
+            studentMastery={studentMastery}
+            onOpenMarkingQueue={() => {
+              selectAdminTab('assessment');
+              setAssessmentSubTab('marking');
+            }}
+          />
+        )}
+
         {banner && (
           <div className="rounded-2xl px-4 py-3 bg-[#E8F5EE] dark:bg-[#2E8B57]/15 border border-[#2E8B57]/30 flex items-center justify-between gap-3 text-sm font-medium text-[#1F6A41] dark:text-[#86E2B0]">
             <div className="flex items-center gap-2">
@@ -6796,6 +7061,8 @@ export const AdminDashboard: React.FC = () => {
             onSaveCoupon={handleSaveCoupon}
             onDeleteCoupon={handleDeleteCoupon}
             onSaveFinanceSettings={handleSaveFinanceSettings}
+            onRecordStaffPayment={handleRecordStaffPayment}
+            onUndoPayment={handleUndoPayment}
           />
         )}
 
@@ -7136,6 +7403,14 @@ export const AdminDashboard: React.FC = () => {
         allLessons={sortedLessonItems}
         allQuizzes={quizzes}
         contentStudioLessons={contentLessons}
+        classLessonsDocs={classLessonsDocs}
+        classStudents={
+          scheduleModalCohort
+            ? studentsList.filter((s) => (scheduleModalCohort.studentIds || []).includes(s.uid))
+            : []
+        }
+        rubrics={rubricLibrary}
+        versionHistory={versionHistory}
         holidays={publicSiteConfig.holidays || []}
         unpaidInvoices={
           scheduleModalCohort

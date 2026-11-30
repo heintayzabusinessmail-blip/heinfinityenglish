@@ -3,9 +3,14 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
+  Calendar,
   CheckCircle2,
+  Clock,
   Copy,
+  Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   Globe,
   GripVertical,
@@ -14,6 +19,7 @@ import {
   Layers,
   Lock,
   MessageSquare,
+  Mic,
   Minus,
   PenTool,
   Play,
@@ -23,25 +29,37 @@ import {
   RotateCw,
   Send,
   Sparkles,
+  Square,
   Target,
   Trash2,
   Type,
+  Upload,
+  Users,
   Video,
   Volume2,
 } from 'lucide-react';
 import {
+  BlockAssignTarget,
+  BlockVisibilityWindow,
+  ClassSession,
   ContentLessonDoc,
   LessonBlock,
   LessonBlockType,
   PracticeUnitMessage,
   Quiz,
   ReusableRubric,
+  Submission,
   UnitProgress,
+  UserProfile,
 } from '../types/hq';
 import {
   createBlankLessonBlock,
+  evaluateBlockVisibilityForStudent,
+  formatFileSize,
+  formatSessionOpenTimeForStudent,
   LESSON_BLOCK_CATALOG,
   makeBlockId,
+  uploadLessonAssetFile,
 } from '../utils/contentStudio';
 import { getEmbedUrl } from '../utils/myanmar';
 
@@ -216,11 +234,21 @@ function getBlockIcon(type: LessonBlockType) {
   }
 }
 
+const VISIBILITY_WINDOW_LABELS: Record<BlockVisibilityWindow, string> = {
+  always: 'Always visible',
+  before_class: 'Before class ( & later)',
+  during_class: 'During class ( & after)',
+  after_class: 'After class only',
+  hidden: 'Hidden from students',
+};
+
 interface LessonBlockEditorProps {
   lesson: ContentLessonDoc;
   quizzes: Quiz[];
   rubrics: ReusableRubric[];
   readOnly?: boolean;
+  classId?: string;
+  classStudents?: UserProfile[];
   onChange: (updated: ContentLessonDoc) => void;
   onSelectQuizToOpen?: (quizId: string) => void;
 }
@@ -230,6 +258,8 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
   quizzes,
   rubrics,
   readOnly = false,
+  classId,
+  classStudents,
   onChange,
   onSelectQuizToOpen,
 }) => {
@@ -237,6 +267,16 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
   const [pickerQuery, setPickerQuery] = useState('');
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
+  const [uploadingBlockId, setUploadingBlockId] = useState<string | null>(null);
+  const [uploadProgressMap, setUploadProgressMap] = useState<Record<string, number>>({});
+  const [uploadErrorMap, setUploadErrorMap] = useState<Record<string, string>>({});
+
+  // Browser audio recorder state (B2: record audio in browser)
+  const [recordingBlockId, setRecordingBlockId] = useState<string | null>(null);
+  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const recordingTimerRef = useRef<number | null>(null);
 
   const blocks = lesson.blocks || [];
 
@@ -290,6 +330,94 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
     next.splice(to, 0, moved);
     updateBlocks(next);
   };
+
+  const handleFileUploadForBlock = async (block: LessonBlock, file: File) => {
+    if (readOnly) return;
+    setUploadingBlockId(block.id);
+    setUploadErrorMap((prev) => ({ ...prev, [block.id]: '' }));
+    setUploadProgressMap((prev) => ({ ...prev, [block.id]: 5 }));
+    try {
+      const uploaded = await uploadLessonAssetFile({
+        file,
+        lessonId: lesson.lessonCode || lesson.id,
+        classId,
+        onProgress: (pct) => setUploadProgressMap((prev) => ({ ...prev, [block.id]: pct })),
+      });
+      updateSingleBlock(block.id, {
+        url: uploaded.url,
+        fileName: uploaded.fileName,
+        fileSizeBytes: uploaded.fileSizeBytes,
+        fileMimeType: uploaded.fileMimeType,
+        storagePath: uploaded.storagePath,
+        title: block.title || uploaded.fileName,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'File upload failed';
+      setUploadErrorMap((prev) => ({ ...prev, [block.id]: msg }));
+    } finally {
+      setUploadingBlockId(null);
+    }
+  };
+
+  const startBrowserAudioRecording = async (block: LessonBlock) => {
+    if (readOnly) return;
+    setUploadErrorMap((prev) => ({ ...prev, [block.id]: '' }));
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      recordedChunksRef.current = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          recordedChunksRef.current.push(e.data);
+        }
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (recordingTimerRef.current) {
+          window.clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = null;
+        }
+        const blob = new Blob(recordedChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        const ext = (recorder.mimeType || '').includes('mp4') ? 'm4a' : 'webm';
+        const recordedFile = new File(
+          [blob],
+          `voice_${lesson.lessonCode || lesson.id}_${Date.now()}.${ext}`,
+          { type: blob.type || 'audio/webm' }
+        );
+        setRecordingBlockId(null);
+        await handleFileUploadForBlock(block, recordedFile);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecordingBlockId(block.id);
+      setRecordingSeconds(0);
+      recordingTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      setUploadErrorMap((prev) => ({
+        ...prev,
+        [block.id]: 'Microphone permission denied or unavailable in this browser.',
+      }));
+    }
+  };
+
+  const stopBrowserAudioRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (recordingTimerRef.current) {
+        window.clearInterval(recordingTimerRef.current);
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+    };
+  }, []);
 
   // Keyboard shortcuts: Ctrl+D duplicates selected block, "/" opens quick block picker when not typing in an input
   useEffect(() => {
@@ -400,6 +528,91 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
     );
   };
 
+  const renderFileAttachmentToolbar = (
+    block: LessonBlock,
+    acceptMime: string,
+    buttonLabel: string
+  ) => {
+    const isUploading = uploadingBlockId === block.id;
+    const progress = uploadProgressMap[block.id] || 0;
+    const err = uploadErrorMap[block.id];
+
+    return (
+      <div className="space-y-1.5 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {!readOnly && (
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] hover:border-[#8A1F31] text-xs font-medium text-[#1F1A1C] dark:text-[#F4EDEF] cursor-pointer transition-colors">
+                <Upload className="w-3.5 h-3.5 text-[#8A1F31]" />
+                <span>{block.fileName ? `Replace file (${buttonLabel})` : buttonLabel}</span>
+                <input
+                  type="file"
+                  accept={acceptMime}
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleFileUploadForBlock(block, f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            )}
+
+            {block.fileName && (
+              <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#EEF7F1] dark:bg-[#1E633D]/20 text-[#1E633D] dark:text-[#7BE0A8] text-xs">
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate max-w-[180px] font-medium">{block.fileName}</span>
+                {block.fileSizeBytes ? (
+                  <span className="text-[11px] opacity-80">({formatFileSize(block.fileSizeBytes)})</span>
+                ) : null}
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSingleBlock(block.id, {
+                        url: '',
+                        fileName: undefined,
+                        fileSizeBytes: undefined,
+                        fileMimeType: undefined,
+                        storagePath: undefined,
+                      })
+                    }
+                    className="text-[#C4342D] hover:underline ml-1 cursor-pointer"
+                    title="Remove uploaded file"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {block.url && (
+            <a
+              href={block.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs text-[#8A1F31] hover:underline inline-flex items-center gap-1"
+            >
+              Preview / download <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </div>
+
+        {isUploading && (
+          <div className="w-full bg-[#F4ECEA] dark:bg-[#2A2327] h-2 rounded-full overflow-hidden">
+            <div
+              className="bg-[#8A1F31] h-full transition-all duration-200"
+              style={{ width: `${Math.max(8, progress)}%` }}
+            />
+          </div>
+        )}
+
+        {err && <p className="text-xs text-[#C4342D]">{err}</p>}
+      </div>
+    );
+  };
+
   const renderBlockFields = (block: LessonBlock) => {
     const disabled = readOnly;
 
@@ -420,7 +633,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
               disabled={disabled}
               value={block.stageLabel || ''}
               onChange={(e) => updateSingleBlock(block.id, { stageLabel: e.target.value })}
-              placeholder="Stage tag (e.g. Lead-in, DEC)"
+              placeholder="Stage tag (e.g. Warm-up, Lead-in, DEC)"
               className="hq-input text-xs"
             />
           </div>
@@ -435,7 +648,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                 disabled={disabled}
                 value={block.title || ''}
                 onChange={(e) => updateSingleBlock(block.id, { title: e.target.value })}
-                placeholder="Optional heading"
+                placeholder="Optional heading (e.g. Warm-up, Instructions, Links)"
                 className="hq-input text-xs max-w-xs"
               />
               {!disabled && (
@@ -517,7 +730,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                       updateSingleBlock(block.id, { goals: next });
                     }}
                     className="hq-input text-xs py-1.5"
-                    placeholder="Goal statement…"
+                    placeholder="Can-do statement…"
                   />
                   {!disabled && (
                     <button
@@ -541,7 +754,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                   onClick={() => updateSingleBlock(block.id, { goals: [...(block.goals || []), ''] })}
                   className="text-xs font-medium text-[#8A1F31] hover:underline inline-flex items-center gap-1 cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" /> Add learning goal
+                  <Plus className="w-3.5 h-3.5" /> Add learning goal (can-do statement)
                 </button>
               )}
             </div>
@@ -553,43 +766,67 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
       case 'slides':
       case 'file':
         return (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <input
-              type="text"
-              disabled={disabled}
-              value={block.title || ''}
-              onChange={(e) => updateSingleBlock(block.id, { title: e.target.value })}
-              placeholder="Title"
-              className="hq-input text-xs"
-            />
-            <input
-              type="url"
-              disabled={disabled}
-              value={block.url || ''}
-              onChange={(e) => updateSingleBlock(block.id, { url: e.target.value })}
-              placeholder={
-                block.type === 'video'
-                  ? 'YouTube or Google Drive video URL'
-                  : block.type === 'slides'
-                    ? 'Google Slides URL'
-                    : block.type === 'image'
-                      ? 'Image URL'
-                      : 'PDF or file download link'
-              }
-              className="hq-input text-xs"
-            />
-            <input
-              type="text"
-              disabled={disabled}
-              value={block.caption || ''}
-              onChange={(e) => updateSingleBlock(block.id, { caption: e.target.value })}
-              placeholder="Short instruction or caption for students"
-              className="hq-input text-xs sm:col-span-2"
-            />
+          <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <input
+                type="text"
+                disabled={disabled}
+                value={block.title || ''}
+                onChange={(e) => updateSingleBlock(block.id, { title: e.target.value })}
+                placeholder="Title"
+                className="hq-input text-xs"
+              />
+              <input
+                type="url"
+                disabled={disabled}
+                value={block.url || ''}
+                onChange={(e) => updateSingleBlock(block.id, { url: e.target.value })}
+                placeholder={
+                  block.type === 'video'
+                    ? 'YouTube or Google Drive video URL'
+                    : block.type === 'slides'
+                      ? 'Google Slides URL (or upload PDF/PPTX below)'
+                      : block.type === 'image'
+                        ? 'Image URL (or upload image below)'
+                        : 'PDF, DOCX or worksheet link (or upload file below)'
+                }
+                className="hq-input text-xs"
+              />
+              <input
+                type="text"
+                disabled={disabled}
+                value={block.caption || ''}
+                onChange={(e) => updateSingleBlock(block.id, { caption: e.target.value })}
+                placeholder="Short instruction or caption for students"
+                className="hq-input text-xs sm:col-span-2"
+              />
+            </div>
+
+            {block.type === 'slides' &&
+              renderFileAttachmentToolbar(
+                block,
+                '.pdf,.pptx,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                'Upload PDF or PPTX slides (max 20 MB)'
+              )}
+
+            {block.type === 'file' &&
+              renderFileAttachmentToolbar(
+                block,
+                '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,application/pdf,image/*',
+                'Upload PDF, DOCX or Image worksheet (max 20 MB)'
+              )}
+
+            {block.type === 'image' &&
+              renderFileAttachmentToolbar(
+                block,
+                'image/*',
+                'Upload Image (PNG, JPG, WEBP)'
+              )}
           </div>
         );
 
-      case 'audio':
+      case 'audio': {
+        const isRecordingThis = recordingBlockId === block.id;
         return (
           <div className="space-y-2.5">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -606,12 +843,12 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                 disabled={disabled}
                 value={block.url || ''}
                 onChange={(e) => updateSingleBlock(block.id, { url: e.target.value })}
-                placeholder="MP3 / audio link"
+                placeholder="MP3 / M4A link (or upload / record below)"
                 className="hq-input text-xs"
               />
               <select
                 disabled={disabled}
-                value={block.maxPlays ?? 2}
+                value={block.maxPlays ?? 0}
                 onChange={(e) => updateSingleBlock(block.id, { maxPlays: Number(e.target.value) })}
                 className="hq-input text-xs"
               >
@@ -621,6 +858,43 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                 <option value={3}>Max 3 plays</option>
               </select>
             </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {renderFileAttachmentToolbar(
+                block,
+                'audio/*,.mp3,.m4a,.wav,.ogg,.webm',
+                'Upload MP3 / M4A (max 20 MB)'
+              )}
+
+              {!disabled && (
+                <div className="pt-1">
+                  {!isRecordingThis ? (
+                    <button
+                      type="button"
+                      onClick={() => void startBrowserAudioRecording(block)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#8A1F31]/30 bg-[#FFF2EC] hover:bg-[#F9ECEE] text-xs font-semibold text-[#8A1F31] cursor-pointer transition-colors"
+                    >
+                      <Mic className="w-3.5 h-3.5" />
+                      <span>Record in browser</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={stopBrowserAudioRecording}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#C4342D] text-white text-xs font-semibold animate-pulse cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5" />
+                      <span>Stop &amp; save recording ({recordingSeconds}s)</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {block.url && (
+              <audio controls src={block.url} className="w-full h-9 mt-1" />
+            )}
+
             <textarea
               rows={2}
               disabled={disabled}
@@ -631,6 +905,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
             />
           </div>
         );
+      }
 
       case 'practice_website':
         return (
@@ -934,41 +1209,68 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
           </div>
         );
 
-      case 'quiz':
+      case 'quiz': {
+        const expectedPracCode = lesson.lessonCode ? `${lesson.lessonCode}-PRAC` : '';
+        const matchingPracQuiz = expectedPracCode
+          ? quizzes.find(
+              (q) =>
+                q.id.toUpperCase() === expectedPracCode.toUpperCase() ||
+                (q.lessonCode && `${q.lessonCode}-PRAC`.toUpperCase() === expectedPracCode.toUpperCase())
+            )
+          : undefined;
         return (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-center">
-            <input
-              type="text"
-              disabled={disabled}
-              value={block.title || ''}
-              onChange={(e) => updateSingleBlock(block.id, { title: e.target.value })}
-              placeholder="Quiz block label"
-              className="hq-input text-xs"
-            />
-            <select
-              disabled={disabled}
-              value={block.quizId || ''}
-              onChange={(e) => updateSingleBlock(block.id, { quizId: e.target.value })}
-              className="hq-input text-xs sm:col-span-2"
-            >
-              <option value="">Pick a quiz from Quiz Builder…</option>
-              {quizzes.map((q) => (
-                <option key={q.id} value={q.id}>
-                  [{q.levelId} U{q.unitNumber}] {q.title} ({q.questions.length} Qs · {q.mode || 'practice'})
-                </option>
-              ))}
-            </select>
-            {block.quizId && onSelectQuizToOpen && (
-              <button
-                type="button"
-                onClick={() => onSelectQuizToOpen(block.quizId!)}
-                className="text-xs font-medium text-[#8A1F31] hover:underline inline-flex items-center gap-1 cursor-pointer"
+          <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-center">
+              <input
+                type="text"
+                disabled={disabled}
+                value={block.title || ''}
+                onChange={(e) => updateSingleBlock(block.id, { title: e.target.value })}
+                placeholder="Practice set / Quiz block label"
+                className="hq-input text-xs"
+              />
+              <select
+                disabled={disabled}
+                value={block.quizId || ''}
+                onChange={(e) => updateSingleBlock(block.id, { quizId: e.target.value })}
+                className="hq-input text-xs sm:col-span-2"
               >
-                <ExternalLink className="w-3.5 h-3.5" /> Open linked quiz
-              </button>
-            )}
+                <option value="">Pick a practice set or quiz…</option>
+                {quizzes.map((q) => (
+                  <option key={q.id} value={q.id}>
+                    [{q.levelId} U{q.unitNumber}] {q.title} ({q.questions.length} Qs · {q.mode || 'practice'})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              {!disabled && matchingPracQuiz && block.quizId !== matchingPracQuiz.id && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSingleBlock(block.id, {
+                      quizId: matchingPracQuiz.id,
+                      title: block.title || matchingPracQuiz.title,
+                    })
+                  }
+                  className="text-xs font-semibold text-[#2E8B57] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" /> Auto-link {matchingPracQuiz.id}
+                </button>
+              )}
+              {block.quizId && onSelectQuizToOpen && (
+                <button
+                  type="button"
+                  onClick={() => onSelectQuizToOpen(block.quizId!)}
+                  className="text-xs font-medium text-[#8A1F31] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Open linked practice set / quiz
+                </button>
+              )}
+            </div>
           </div>
         );
+      }
 
       case 'assignment':
         return (
@@ -979,7 +1281,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                 disabled={disabled}
                 value={block.title || ''}
                 onChange={(e) => updateSingleBlock(block.id, { title: e.target.value })}
-                placeholder="Assignment title"
+                placeholder="Homework / Writing task title"
                 className="hq-input text-xs sm:col-span-2 font-semibold"
               />
               <select
@@ -992,7 +1294,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                 }
                 className="hq-input text-xs"
               >
-                <option value="writing">Writing submission</option>
+                <option value="writing">Writing task (→ Marking Queue)</option>
                 <option value="speaking">Speaking voice-note</option>
                 <option value="file_link">File / link submission</option>
               </select>
@@ -1012,10 +1314,10 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
               disabled={disabled}
               value={block.text || ''}
               onChange={(e) => updateSingleBlock(block.id, { text: e.target.value })}
-              placeholder="Clear instructions for the student…"
+              placeholder="Clear homework instructions for the student…"
               className="hq-input text-xs"
             />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <input
                 type="text"
                 disabled={disabled}
@@ -1024,6 +1326,16 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                 placeholder="Word limit or duration (e.g. 160-200 words)"
                 className="hq-input text-xs"
               />
+              <div>
+                <input
+                  type="date"
+                  disabled={disabled}
+                  value={(block.dueDateIso || '').slice(0, 10)}
+                  onChange={(e) => updateSingleBlock(block.id, { dueDateIso: e.target.value })}
+                  className="hq-input text-xs"
+                  title="Homework due date"
+                />
+              </div>
               <select
                 disabled={disabled}
                 value={block.rubricId || ''}
@@ -1111,7 +1423,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
           <div className="space-y-1.5">
             <div className="text-[11px] font-medium text-[#8F5B14] dark:text-[#FFD23F] flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5" />
-              Visible to teachers &amp; owner only — hidden from student view and previews.
+              Visible to teachers &amp; owner only — stored in staff-only teacher notes and never sent to students.
             </div>
             <textarea
               rows={2}
@@ -1145,6 +1457,9 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
             const meta = LESSON_BLOCK_CATALOG.find((c) => c.type === block.type);
             const isSelected = selectedBlockId === block.id;
             const isTeacherOnly = block.type === 'teacher_note';
+            const visWindow: BlockVisibilityWindow = block.visibilityWindow || 'always';
+            const assignTarget: BlockAssignTarget = block.assignTo || 'all_students';
+
             return (
               <React.Fragment key={block.id}>
                 <div
@@ -1163,11 +1478,13 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                   className={`rounded-2xl border p-3.5 transition-colors ${
                     isTeacherOnly
                       ? 'bg-[#FFFDF5] dark:bg-[#241E18] border-[#EED9A7] dark:border-[#4F4024]'
-                      : 'bg-white dark:bg-[#1F1A1D] border-[#EFE5E3] dark:border-[#2E272B]'
+                      : visWindow === 'hidden'
+                        ? 'bg-[#FAF5F4]/70 dark:bg-[#181417] border-dashed border-[#D5C5C0] dark:border-[#3A3236]'
+                        : 'bg-white dark:bg-[#1F1A1D] border-[#EFE5E3] dark:border-[#2E272B]'
                   } ${isSelected ? 'ring-2 ring-[#8A1F31]/25 border-[#8A1F31]/50' : ''}`}
                 >
                   {/* Block Toolbar */}
-                  <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-[#F4ECEA] dark:border-[#2A2327]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-[#F4ECEA] dark:border-[#2A2327]">
                     <div className="flex items-center gap-2 min-w-0">
                       {!readOnly && (
                         <span
@@ -1189,57 +1506,158 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                         </span>
                       )}
                     </div>
-                    {!readOnly && (
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            moveBlock(index, index - 1);
-                          }}
-                          disabled={index === 0}
-                          title="Move up"
-                          className="p-1 rounded-md text-[#6E6468] hover:bg-[#FAF5F4] disabled:opacity-35 cursor-pointer"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            moveBlock(index, index + 1);
-                          }}
-                          disabled={index === blocks.length - 1}
-                          title="Move down"
-                          className="p-1 rounded-md text-[#6E6468] hover:bg-[#FAF5F4] disabled:opacity-35 cursor-pointer"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            duplicateBlock(index);
-                          }}
-                          title="Duplicate block (Ctrl+D)"
-                          className="p-1 rounded-md text-[#6E6468] hover:bg-[#FAF5F4] cursor-pointer"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            deleteBlock(index);
-                          }}
-                          title="Delete block"
-                          className="p-1 rounded-md text-[#6E6468] hover:text-[#C4342D] hover:bg-[#FCEBEA] cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {/* B2: Per-block visibility window selector */}
+                      {!isTeacherOnly && (
+                        <div className="inline-flex items-center gap-1">
+                          {visWindow === 'hidden' ? (
+                            <EyeOff className="w-3.5 h-3.5 text-[#C4342D]" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5 text-[#6E6468]" />
+                          )}
+                          <select
+                            disabled={readOnly}
+                            value={visWindow}
+                            onChange={(e) =>
+                              updateSingleBlock(block.id, {
+                                visibilityWindow: e.target.value as BlockVisibilityWindow,
+                              })
+                            }
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-[11px] rounded-lg border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] px-2 py-1 text-[#4E464A] dark:text-[#D5CBD0]"
+                            title="When students can see this block relative to session time"
+                          >
+                            <option value="always">{VISIBILITY_WINDOW_LABELS.always}</option>
+                            <option value="before_class">{VISIBILITY_WINDOW_LABELS.before_class}</option>
+                            <option value="during_class">{VISIBILITY_WINDOW_LABELS.during_class}</option>
+                            <option value="after_class">{VISIBILITY_WINDOW_LABELS.after_class}</option>
+                            <option value="hidden">{VISIBILITY_WINDOW_LABELS.hidden}</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {/* B4: Per-student assignment selector (when editing a class lesson) */}
+                      {!isTeacherOnly && classStudents && classStudents.length > 0 && (
+                        <div className="inline-flex items-center gap-1">
+                          <Users className="w-3.5 h-3.5 text-[#8A1F31]" />
+                          <select
+                            disabled={readOnly}
+                            value={assignTarget}
+                            onChange={(e) =>
+                              updateSingleBlock(block.id, {
+                                assignTo: e.target.value as BlockAssignTarget,
+                                assignedStudentIds:
+                                  e.target.value === 'chosen_students'
+                                    ? block.assignedStudentIds || []
+                                    : undefined,
+                              })
+                            }
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-[11px] rounded-lg border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] px-2 py-1 text-[#4E464A] dark:text-[#D5CBD0]"
+                            title="Assign to all students in class or chosen students only"
+                          >
+                            <option value="all_students">All students in this class</option>
+                            <option value="chosen_students">Chosen students only</option>
+                          </select>
+                        </div>
+                      )}
+
+                      {!readOnly && (
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              moveBlock(index, index - 1);
+                            }}
+                            disabled={index === 0}
+                            title="Move up"
+                            className="p-1 rounded-md text-[#6E6468] hover:bg-[#FAF5F4] disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              moveBlock(index, index + 1);
+                            }}
+                            disabled={index === blocks.length - 1}
+                            title="Move down"
+                            className="p-1 rounded-md text-[#6E6468] hover:bg-[#FAF5F4] disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              duplicateBlock(index);
+                            }}
+                            title="Duplicate block (Ctrl+D)"
+                            className="p-1 rounded-md text-[#6E6468] hover:bg-[#FAF5F4] cursor-pointer"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteBlock(index);
+                            }}
+                            title="Delete block"
+                            className="p-1 rounded-md text-[#6E6468] hover:text-[#C4342D] hover:bg-[#FCEBEA] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* B4: Student checkboxes when assignTo === 'chosen_students' */}
+                  {!isTeacherOnly &&
+                    classStudents &&
+                    classStudents.length > 0 &&
+                    assignTarget === 'chosen_students' && (
+                      <div className="mb-3 p-2.5 rounded-xl bg-[#FFF2EC]/60 dark:bg-[#241B1E] border border-[#8A1F31]/20 space-y-1.5">
+                        <div className="text-[11px] font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
+                          Choose which students in this class can see this block (other students will never see it):
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {classStudents.map((stu) => {
+                            const checked = (block.assignedStudentIds || []).includes(stu.uid);
+                            return (
+                              <label
+                                key={stu.uid}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                  checked
+                                    ? 'bg-[#8A1F31] text-white border-[#8A1F31]'
+                                    : 'bg-white dark:bg-[#1F1A1D] text-[#1F1A1C] dark:text-[#F4EDEF] border-[#EFE5E3] dark:border-[#2E272B]'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={readOnly}
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const cur = new Set(block.assignedStudentIds || []);
+                                    if (e.target.checked) cur.add(stu.uid);
+                                    else cur.delete(stu.uid);
+                                    updateSingleBlock(block.id, {
+                                      assignedStudentIds: Array.from(cur),
+                                    });
+                                  }}
+                                  className="sr-only"
+                                />
+                                <span>{stu.displayName || stu.email}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
-                  </div>
 
                   {renderBlockFields(block)}
                 </div>
@@ -1255,39 +1673,65 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
 
 // ==========================================
 // Student-Facing Lesson Renderer (Preview as Student & Student Class Portal)
-// Strictly hides all teacher_note blocks!
+// Strictly hides all teacher_note blocks and enforces visibilityWindow & per-student assignment!
 // ==========================================
 
 interface LessonBlockStudentViewProps {
   lesson: ContentLessonDoc;
   quizzes: Quiz[];
   studentName: string;
+  studentUid?: string;
+  studentTimeZone?: string;
+  schoolTimeZone?: string;
+  session?: ClassSession;
+  sessionStage?: 'before_class' | 'during_class' | 'after_class';
+  sessionStartTimeUtc?: string;
+  sessionDateIso?: string;
+  sessionStartTimeMmt?: string;
   classNameLabel?: string;
   allowedDomains?: string[];
   deviceFrame?: 'desktop' | 'phone';
   isPreview?: boolean;
+  existingSubmissions?: Submission[];
   onLaunchQuiz?: (quiz: Quiz) => void;
   onPracticeProgress?: (payload: PracticeUnitMessage) => Promise<UnitProgress | null>;
   onAddDiscussionReply?: (blockId: string, body: string) => Promise<void>;
+  onSubmitHomework?: (
+    block: LessonBlock,
+    submission: { content: string; attachmentUrl?: string }
+  ) => Promise<void>;
 }
 
 export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
   lesson,
   quizzes,
   studentName,
+  studentUid,
+  studentTimeZone = 'Asia/Yangon',
+  session,
+  sessionStage = 'during_class',
+  sessionStartTimeUtc,
+  sessionDateIso,
+  sessionStartTimeMmt,
   classNameLabel = 'Heinfinity Class',
   allowedDomains = [],
   deviceFrame = 'desktop',
   isPreview = false,
+  existingSubmissions = [],
   onLaunchQuiz,
   onPracticeProgress,
   onAddDiscussionReply,
+  onSubmitHomework,
 }) => {
   const [flippedCards, setFlippedCards] = useState<Record<string, boolean>>({});
   const [audioPlays, setAudioPlays] = useState<Record<string, number>>({});
   const [discussionDrafts, setDiscussionDrafts] = useState<Record<string, string>>({});
   const [localReplies, setLocalReplies] = useState<Record<string, { authorName: string; body: string; createdAt: string }[]>>({});
   const [practiceSavedBanner, setPracticeSavedBanner] = useState<string | null>(null);
+  const [homeworkTextMap, setHomeworkTextMap] = useState<Record<string, string>>({});
+  const [homeworkLinkMap, setHomeworkLinkMap] = useState<Record<string, string>>({});
+  const [submittingHomeworkId, setSubmittingHomeworkId] = useState<string | null>(null);
+  const [submittedHomeworkBannerMap, setSubmittedHomeworkBannerMap] = useState<Record<string, string>>({});
   const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
 
   // Wire existing postMessage bridge for any Practice Website blocks inside the lesson
@@ -1340,8 +1784,37 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
     return () => window.removeEventListener('message', onMessage);
   }, [lesson.blocks, allowedDomains, studentName, classNameLabel, isPreview, onPracticeProgress]);
 
-  // SECURITY: Never render teacher_note blocks to students or in student preview
-  const studentBlocks = (lesson.blocks || []).filter((b) => b.type !== 'teacher_note');
+  // Evaluate visibility & student assignment for each block
+  const effectiveSessionForEval: ClassSession | null =
+    session ||
+    (sessionDateIso
+      ? ({
+          id: 'preview_sess',
+          classId: '',
+          className: classNameLabel,
+          levelId: lesson.levelId,
+          teacherIds: [],
+          studentIds: [],
+          date: sessionDateIso,
+          startTimeMmt: sessionStartTimeMmt || '19:00',
+          endTimeMmt: '20:30',
+          startAtUtc: sessionStartTimeUtc,
+          durationHours: 1.5,
+          topic: lesson.title,
+          status: 'Scheduled',
+        } as ClassSession)
+      : null);
+
+  const evaluatedBlocks = (lesson.blocks || []).map((block) => ({
+    block,
+    evalResult: evaluateBlockVisibilityForStudent({
+      block,
+      session: effectiveSessionForEval,
+      studentUid: studentUid || '',
+      studentTimeZone,
+      simulatedStage: sessionStage,
+    }),
+  }));
 
   const containerClass =
     deviceFrame === 'phone'
@@ -1352,6 +1825,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
     <div className={containerClass}>
       <div className="space-y-1 pb-4 border-b border-[#EFE5E3] dark:border-[#2E272B]">
         <div className="text-xs text-[#6E6468] dark:text-[#A99EA2]">
+          {lesson.lessonCode ? `${lesson.lessonCode} · ` : ''}
           {lesson.levelId} · Unit {lesson.unitNumber} · {lesson.skill}
           {lesson.dueAt ? ` · Due ${lesson.dueAt.replace('T', ' ')} MMT` : ''}
         </div>
@@ -1371,7 +1845,33 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
       )}
 
       <div className="space-y-5 mt-4">
-        {studentBlocks.map((block) => {
+        {evaluatedBlocks.map(({ block, evalResult }) => {
+          if (!evalResult.visibleNow) {
+            if (evalResult.assignedToStudent && evalResult.lockedMessage) {
+              return (
+                <div
+                  key={block.id}
+                  className="rounded-2xl border border-dashed border-[#DECFC9] dark:border-[#3A3236] bg-[#FAF5F4]/80 dark:bg-[#181417] p-4 flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="w-8 h-8 rounded-xl bg-[#FFF2EC] dark:bg-[#2A1D21] text-[#8A1F31] flex items-center justify-center shrink-0">
+                      <Clock className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <div className="text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                        {block.title || 'Scheduled lesson activity'}
+                      </div>
+                      <div className="text-xs text-[#8A1F31] dark:text-[#FF8FA3] font-medium mt-0.5">
+                        {evalResult.lockedMessage}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+            return null;
+          }
+
           switch (block.type) {
             case 'heading':
               return (
@@ -1428,11 +1928,11 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       src={block.url}
                       alt={block.title || 'Lesson visual'}
                       referrerPolicy="no-referrer"
-                      className="w-full max-h-[380px] object-cover rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B]"
+                      className="w-full max-h-[420px] object-contain rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D]"
                     />
                   ) : (
                     <div className="rounded-2xl border border-dashed border-[#DECFC9] p-6 text-center text-xs text-[#6E6468]">
-                      Image link not added yet
+                      Image not added yet
                     </div>
                   )}
                   {(block.title || block.caption) && (
@@ -1515,57 +2015,139 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       />
                     )
                   ) : (
-                    <p className="text-xs text-[#6E6468]">Add an audio URL to enable playback.</p>
+                    <p className="text-xs text-[#6E6468]">Audio clip not added yet.</p>
                   )}
                 </div>
               );
             }
 
             case 'slides': {
+              const urlLower = (block.url || '').toLowerCase();
+              const isPdf =
+                block.fileMimeType === 'application/pdf' ||
+                (block.fileName || '').toLowerCase().endsWith('.pdf') ||
+                urlLower.endsWith('.pdf') ||
+                urlLower.startsWith('data:application/pdf');
+              const isPptx =
+                (block.fileName || '').toLowerCase().endsWith('.pptx') ||
+                urlLower.includes('.pptx');
               const { canEmbed, embedUrl } = getEmbedUrl('Slides', block.url || '');
+
               return (
                 <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] overflow-hidden">
-                  <div className="px-4 py-2.5 border-b border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between">
+                  <div className="px-4 py-2.5 border-b border-[#EFE5E3] dark:border-[#2E272B] flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-semibold flex items-center gap-2">
                       <Presentation className="w-4 h-4 text-[#8A1F31]" />
-                      {block.title || 'Google Slides'}
+                      {block.title || 'Lesson Slides'}
+                      {block.fileSizeBytes ? (
+                        <span className="text-xs font-normal text-[#6E6468]">
+                          ({formatFileSize(block.fileSizeBytes)})
+                        </span>
+                      ) : null}
                     </span>
                     {block.url && (
-                      <a href={block.url} target="_blank" rel="noopener noreferrer" className="text-xs text-[#8A1F31] hover:underline">
-                        Open slides
+                      <a
+                        href={block.url}
+                        download={block.fileName || true}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs font-medium text-[#8A1F31] hover:underline inline-flex items-center gap-1"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        {isPptx ? 'Download PPTX slides' : 'Open / Download'}
                       </a>
                     )}
                   </div>
-                  {canEmbed && embedUrl ? (
-                    <iframe src={embedUrl} title={block.title || 'Slides'} className="w-full aspect-video border-0" allowFullScreen />
+                  {isPdf && block.url ? (
+                    <iframe
+                      src={block.url}
+                      title={block.title || 'PDF Slides'}
+                      className="w-full h-[480px] border-0 bg-white"
+                    />
+                  ) : canEmbed && embedUrl ? (
+                    <iframe
+                      src={embedUrl}
+                      title={block.title || 'Slides'}
+                      className="w-full aspect-video border-0"
+                      allowFullScreen
+                    />
                   ) : (
-                    <div className="p-4 text-xs text-[#6E6468]">{block.caption || 'Google Slides link ready.'}</div>
+                    <div className="p-4 text-xs text-[#6E6468] flex flex-wrap items-center justify-between gap-2">
+                      <span>{block.caption || (isPptx ? 'PowerPoint presentation ready for download.' : 'Slides link ready.')}</span>
+                      {block.url && (
+                        <a
+                          href={block.url}
+                          download={block.fileName || true}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hq-btn-secondary text-xs"
+                        >
+                          <Download className="w-3.5 h-3.5" /> Download slides
+                        </a>
+                      )}
+                    </div>
                   )}
                 </div>
               );
             }
 
-            case 'file':
+            case 'file': {
+              const urlLower = (block.url || '').toLowerCase();
+              const isPdf =
+                block.fileMimeType === 'application/pdf' ||
+                (block.fileName || '').toLowerCase().endsWith('.pdf') ||
+                urlLower.endsWith('.pdf') ||
+                urlLower.startsWith('data:application/pdf');
+              const isImage =
+                (block.fileMimeType || '').startsWith('image/') ||
+                /\.(png|jpg|jpeg|webp)$/i.test(block.fileName || block.url || '');
+
               return (
-                <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-4 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                      {block.title || 'Worksheet PDF'}
+                <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] overflow-hidden">
+                  <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-[#8A1F31]" />
+                        <span>{block.title || block.fileName || 'Worksheet & Handout'}</span>
+                        {block.fileSizeBytes ? (
+                          <span className="text-xs font-normal text-[#6E6468]">
+                            ({formatFileSize(block.fileSizeBytes)})
+                          </span>
+                        ) : null}
+                      </div>
+                      {block.caption && <p className="text-xs text-[#6E6468] mt-0.5">{block.caption}</p>}
                     </div>
-                    {block.caption && <p className="text-xs text-[#6E6468] mt-0.5">{block.caption}</p>}
+                    {block.url && (
+                      <a
+                        href={block.url}
+                        download={block.fileName || true}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="hq-btn-secondary text-xs shrink-0"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Download / View
+                      </a>
+                    )}
                   </div>
-                  {block.url && (
-                    <a
-                      href={block.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="hq-btn-secondary text-xs shrink-0"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" /> Open file
-                    </a>
+                  {isPdf && block.url && (
+                    <iframe
+                      src={block.url}
+                      title={block.title || 'Worksheet PDF'}
+                      className="w-full h-[440px] border-t border-[#EFE5E3] dark:border-[#2E272B] bg-white"
+                    />
+                  )}
+                  {isImage && block.url && (
+                    <div className="p-3 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+                      <img
+                        src={block.url}
+                        alt={block.title || 'Worksheet'}
+                        className="max-h-[400px] mx-auto rounded-xl object-contain"
+                      />
+                    </div>
                   )}
                 </div>
               );
+            }
 
             case 'practice_website':
               return (
@@ -1730,51 +2312,159 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
               );
 
             case 'quiz': {
-              const linkedQuiz = quizzes.find((q) => q.id === block.quizId);
+              const linkedQuiz =
+                quizzes.find((q) => q.id === block.quizId) ||
+                (lesson.lessonCode
+                  ? quizzes.find(
+                      (q) =>
+                        q.id.toUpperCase() === `${lesson.lessonCode}-PRAC`.toUpperCase() ||
+                        q.lessonCode?.toUpperCase() === lesson.lessonCode?.toUpperCase()
+                    )
+                  : undefined);
               return (
                 <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                      {block.title || linkedQuiz?.title || 'Lesson Quiz'}
+                    <div className="text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-[#2E8B57]" />
+                      {block.title || linkedQuiz?.title || 'Lesson Practice Set'}
                     </div>
                     <div className="text-xs text-[#6E6468] mt-0.5">
                       {linkedQuiz
-                        ? `${linkedQuiz.questions.length} questions · ${linkedQuiz.maxScore} points · ${linkedQuiz.mode === 'test' ? 'Test' : 'Practice'}`
-                        : 'Select a quiz in the editor to connect it here.'}
+                        ? `${linkedQuiz.questions.length} questions · ${linkedQuiz.maxScore} points · ${linkedQuiz.mode === 'test' ? 'Test' : 'Interactive Practice'}`
+                        : 'Practice set linked to this lesson.'}
                     </div>
                   </div>
                   {linkedQuiz && onLaunchQuiz && (
                     <button
                       type="button"
                       onClick={() => onLaunchQuiz(linkedQuiz)}
-                      className="hq-btn-primary text-xs"
+                      className="hq-btn-primary text-xs cursor-pointer"
                     >
-                      <Play className="w-3.5 h-3.5" /> Start quiz
+                      <Play className="w-3.5 h-3.5" /> Start practice
                     </button>
                   )}
                 </div>
               );
             }
 
-            case 'assignment':
+            case 'assignment': {
+              const existingSub = existingSubmissions.find(
+                (s) =>
+                  s.title === (block.title || `${lesson.lessonCode || ''} Homework`.trim()) ||
+                  (lesson.lessonCode && (s.title || '').includes(lesson.lessonCode))
+              );
+              const hwBanner = submittedHomeworkBannerMap[block.id];
+
               return (
-                <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-4 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] flex items-center gap-2">
                       <PenTool className="w-4 h-4 text-[#8A1F31]" />
-                      {block.title || 'Assignment'}
+                      {block.title || 'Homework & Writing Task'}
                     </div>
-                    <span className="text-xs text-[#6E6468] tabular-nums">
-                      {block.assignmentMode === 'speaking' ? 'Speaking' : block.assignmentMode === 'file_link' ? 'File / link' : 'Writing'}
-                      {block.points ? ` · ${block.points} pts` : ''}
-                    </span>
+                    <div className="flex items-center gap-2 text-xs text-[#6E6468] tabular-nums">
+                      {block.dueDateIso && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FFF2EC] text-[#8A1F31] font-medium">
+                          <Calendar className="w-3 h-3" /> Due {block.dueDateIso}
+                        </span>
+                      )}
+                      <span>
+                        {block.assignmentMode === 'speaking'
+                          ? 'Speaking'
+                          : block.assignmentMode === 'file_link'
+                          ? 'File / link'
+                          : 'Writing'}
+                        {block.points ? ` · ${block.points} pts` : ''}
+                      </span>
+                    </div>
                   </div>
+
                   {block.text && <p className="text-sm text-[#4E464A] dark:text-[#D5CBD0]">{block.text}</p>}
                   {block.wordLimit && (
                     <div className="text-xs text-[#6E6468]">Target length: {block.wordLimit}</div>
                   )}
+
+                  {existingSub ? (
+                    <div className="p-3 rounded-xl bg-[#EEF7F1] dark:bg-[#1E633D]/20 border border-[#2E8B57]/30 space-y-1">
+                      <div className="text-xs font-semibold text-[#1E633D] dark:text-[#7BE0A8] flex items-center justify-between">
+                        <span>Status: {existingSub.status}</span>
+                        {typeof existingSub.score === 'number' && (
+                          <span>
+                            Score: {existingSub.score}/{existingSub.maxScore}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#4E464A] dark:text-[#D5CBD0] line-clamp-3">
+                        {existingSub.contentText}
+                      </p>
+                      {existingSub.approvedFeedback && (
+                        <p className="text-xs text-[#8A1F31] dark:text-[#FF8FA3] pt-1 border-t border-[#2E8B57]/20">
+                          Teacher feedback: {existingSub.approvedFeedback}
+                        </p>
+                      )}
+                    </div>
+                  ) : onSubmitHomework && !isPreview ? (
+                    <div className="space-y-2 pt-2 border-t border-[#F4ECEA] dark:border-[#2E272B]">
+                      <textarea
+                        rows={4}
+                        value={homeworkTextMap[block.id] || ''}
+                        onChange={(e) =>
+                          setHomeworkTextMap((prev) => ({ ...prev, [block.id]: e.target.value }))
+                        }
+                        placeholder="Write your homework response here…"
+                        className="hq-input text-xs"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <input
+                          type="url"
+                          value={homeworkLinkMap[block.id] || ''}
+                          onChange={(e) =>
+                            setHomeworkLinkMap((prev) => ({ ...prev, [block.id]: e.target.value }))
+                          }
+                          placeholder="Optional Google Drive / audio / file link…"
+                          className="hq-input text-xs max-w-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={submittingHomeworkId === block.id || !(homeworkTextMap[block.id] || '').trim()}
+                          onClick={async () => {
+                            const content = (homeworkTextMap[block.id] || '').trim();
+                            if (!content) return;
+                            setSubmittingHomeworkId(block.id);
+                            try {
+                              await onSubmitHomework(block, {
+                                content,
+                                attachmentUrl: (homeworkLinkMap[block.id] || '').trim() || undefined,
+                              });
+                              setHomeworkTextMap((prev) => ({ ...prev, [block.id]: '' }));
+                              setHomeworkLinkMap((prev) => ({ ...prev, [block.id]: '' }));
+                              setSubmittedHomeworkBannerMap((prev) => ({
+                                ...prev,
+                                [block.id]: 'Submitted to Teacher Marking Queue!',
+                              }));
+                            } finally {
+                              setSubmittingHomeworkId(null);
+                            }
+                          }}
+                          className="hq-btn-primary text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>
+                            {submittingHomeworkId === block.id ? 'Submitting…' : 'Submit homework'}
+                          </span>
+                        </button>
+                      </div>
+                      {hwBanner && (
+                        <div className="text-xs font-medium text-[#2E8B57] flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{hwBanner}</span>
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
               );
+            }
 
             case 'discussion': {
               const replies = [...(block.discussionReplies || []), ...(localReplies[block.id] || [])];
@@ -1867,3 +2557,4 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
     </div>
   );
 };
+

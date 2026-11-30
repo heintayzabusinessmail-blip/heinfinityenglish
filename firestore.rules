@@ -127,7 +127,8 @@ service cloud.firestore {
           'ageGroup', 'isVolunteer', 'trustedTeacher', 'hourlyRateMmk', 'linkedStudentId',
           'guardianUid', 'referralCode', 'joinedWithCode', 'levelHistory', 'activeLevelIds',
           'teacherTitle', 'bio', 'credentials', 'languages', 'availableTrialTimes',
-          'privateNotes', 'notes', 'customFields', 'status', 'createdAt', 'updatedAt'
+          'privateNotes', 'notes', 'customFields', 'guideProgress', 'completedLessonIds',
+          'privacyNoticeAccepted', 'teacherAlertSettings', 'status', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && isValidString(data.email, 3, 200)
@@ -161,6 +162,10 @@ service cloud.firestore {
         && isOptionalString(data, 'privateNotes', 2000)
         && isOptionalString(data, 'notes', 2000)
         && (!('customFields' in data) || data.customFields is map)
+        && (!('guideProgress' in data) || data.guideProgress is map)
+        && (!('completedLessonIds' in data) || isBoundedStringList(data.completedLessonIds, 500))
+        && isOptionalBool(data, 'privacyNoticeAccepted')
+        && (!('teacherAlertSettings' in data) || data.teacherAlertSettings is map)
         && data.createdAt is string && data.createdAt.size() <= 40
         && data.updatedAt is string && data.updatedAt.size() <= 40;
     }
@@ -225,7 +230,7 @@ service cloud.firestore {
           'waitlistEnabled', 'leaderboardEnabled', 'coverColor', 'pricePlanId', 'priceMmk',
           'priceBillingMode', 'discountLabel', 'topics', 'customFields', 'scheduleDays',
           'scheduleTimeMmt', 'createdInTimeZone', 'durationMinutes', 'startDate', 'endDate',
-          'durationPreset', 'lessonPlanMode', 'selectedLessonCodes',
+          'durationPreset', 'lessonPlanMode', 'classLessonMode', 'notifyStudentsOnLessonUpdate', 'selectedLessonCodes',
           'meetingUrl', 'joinCode', 'joinCodeActive', 'joinCodeExpiresAt',
           'lessonNotes', 'defaultReleaseMode', 'defaultSpeakingMode',
           'includeOptionalLessons', 'linkedPracticeSetIds', 'lessonSchedule',
@@ -259,6 +264,8 @@ service cloud.firestore {
         && isValidString(data.endDate, 4, 20)
         && (!('durationPreset' in data) || data.durationPreset in ['1m', '2m', '3m', '6m', 'custom'])
         && (!('lessonPlanMode' in data) || data.lessonPlanMode in ['empower_order', 'flexible', 'no_lesson_link'])
+        && (!('classLessonMode' in data) || data.classLessonMode in ['master_auto_sync', 'customised_per_class', 'teacher_prepared_only'])
+        && isOptionalBool(data, 'notifyStudentsOnLessonUpdate')
         && (!('selectedLessonCodes' in data) || isBoundedStringList(data.selectedLessonCodes, 150))
         && isOptionalString(data, 'meetingUrl', 500)
         && isValidCode(data.joinCode)
@@ -536,7 +543,8 @@ service cloud.firestore {
           'telegramAdminHandle', 'includeOwnerInPayroll', 'developerDemoEnabled',
           'overrides', 'myanmarDigits', 'testimonials', 'faqs', 'holidays',
           'placementQuestions', 'privacyPolicy', 'termsOfService', 'landingConfig',
-          'empowerStructure', 'lessonPractice', 'b2UnitBank', 'updatedAt'
+          'empowerStructure', 'lessonPractice', 'b2UnitBank', 'activityRetentionDays',
+          'roleGuides', 'updatedAt'
         ])
         && isOptionalString(data, 'schoolName', 120)
         && isOptionalString(data, 'tagline', 120)
@@ -571,6 +579,8 @@ service cloud.firestore {
         && (!('empowerStructure' in data) || data.empowerStructure is map)
         && (!('lessonPractice' in data) || data.lessonPractice is map)
         && (!('b2UnitBank' in data) || data.b2UnitBank is map)
+        && isOptionalNumber(data, 'activityRetentionDays')
+        && (!('roleGuides' in data) || data.roleGuides is map)
         && isOptionalString(data, 'updatedAt', 40);
     }
 
@@ -1277,7 +1287,8 @@ service cloud.firestore {
           'items', 'subtotalMmk', 'discountMmk', 'discountLabel', 'couponCode',
           'creditAppliedMmk', 'totalMmk', 'paidAmountMmk', 'dueDate', 'status',
           'latestPaymentId', 'receiptNumber', 'paidAt', 'notes', 'createdBy',
-          'createdAt', 'updatedAt'
+          'recordedByRole', 'recordedByName', 'receiptVoided', 'voidReason',
+          'voidedAt', 'voidedBy', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidString(data.invoiceNumber, 4, 40)
@@ -1308,6 +1319,12 @@ service cloud.firestore {
         && isOptionalString(data, 'paidAt', 40)
         && isOptionalString(data, 'notes', 1000)
         && isOptionalString(data, 'createdBy', 128)
+        && (!('recordedByRole' in data) || data.recordedByRole in ['owner', 'admin', 'staff', 'student'])
+        && isOptionalString(data, 'recordedByName', 120)
+        && isOptionalBool(data, 'receiptVoided')
+        && isOptionalString(data, 'voidReason', 600)
+        && isOptionalString(data, 'voidedAt', 40)
+        && isOptionalString(data, 'voidedBy', 128)
         && isValidString(data.createdAt, 1, 40)
         && isValidString(data.updatedAt, 1, 40);
     }
@@ -1320,9 +1337,11 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'invoiceId', 'invoiceNumber', 'enrollmentId', 'studentId',
           'studentName', 'guardianUid', 'className', 'levelId', 'method',
-          'amountMmk', 'transactionId', 'paymentDate', 'proofUrl', 'note',
-          'status', 'rejectionReason', 'receiptNumber', 'verifiedBy',
-          'verifiedAt', 'gatewayProvider', 'gatewayRef', 'createdAt'
+          'amountMmk', 'transactionId', 'paymentDate', 'proofUrl', 'proofUrls',
+          'studentProofUrls', 'note', 'status', 'source', 'recordedBy',
+          'recordedByName', 'rejectionReason', 'receiptNumber', 'verifiedBy',
+          'verifiedAt', 'voidReason', 'voidedBy', 'voidedAt',
+          'gatewayProvider', 'gatewayRef', 'createdAt'
         ])
         && isValidId(data.id)
         && isValidId(data.invoiceId)
@@ -1335,15 +1354,23 @@ service cloud.firestore {
         && isOptionalString(data, 'levelId', 32)
         && isValidString(data.method, 1, 60)
         && data.amountMmk is number && data.amountMmk > 0
-        && isValidString(data.transactionId, 1, 120)
+        && data.transactionId is string && data.transactionId.size() <= 120
         && isValidString(data.paymentDate, 4, 20)
         && isOptionalString(data, 'proofUrl', 200000)
+        && (!('proofUrls' in data) || (data.proofUrls is list && data.proofUrls.size() <= 10 && (data.proofUrls.size() == 0 || data.proofUrls[0] is string)))
+        && (!('studentProofUrls' in data) || (data.studentProofUrls is list && data.studentProofUrls.size() <= 10 && (data.studentProofUrls.size() == 0 || data.studentProofUrls[0] is string)))
         && isOptionalString(data, 'note', 600)
-        && data.status in ['Pending', 'Verified', 'Rejected']
+        && data.status in ['Pending', 'Verified', 'Rejected', 'Voided']
+        && (!('source' in data) || data.source in ['student', 'staff'])
+        && isOptionalString(data, 'recordedBy', 128)
+        && isOptionalString(data, 'recordedByName', 120)
         && isOptionalString(data, 'rejectionReason', 600)
         && isOptionalString(data, 'receiptNumber', 40)
         && isOptionalString(data, 'verifiedBy', 128)
         && isOptionalString(data, 'verifiedAt', 40)
+        && isOptionalString(data, 'voidReason', 600)
+        && isOptionalString(data, 'voidedBy', 128)
+        && isOptionalString(data, 'voidedAt', 40)
         && isOptionalString(data, 'gatewayProvider', 40)
         && isOptionalString(data, 'gatewayRef', 128)
         && isValidString(data.createdAt, 1, 40);
@@ -1768,7 +1795,8 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'nickname', 'phoneTelegram', 'city', 'country', 'countryName',
             'timeZone', 'timeZoneConfirmed', 'language', 'ageGroup',
-            'guardianUid', 'levelHistory', 'activeLevelIds', 'privateNotes', 'notes', 'status', 'updatedAt'
+            'guardianUid', 'levelHistory', 'activeLevelIds', 'privateNotes', 'notes',
+            'guideProgress', 'completedLessonIds', 'privacyNoticeAccepted', 'teacherAlertSettings', 'status', 'updatedAt'
           ])
         )
         // Tier 3: Pending or active student user redeeming a valid active Join Code to become/remain 'student' (activeLevelIds includes the join code's levelId!)
@@ -1815,8 +1843,20 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'nickname', 'photoUrl', 'phoneTelegram', 'city',
             'country', 'countryName', 'timeZone', 'timeZoneConfirmed', 'language', 'ageGroup',
-            'activeLevelIds', 'levelHistory', 'joinedWithCode', 'updatedAt'
+            'activeLevelIds', 'levelHistory', 'joinedWithCode',
+            'guideProgress', 'completedLessonIds', 'privacyNoticeAccepted', 'teacherAlertSettings', 'updatedAt'
           ])
+        )
+        // Tier 5: Assigned teacher updating privateNotes on an enrolled student
+        || (
+          isTeacher()
+          && existing().role == 'student'
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().email == existing().email
+          && incoming().status == existing().status
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['privateNotes', 'updatedAt'])
         )
       );
 
@@ -1879,7 +1919,8 @@ service cloud.firestore {
           && incoming().enrolledCount <= existing().capacity
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'lessonNotes', 'studentIds', 'guardianIds', 'enrolledCount',
-            'startDate', 'endDate', 'durationPreset', 'lessonPlanMode', 'selectedLessonCodes',
+            'startDate', 'endDate', 'durationPreset', 'lessonPlanMode', 'classLessonMode',
+            'notifyStudentsOnLessonUpdate', 'selectedLessonCodes',
             'linkedPracticeSetIds', 'lessonSchedule', 'skippedDates', 'topics', 'updatedAt'
           ])
         )
@@ -2188,11 +2229,12 @@ service cloud.firestore {
       allow delete: if isValidId(attendanceId) && isOwnerOrAdmin();
     }
 
-    // /settings/{settingId} — 'public' & 'translations' readable by anyone (zero PII); 'general' & 'finance' by verified users; 'security' strictly owner/admin only (adminPinHash ONLY allowed in settings/security)
+    // /settings/{settingId} — 'public', 'translations', & 'guides' readable by anyone (zero PII); 'general' & 'finance' by verified users; 'security' strictly owner/admin only (adminPinHash ONLY allowed in settings/security)
     match /settings/{settingId} {
       allow get: if isValidId(settingId) && (
         settingId == 'public'
         || settingId == 'translations'
+        || settingId == 'guides'
         || (isVerified() && (
           settingId == 'general'
           || settingId == 'finance'
@@ -2519,7 +2561,17 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/invoices/$(incoming().invoiceId)).data.studentId == request.auth.uid
         )
       );
-      allow update: if isValidId(paymentId) && isOwnerOrAdmin() && isValidPaymentProof(incoming());
+      allow update: if isValidId(paymentId) && isVerified() && isValidPaymentProof(incoming()) && (
+        isOwnerOrAdmin()
+        || (
+          existing().studentId == request.auth.uid
+          && incoming().studentId == existing().studentId
+          && incoming().invoiceId == existing().invoiceId
+          && incoming().amountMmk == existing().amountMmk
+          && incoming().status == existing().status
+          && incoming().diff(existing()).affectedKeys().hasOnly(['studentProofUrls', 'proofUrls', 'proofUrl', 'note'])
+        )
+      );
       allow delete: if isValidId(paymentId) && isOwner();
     }
 
@@ -2822,17 +2874,17 @@ service cloud.firestore {
       allow delete: if isValidId(quizId) && isStaff();
     }
 
-    // /contentTree/{lessonId} — Content Studio block-based lessons; students see ONLY published in their activeLevelIds; teachers draft/submit own; trusted teachers publish own unlocked; Owner/Admin full control
+    // /contentTree/{lessonId} — Content Studio block-based lessons; students see published lessons; teachers draft/submit own; trusted teachers edit/publish unlocked masters; Owner/Admin full control
     match /contentTree/{lessonId} {
       allow get: if isValidId(lessonId) && isVerified() && (
         isOwnerOrAdmin()
-        || (isTeacher() && (existing().status == 'published' || existing().authorUid == request.auth.uid))
-        || (existing().status == 'published' && isStudentLevelAllowed(existing().levelId))
+        || isTeacher()
+        || (existing().status == 'published' && (isStudentLevelAllowed(existing().levelId) || isActiveStudent()))
       );
       allow list: if isVerified() && (
         isOwnerOrAdmin()
-        || (isTeacher() && (resource.data.status == 'published' || resource.data.authorUid == request.auth.uid))
-        || (resource.data.status == 'published' && isStudentLevelAllowed(resource.data.levelId))
+        || isTeacher()
+        || (resource.data.status == 'published' && (isStudentLevelAllowed(resource.data.levelId) || isActiveStudent()))
       );
       allow create: if isValidId(lessonId) && isVerified() && isValidContentLesson(incoming()) && (
         isOwnerOrAdmin()
@@ -2851,9 +2903,8 @@ service cloud.firestore {
         isOwnerOrAdmin()
         || (
           isTeacher()
-          && existing().authorUid == request.auth.uid
+          && (existing().authorUid == request.auth.uid || isTrustedTeacher())
           && (!('locked' in existing()) || existing().locked == false)
-          && incoming().authorUid == existing().authorUid
           && incoming().createdAt == existing().createdAt
           && (!('locked' in incoming()) || incoming().locked == false)
           && (
@@ -2866,7 +2917,10 @@ service cloud.firestore {
             'assignedStudentIds', 'releaseAt', 'dueAt', 'closeAt', 'points',
             'attemptsAllowed', 'prerequisiteItemId', 'prerequisiteLabel',
             'prerequisiteMinPct', 'differentiationGroup', 'completionRequirement', 'completionMinPct',
-            'tags', 'teacherIds', 'approvalComment', 'updatedAt'
+            'tags', 'teacherIds', 'approvalComment', 'lessonCode', 'shortLessonCode',
+            'lessonType', 'countsAsClassDay', 'dayNo', 'objective', 'grammar',
+            'vocabulary', 'pronunciation', 'everydayEnglishOrWriting', 'framework',
+            'practiceSetId', 'updatedAt'
           ])
         )
       );
@@ -3079,6 +3133,226 @@ service cloud.firestore {
         )
       );
       allow delete: if isValidId(studentId) && isOwnerOrAdmin();
+    }
+
+    function isValidPresence(data) {
+      return data.keys().hasAll([
+          'studentId', 'studentName', 'status', 'lastActiveAt', 'currentPage',
+          'currentActivity', 'teacherIds', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'studentId', 'studentName', 'status', 'lastActiveAt', 'currentPage',
+          'currentActivity', 'currentSetId', 'currentSetTitle', 'currentLessonCode',
+          'currentQuestionIndex', 'currentTotalQuestions', 'currentScoreSoFar',
+          'classId', 'className', 'levelId', 'teacherIds', 'country', 'timeZone', 'updatedAt'
+        ])
+        && isValidId(data.studentId)
+        && isValidString(data.studentName, 1, 120)
+        && data.status in ['online', 'idle', 'offline']
+        && data.lastActiveAt is timestamp
+        && isValidString(data.currentPage, 1, 120)
+        && isValidString(data.currentActivity, 1, 240)
+        && isOptionalString(data, 'currentSetId', 128)
+        && isOptionalString(data, 'currentSetTitle', 180)
+        && isOptionalString(data, 'currentLessonCode', 64)
+        && isOptionalNumber(data, 'currentQuestionIndex')
+        && isOptionalNumber(data, 'currentTotalQuestions')
+        && isOptionalNumber(data, 'currentScoreSoFar')
+        && isOptionalString(data, 'classId', 128)
+        && isOptionalString(data, 'className', 140)
+        && isOptionalString(data, 'levelId', 64)
+        && isBoundedStringList(data.teacherIds, 10)
+        && isOptionalString(data, 'country', 12)
+        && isOptionalString(data, 'timeZone', 64)
+        && isValidString(data.updatedAt, 1, 40);
+    }
+
+    function isValidActivityEvent(data) {
+      return data.keys().hasAll([
+          'id', 'studentId', 'studentName', 'teacherIds', 'type', 'details',
+          'createdAt', 'createdAtIso'
+        ])
+        && data.keys().hasOnly([
+          'id', 'studentId', 'studentName', 'classId', 'className', 'levelId',
+          'teacherIds', 'type', 'lessonCode', 'setId', 'setTitle', 'details',
+          'scorePct', 'isCorrect', 'timeTakenSec', 'questionIndex', 'totalQuestions',
+          'createdAt', 'createdAtIso'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && isValidString(data.studentName, 1, 120)
+        && isOptionalString(data, 'classId', 128)
+        && isOptionalString(data, 'className', 140)
+        && isOptionalString(data, 'levelId', 64)
+        && isBoundedStringList(data.teacherIds, 10)
+        && data.type in [
+          'signed_in', 'opened_lesson', 'opened_practice_set', 'answered_question',
+          'skipped_speaking', 'submitted_set', 'submitted_writing_speaking',
+          'joined_live_class', 'viewed_results', 'viewed_paid_invoice', 'uploaded_payment_proof'
+        ]
+        && isOptionalString(data, 'lessonCode', 64)
+        && isOptionalString(data, 'setId', 128)
+        && isOptionalString(data, 'setTitle', 180)
+        && isValidString(data.details, 1, 400)
+        && isOptionalNumber(data, 'scorePct')
+        && isOptionalBool(data, 'isCorrect')
+        && isOptionalNumber(data, 'timeTakenSec')
+        && isOptionalNumber(data, 'questionIndex')
+        && isOptionalNumber(data, 'totalQuestions')
+        && data.createdAt is timestamp
+        && isValidString(data.createdAtIso, 1, 40);
+    }
+
+    // /presence/{studentId} — Student live presence heartbeat; student writes own with server timestamp; assigned teachers & Owner/Admin read; students NEVER read other students' presence
+    match /presence/{studentId} {
+      allow get: if isValidId(studentId) && isVerified() && (
+        isOwnerOrAdmin()
+        || existing().studentId == request.auth.uid
+        || (isTeacher() && 'teacherIds' in existing() && request.auth.uid in existing().teacherIds)
+      );
+      allow list: if isVerified() && (
+        isOwnerOrAdmin()
+        || resource.data.studentId == request.auth.uid
+        || (isTeacher() && 'teacherIds' in resource.data && request.auth.uid in resource.data.teacherIds)
+      );
+      allow create, update: if isValidId(studentId) && isVerified() && isValidPresence(incoming())
+        && studentId == request.auth.uid
+        && incoming().studentId == request.auth.uid
+        && incoming().lastActiveAt == request.time;
+      allow delete: if isValidId(studentId) && isOwner();
+    }
+
+    // /activityEvents/{eventId} — Student activity log; student creates own with server timestamp; immutable; assigned teachers & Owner/Admin read; Owner deletes expired events
+    match /activityEvents/{eventId} {
+      allow get: if isValidId(eventId) && isVerified() && (
+        isOwnerOrAdmin()
+        || existing().studentId == request.auth.uid
+        || (isTeacher() && 'teacherIds' in existing() && request.auth.uid in existing().teacherIds)
+      );
+      allow list: if isVerified() && (
+        isOwnerOrAdmin()
+        || resource.data.studentId == request.auth.uid
+        || (isTeacher() && 'teacherIds' in resource.data && request.auth.uid in resource.data.teacherIds)
+      );
+      allow create: if isValidId(eventId) && isVerified() && isValidActivityEvent(incoming())
+        && incoming().studentId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(eventId) && isOwner();
+    }
+
+    function isValidClassLesson(data) {
+      return data.keys().hasAll([
+          'id', 'classId', 'className', 'levelId', 'unitNumber', 'lessonCode',
+          'title', 'blocks', 'isCustomised', 'lessonMode', 'teacherIds',
+          'studentIds', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'classId', 'className', 'sessionId', 'masterLessonId',
+          'masterUpdatedAt', 'levelId', 'unitNumber', 'lessonCode',
+          'shortLessonCode', 'title', 'summary', 'skill', 'blocks',
+          'practiceSetId', 'isCustomised', 'lessonMode', 'teacherIds',
+          'studentIds', 'guardianIds', 'updatedByUid', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.classId)
+        && isValidString(data.className, 1, 140)
+        && isOptionalString(data, 'sessionId', 128)
+        && isOptionalString(data, 'masterLessonId', 128)
+        && isOptionalString(data, 'masterUpdatedAt', 40)
+        && isValidId(data.levelId)
+        && data.unitNumber is number && data.unitNumber >= 0 && data.unitNumber <= 50
+        && isValidString(data.lessonCode, 1, 64)
+        && isOptionalString(data, 'shortLessonCode', 24)
+        && isValidString(data.title, 1, 180)
+        && isOptionalString(data, 'summary', 600)
+        && isOptionalString(data, 'skill', 40)
+        && data.blocks is list && data.blocks.size() <= 60
+        && isOptionalString(data, 'practiceSetId', 80)
+        && data.isCustomised is bool
+        && data.lessonMode in ['master_auto_sync', 'customised_per_class', 'teacher_prepared_only']
+        && isBoundedStringList(data.teacherIds, 10)
+        && isBoundedStringList(data.studentIds, 80)
+        && (!('guardianIds' in data) || isBoundedStringList(data.guardianIds, 80))
+        && isValidId(data.updatedByUid)
+        && isValidString(data.updatedByName, 1, 120)
+        && isValidString(data.createdAt, 1, 40)
+        && isValidString(data.updatedAt, 1, 40);
+    }
+
+    function isValidLessonTeacherNote(data) {
+      return data.keys().hasAll([
+          'id', 'lessonId', 'notes', 'teacherIds', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'lessonId', 'classId', 'lessonCode', 'notes',
+          'teacherIds', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.lessonId)
+        && isOptionalString(data, 'classId', 64)
+        && isOptionalString(data, 'lessonCode', 64)
+        && data.notes is string && data.notes.size() <= 10000
+        && isBoundedStringList(data.teacherIds, 10)
+        && isValidId(data.updatedByUid)
+        && isValidString(data.updatedByName, 1, 120)
+        && isValidString(data.updatedAt, 1, 40);
+    }
+
+    // /classLessons/{classLessonId} — Per-class lessons; Owner and class teachers write; students in that class read
+    match /classLessons/{classLessonId} {
+      allow get: if isValidId(classLessonId) && isVerified() && (
+        isOwnerOrAdmin()
+        || (isTeacher() && request.auth.uid in existing().teacherIds)
+        || request.auth.uid in existing().studentIds
+        || ('guardianIds' in existing() && request.auth.uid in existing().guardianIds)
+        || (
+          exists(/databases/$(database)/documents/classes/$(existing().classId))
+          && (
+            request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
+            || request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.teacherIds
+          )
+        )
+      );
+      allow list: if isVerified() && (
+        isOwnerOrAdmin()
+        || (isTeacher() && request.auth.uid in resource.data.teacherIds)
+        || request.auth.uid in resource.data.studentIds
+        || ('guardianIds' in resource.data && request.auth.uid in resource.data.guardianIds)
+        || (
+          exists(/databases/$(database)/documents/classes/$(resource.data.classId))
+          && (
+            request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
+            || request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.teacherIds
+          )
+        )
+      );
+      allow create, update: if isOwner() || (isValidId(classLessonId) && isVerified() && isValidClassLesson(incoming()) && (
+        isOwnerOrAdmin()
+        || (
+          isTeacher()
+          && (
+            request.auth.uid in incoming().teacherIds
+            || (
+              exists(/databases/$(database)/documents/classes/$(incoming().classId))
+              && request.auth.uid in get(/databases/$(database)/documents/classes/$(incoming().classId)).data.teacherIds
+            )
+          )
+        )
+      ));
+      allow delete: if isValidId(classLessonId) && (
+        isOwnerOrAdmin()
+        || (isTeacher() && request.auth.uid in existing().teacherIds)
+      );
+    }
+
+    // /lessonTeacherNotes/{noteDocId} — Separate staff-only teacher notes document; students strictly DENIED
+    match /lessonTeacherNotes/{noteDocId} {
+      allow get: if isValidId(noteDocId) && isStaff();
+      allow list: if isStaff();
+      allow create, update: if isOwner() || (isValidId(noteDocId) && isStaff() && isValidLessonTeacherNote(incoming()));
+      allow delete: if isValidId(noteDocId) && isStaff();
     }
   }
 }

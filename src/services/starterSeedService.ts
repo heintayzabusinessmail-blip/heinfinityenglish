@@ -472,11 +472,16 @@ export function parseStarterBundleFromCsvTexts(
     const unitDocId = `${levelId}_U${unitNum}`;
     if (!unitMap.has(unitDocId)) {
       const unitTitleRaw = cleanStr(row.unit_name);
+      const strippedTopic = unitTitleRaw
+        .replace(/^Unit\s*\d+\s*[:·\-–—]\s*/i, '')
+        .replace(/^Unit\s*\d+\s*[:·\-–—]\s*/i, '')
+        .replace(/^Unit\s*\d+\s*/i, '')
+        .trim();
       const formattedUnitTitle =
         unitNum === 0
-          ? unitTitleRaw || 'Welcome'
-          : unitTitleRaw
-            ? `Unit ${unitNum}: ${unitTitleRaw}`
+          ? strippedTopic || 'Welcome'
+          : strippedTopic
+            ? `Unit ${unitNum} · ${strippedTopic}`
             : `Unit ${unitNum}`;
       unitMap.set(unitDocId, {
         id: unitDocId,

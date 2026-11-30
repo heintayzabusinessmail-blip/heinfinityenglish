@@ -5,6 +5,8 @@ import {
   Calendar,
   Check,
   Clock,
+  Eye,
+  FileEdit,
   GripVertical,
   Plus,
   RotateCcw,
@@ -15,6 +17,8 @@ import {
 import {
   ClassCohort,
   ClassDurationPreset,
+  ClassLessonDoc,
+  ClassLessonMode,
   ClassPriceBillingMode,
   ClassSession,
   ContentLessonDoc,
@@ -23,7 +27,10 @@ import {
   LessonPlanMode,
   MyanmarHoliday,
   Quiz,
+  ReusableRubric,
   SessionKind,
+  UserProfile,
+  VersionSnapshot,
 } from '../types/hq';
 import {
   buildAutoScheduleForLevel,
@@ -48,7 +55,10 @@ import {
   swapSessionLessons,
   updateClassScheduleAndSessions,
 } from '../services/firestoreService';
+import { doc, updateDoc } from 'firebase/firestore';
+import { db } from '../firebase/config';
 import { getMyanmarTodayIso } from '../utils/myanmar';
+import { ClassLessonPrepareModal } from './ClassLessonPrepareModal';
 
 const DAYS_OF_WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -473,6 +483,10 @@ export function EditClassScheduleAndLessonsModal({
   cohort,
   existingSessions,
   existingClassLessons,
+  classLessonsDocs = [],
+  classStudents = [],
+  rubrics = [],
+  versionHistory = [],
   allLessons,
   allQuizzes,
   contentStudioLessons = [],
@@ -486,12 +500,16 @@ export function EditClassScheduleAndLessonsModal({
   cohort: ClassCohort | null;
   existingSessions: ClassSession[];
   existingClassLessons: LessonItem[];
+  classLessonsDocs?: ClassLessonDoc[];
+  classStudents?: UserProfile[];
+  rubrics?: ReusableRubric[];
+  versionHistory?: VersionSnapshot[];
   allLessons: LessonItem[];
   allQuizzes: Quiz[];
   contentStudioLessons?: ContentLessonDoc[];
   holidays: MyanmarHoliday[];
   unpaidInvoices?: Invoice[];
-  actor: { uid: string; email: string; role: string };
+  actor: { uid: string; email: string; role: string; trustedTeacher?: boolean };
   onClose: () => void;
   onUpdated?: () => void;
 }) {
@@ -513,6 +531,12 @@ export function EditClassScheduleAndLessonsModal({
   const [lessonPlanMode, setLessonPlanMode] = useState<LessonPlanMode>(
     cohort?.lessonPlanMode || (cohort?.type === '1-on-1' ? 'flexible' : 'empower_order')
   );
+  const [classLessonMode, setClassLessonMode] = useState<ClassLessonMode>(
+    cohort?.classLessonMode || (cohort?.type === '1-on-1' ? 'customised_per_class' : 'master_auto_sync')
+  );
+  const [notifyStudentsOnLessonUpdate, setNotifyStudentsOnLessonUpdate] = useState<boolean>(
+    cohort?.notifyStudentsOnLessonUpdate !== false
+  );
   const [selectedLessonCodes, setSelectedLessonCodes] = useState<string[]>(
     cohort?.selectedLessonCodes || []
   );
@@ -531,6 +555,10 @@ export function EditClassScheduleAndLessonsModal({
 
   // Per-session modal & drag-and-drop state
   const [pickerSession, setPickerSession] = useState<ClassSession | null>(null);
+  const [prepareModalState, setPrepareModalState] = useState<{
+    session: ClassSession;
+    tab: 'edit' | 'preview';
+  } | null>(null);
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
 
   // Add extra / make-up session state
@@ -571,6 +599,10 @@ export function EditClassScheduleAndLessonsModal({
             ? 'flexible'
             : 'empower_order')
     );
+    setClassLessonMode(
+      cohort.classLessonMode || (cohort.type === '1-on-1' ? 'customised_per_class' : 'master_auto_sync')
+    );
+    setNotifyStudentsOnLessonUpdate(cohort.notifyStudentsOnLessonUpdate !== false);
     setSelectedLessonCodes(cohort.selectedLessonCodes || []);
     setPriceMmk(cohort.priceMmk || 0);
     setPriceBillingMode(cohort.priceBillingMode || 'per_course');
@@ -722,6 +754,14 @@ export function EditClassScheduleAndLessonsModal({
         allQuizzes,
         actor,
       });
+      try {
+        await updateDoc(doc(db, 'classes', cohort.id), {
+          classLessonMode,
+          notifyStudentsOnLessonUpdate,
+        });
+      } catch {
+        // Non-fatal
+      }
       setConfirmShortenRemove(false);
       setStatusBanner(
         `Saved schedule & dates (${startDate} to ${endDate}) ✓ Kept all lessons & quizzes in order (${res.finalSessions.length} sessions${
@@ -1102,6 +1142,77 @@ export function EditClassScheduleAndLessonsModal({
                     </div>
                   </div>
                 )}
+
+              {/* B1: Per-Class Setting "Lesson mode" & Student Live Notification toggle */}
+              <div className="border-t border-black/10 pt-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-[#1F1A1C]">
+                    2B. Lesson Materials Sync Mode (Per Class)
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1F1A1C] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={notifyStudentsOnLessonUpdate}
+                      onChange={async (e) => {
+                        const val = e.target.checked;
+                        setNotifyStudentsOnLessonUpdate(val);
+                        try {
+                          await updateDoc(doc(db, 'classes', cohort.id), {
+                            notifyStudentsOnLessonUpdate: val,
+                          });
+                        } catch {
+                          // saved on Apply Schedule
+                        }
+                      }}
+                      className="accent-[#8A1F31]"
+                    />
+                    <span>Notify students in-app when lesson materials are updated</span>
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  {[
+                    {
+                      id: 'master_auto_sync',
+                      title: 'a) Master lessons (auto-sync)',
+                      desc: 'Default for group classes. Uses the live Master Lesson automatically.',
+                    },
+                    {
+                      id: 'customised_per_class',
+                      title: 'b) Customised per class',
+                      desc: 'Default for 1-on-1 classes. Edits on a lesson change ONLY this class.',
+                    },
+                    {
+                      id: 'teacher_prepared_only',
+                      title: 'c) Teacher-prepared only',
+                      desc: 'Class starts with empty lessons that the teacher prepares per session.',
+                    },
+                  ].map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={async () => {
+                        const nextMode = mode.id as ClassLessonMode;
+                        setClassLessonMode(nextMode);
+                        try {
+                          await updateDoc(doc(db, 'classes', cohort.id), {
+                            classLessonMode: nextMode,
+                          });
+                        } catch {
+                          // saved on Apply Schedule
+                        }
+                      }}
+                      className={`rounded-2xl border p-3 text-left transition cursor-pointer ${
+                        classLessonMode === mode.id
+                          ? 'border-[#8A1F31] bg-[#FFF2EC] ring-2 ring-[#8A1F31]/20'
+                          : 'border-black/10 bg-white hover:bg-black/[0.02]'
+                      }`}
+                    >
+                      <p className="text-xs font-bold text-[#1F1A1C]">{mode.title}</p>
+                      <p className="mt-0.5 text-[11px] text-[#1F1A1C]/65">{mode.desc}</p>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* Confirmation prompt before shortening and removing future sessions */}
@@ -1259,7 +1370,24 @@ export function EditClassScheduleAndLessonsModal({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(() => {
+                          const code = sess.lessonCode || `SESS-${sess.sessionNumber || idx + 1}`;
+                          const customCopy = classLessonsDocs.find(
+                            (cl) =>
+                              cl.classId === cohort.id &&
+                              (cl.lessonCode === code || cl.sessionId === sess.id)
+                          );
+                          return customCopy?.isCustomised ? (
+                            <span className="rounded-md bg-[#FFF2EC] border border-[#8A1F31]/30 px-2 py-0.5 text-[10px] font-bold text-[#8A1F31]">
+                              Customised
+                            </span>
+                          ) : sess.lessonCode ? (
+                            <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                              Using master
+                            </span>
+                          ) : null;
+                        })()}
                         <button
                           type="button"
                           onClick={() => setPickerSession(sess)}
@@ -1267,6 +1395,24 @@ export function EditClassScheduleAndLessonsModal({
                         >
                           <BookOpen className="h-3 w-3" />
                           Set lesson
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPrepareModalState({ session: sess, tab: 'edit' })}
+                          className="inline-flex items-center gap-1 rounded-xl bg-[#8A1F31] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#701827] transition cursor-pointer"
+                          title="Prepare & edit lesson blocks for this class session"
+                        >
+                          <FileEdit className="h-3 w-3" />
+                          Prepare lesson
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPrepareModalState({ session: sess, tab: 'preview' })}
+                          className="inline-flex items-center gap-1 rounded-xl border border-black/15 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1F1A1C] hover:bg-[#FFF2EC] transition cursor-pointer"
+                          title="Preview lesson as a student in this class"
+                        >
+                          <Eye className="h-3 w-3" />
+                          Preview as student
                         </button>
                         {isCancelled ? (
                           <button
@@ -1436,6 +1582,58 @@ export function EditClassScheduleAndLessonsModal({
           onUpdated?.();
         }}
       />
+
+      {prepareModalState && (
+        <ClassLessonPrepareModal
+          cohort={{
+            ...cohort,
+            classLessonMode,
+            notifyStudentsOnLessonUpdate,
+          }}
+          session={prepareModalState.session}
+          lessonCode={
+            prepareModalState.session.lessonCode ||
+            `S${String(prepareModalState.session.sessionNumber || 1).padStart(2, '0')}`
+          }
+          lessonTitle={
+            prepareModalState.session.lessonTitle ||
+            prepareModalState.session.topic ||
+            `Session #${prepareModalState.session.sessionNumber || 1}`
+          }
+          masterLesson={
+            contentStudioLessons.find(
+              (m) =>
+                (prepareModalState.session.lessonCode &&
+                  (m.lessonCode === prepareModalState.session.lessonCode ||
+                    m.id === prepareModalState.session.lessonCode)) ||
+                (prepareModalState.session.studioLessonId &&
+                  m.id === prepareModalState.session.studioLessonId)
+            ) || null
+          }
+          existingClassLesson={
+            classLessonsDocs.find(
+              (cl) =>
+                cl.classId === cohort.id &&
+                ((prepareModalState.session.lessonCode &&
+                  cl.lessonCode === prepareModalState.session.lessonCode) ||
+                  cl.sessionId === prepareModalState.session.id)
+            ) || null
+          }
+          classStudents={classStudents}
+          quizzes={allQuizzes}
+          rubrics={rubrics}
+          versionHistory={versionHistory}
+          initialTab={prepareModalState.tab}
+          actor={actor}
+          onClose={() => setPrepareModalState(null)}
+          onSaved={() => {
+            setStatusBanner(
+              `Prepared & synced lesson for session ${prepareModalState.session.date} live to Student Portal ✓`
+            );
+            onUpdated?.();
+          }}
+        />
+      )}
     </div>
   );
 }

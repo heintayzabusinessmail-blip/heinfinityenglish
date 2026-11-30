@@ -6,6 +6,7 @@ import {
   setPersistence,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore, initializeFirestore } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import rawFirebaseConfig from '../../firebase-applet-config.json';
 
 export const firebaseConfig = {
@@ -29,6 +30,7 @@ try {
 }
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+export const storage = getStorage(app);
 
 // Keep users signed in across page loads and tabs using browserLocalPersistence
 export const authPersistenceReady = setPersistence(auth, browserLocalPersistence).catch((err) => {

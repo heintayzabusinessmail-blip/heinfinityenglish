@@ -72,6 +72,27 @@ interface QuizRunnerModalProps {
   onClose: () => void;
   onSubmitAttempt: (result: QuizRunnerSubmitPayload) => Promise<void>;
   studentSeed?: string;
+  onLiveProgressChange?: (info: {
+    setId: string;
+    title: string;
+    lessonCode?: string;
+    questionIndex: number;
+    totalQuestions: number;
+    scoreSoFar: number;
+    answeredCount: number;
+  }) => void;
+  onQuestionAnswered?: (info: {
+    questionId: string;
+    questionIndex: number;
+    totalQuestions: number;
+    isCorrect: boolean;
+    timeTakenSec: number;
+  }) => void;
+  onSkipSpeaking?: (info: {
+    questionId: string;
+    questionIndex: number;
+    totalQuestions: number;
+  }) => void;
 }
 
 function formatDuration(sec: number): string {
@@ -270,6 +291,9 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   onClose,
   onSubmitAttempt,
   studentSeed = 'student',
+  onLiveProgressChange,
+  onQuestionAnswered,
+  onSkipSpeaking,
 }) => {
   const { t, i18n } = useTranslation();
   const isMy = i18n.language === 'my';
@@ -372,6 +396,8 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<QuizRunnerSubmitPayload | null>(null);
   const autoSubmittedRef = useRef(false);
+  const questionStartMsRef = useRef<Record<string, number>>({});
+  const questionTimeSpentSecRef = useRef<Record<string, number>>({});
 
   // Determine timer settings (show timer ONLY if set)
   const hasQuizCountdown =
@@ -424,7 +450,58 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
     return () => window.clearInterval(id);
   }, [result, hasPerQuestionTimer, currentIndex, orderedTopQuestions.length, quiz.perQuestionSeconds]);
 
+  // Track question view start timestamp for per-question timeTakenSec
+  useEffect(() => {
+    const activeQ = orderedTopQuestions[currentIndex];
+    if (activeQ && !questionStartMsRef.current[activeQ.id]) {
+      questionStartMsRef.current[activeQ.id] = Date.now();
+    }
+  }, [currentIndex, orderedTopQuestions]);
+
+  // Emit live progress to parent tracker so teacher sees current question & score so far
+  useEffect(() => {
+    if (!onLiveProgressChange || result) return;
+    const answeredIds = flatGradable.filter((q) => hasAnswerValue(answers[q.id]));
+    const checkedVals = Object.values(practiceChecked);
+    const correctSoFar = checkedVals.filter((r) => r.isCorrect).length;
+    const scoreSoFar =
+      checkedVals.length > 0
+        ? Math.round((correctSoFar / checkedVals.length) * 100)
+        : answeredIds.length > 0
+        ? Math.round((answeredIds.length / Math.max(1, flatGradable.length)) * 100)
+        : 0;
+    onLiveProgressChange({
+      setId: quiz.id,
+      title: quiz.title,
+      lessonCode: quiz.lessonCode || quiz.practiceCode,
+      questionIndex: currentIndex,
+      totalQuestions: Math.max(1, flatGradable.length),
+      scoreSoFar,
+      answeredCount: answeredIds.length,
+    });
+  }, [
+    currentIndex,
+    answers,
+    practiceChecked,
+    flatGradable,
+    quiz.id,
+    quiz.title,
+    quiz.lessonCode,
+    quiz.practiceCode,
+    result,
+    onLiveProgressChange,
+  ]);
+
   const setAnswerFor = (qId: string, val: unknown) => {
+    if (!questionStartMsRef.current[qId]) {
+      questionStartMsRef.current[qId] = Date.now();
+    } else {
+      const elapsedSec = Math.max(
+        1,
+        Math.round((Date.now() - questionStartMsRef.current[qId]) / 1000)
+      );
+      questionTimeSpentSecRef.current[qId] = elapsedSec;
+    }
     setAnswers((prev) => ({ ...prev, [qId]: val }));
     if (skippedIds[qId] && hasAnswerValue(val)) {
       setSkippedIds((prev) => {
@@ -449,6 +526,12 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
       return next;
     });
     setSkippedIds((prev) => ({ ...prev, [q.id]: true }));
+    const qIdx = Math.max(0, flatGradable.findIndex((item) => item.id === q.id));
+    onSkipSpeaking?.({
+      questionId: q.id,
+      questionIndex: qIdx + 1,
+      totalQuestions: Math.max(1, flatGradable.length),
+    });
     if (onePerPage) {
       if (currentIndex < orderedTopQuestions.length - 1) {
         setCurrentIndex((i) => i + 1);
@@ -459,6 +542,13 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   };
 
   const handleCheckSinglePracticeQuestion = async (q: QuizQuestion, val: unknown) => {
+    const startMs = questionStartMsRef.current[q.id] || Date.now();
+    const spentSec =
+      questionTimeSpentSecRef.current[q.id] ||
+      Math.max(1, Math.round((Date.now() - startMs) / 1000));
+    questionTimeSpentSecRef.current[q.id] = spentSec;
+    const qIdx = Math.max(0, flatGradable.findIndex((item) => item.id === q.id));
+
     if (isServerGradableB2QuestionId(q.id)) {
       try {
         const res = await fetch('/api/practice/grade', {
@@ -477,7 +567,15 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
         if (res.ok) {
           const data = (await res.json()) as { answers?: QuizAnswerRecord[] };
           if (data.answers && data.answers[0]) {
-            setPracticeChecked((prev) => ({ ...prev, [q.id]: data.answers![0] }));
+            const gradedAns = data.answers[0];
+            setPracticeChecked((prev) => ({ ...prev, [q.id]: gradedAns }));
+            onQuestionAnswered?.({
+              questionId: q.id,
+              questionIndex: qIdx + 1,
+              totalQuestions: Math.max(1, flatGradable.length),
+              isCorrect: Boolean(gradedAns.isCorrect),
+              timeTakenSec: spentSec,
+            });
             return;
           }
         }
@@ -489,6 +587,13 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
       isOptional: isQuestionOptional(q, quiz, classId, classDefaultSpeakingMode),
     });
     setPracticeChecked((prev) => ({ ...prev, [q.id]: rec }));
+    onQuestionAnswered?.({
+      questionId: q.id,
+      questionIndex: qIdx + 1,
+      totalQuestions: Math.max(1, flatGradable.length),
+      isCorrect: Boolean(rec.isCorrect),
+      timeTakenSec: spentSec,
+    });
   };
 
   const handleSubmitFinal = async () => {
@@ -559,8 +664,24 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
         }
       });
 
+      const avgSecPerQ = Math.max(
+        1,
+        Math.round(elapsedSeconds / Math.max(1, graded.answers.length))
+      );
+      const enrichedAnswers: QuizAnswerRecord[] = graded.answers.map((ans) => {
+        const qMatch = flatGradable.find((q) => q.id === ans.questionId);
+        return {
+          ...ans,
+          timeTakenSec:
+            questionTimeSpentSecRef.current[ans.questionId] || avgSecPerQ,
+          questionPrompt: qMatch?.prompt
+            ? qMatch.prompt.slice(0, 180)
+            : undefined,
+        };
+      });
+
       const payload: QuizRunnerSubmitPayload = {
-        answers: graded.answers,
+        answers: enrichedAnswers,
         score: graded.score,
         maxScore: graded.maxScore,
         scorePct: graded.scorePct,

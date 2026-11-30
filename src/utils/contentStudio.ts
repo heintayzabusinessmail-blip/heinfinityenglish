@@ -1,10 +1,16 @@
+import { getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
+import { storage } from '../firebase/config';
 import {
   AssessmentSection,
+  BlockVisibilityWindow,
+  ClassSession,
   ContentLessonDoc,
   ContentStatus,
+  ContentVisibilityScope,
   LessonBlock,
   LessonBlockType,
   LessonTemplateDoc,
+  Level,
   QuestionSkill,
   QuizKeyDocument,
   StudioAssessment,
@@ -175,6 +181,11 @@ export function createBlankLessonBlock(
         ...base,
         title: 'Teacher note (hidden from students)',
         text: 'Timing tip: Keep lead-in to 5 minutes and elicit examples from learners before clarifying form.',
+        ...overrides,
+      };
+    default:
+      return {
+        ...base,
         ...overrides,
       };
   }
@@ -792,7 +803,7 @@ export function isContentVisibleToStudent(
   item: {
     status: ContentStatus;
     levelId: string;
-    visibilityScope: 'all_level' | 'chosen_classes' | 'chosen_students';
+    visibilityScope: ContentVisibilityScope;
     assignedClassIds?: string[];
     assignedStudentIds?: string[];
     releaseAt?: string;
@@ -811,7 +822,7 @@ export function isContentVisibleToStudent(
   if (item.visibilityScope === 'chosen_students') {
     return (item.assignedStudentIds || []).includes(studentUid);
   }
-  if (item.visibilityScope === 'chosen_classes') {
+  if (item.visibilityScope === 'chosen_classes' || item.visibilityScope === 'selected_classes') {
     return (item.assignedClassIds || []).some((cid) => studentClassIds.includes(cid));
   }
   return studentLevelIds.includes(item.levelId);
@@ -892,4 +903,719 @@ export function sanitizeAssessmentForStudent(assessment: StudioAssessment): Stud
     })),
   };
 }
+
+// ==========================================
+// PART B & B7 — Canonical CEFR Levels, Lesson Code Parser & Unit Title Cleaner
+// ==========================================
+
+export const CANONICAL_CEFR_LEVELS: Level[] = [
+  {
+    id: 'A1',
+    code: 'A1',
+    name: 'Level 1 · A1 Starter',
+    description: 'Cambridge Empower 2nd Edition · A1 Starter structured curriculum with automatic lesson practice.',
+    order: 1,
+    unitCount: 12,
+    published: true,
+  },
+  {
+    id: 'A2',
+    code: 'A2',
+    name: 'Level 2 · A2 Elementary',
+    description: 'Cambridge Empower 2nd Edition · A2 Elementary structured curriculum with automatic lesson practice.',
+    order: 2,
+    unitCount: 12,
+    published: true,
+  },
+  {
+    id: 'B1',
+    code: 'B1',
+    name: 'Level 3 · B1 Pre-Intermediate',
+    description: 'Cambridge Empower 2nd Edition · B1 Pre-Intermediate structured curriculum with automatic lesson practice.',
+    order: 3,
+    unitCount: 12,
+    published: true,
+  },
+  {
+    id: 'B1P',
+    code: 'B1+',
+    name: 'Level 4 · B1+ Intermediate',
+    description: 'Cambridge Empower 2nd Edition · B1+ Intermediate structured curriculum with automatic lesson practice.',
+    order: 4,
+    unitCount: 10,
+    published: true,
+  },
+  {
+    id: 'B2',
+    code: 'B2',
+    name: 'Level 5 · B2 Upper-Intermediate',
+    description: 'Cambridge Empower 2nd Edition · B2 Upper-Intermediate structured curriculum with automatic lesson practice.',
+    order: 5,
+    unitCount: 10,
+    published: true,
+  },
+  {
+    id: 'C1',
+    code: 'C1',
+    name: 'Level 6 · C1 Advanced',
+    description: 'Cambridge Empower 2nd Edition · C1 Advanced structured curriculum with automatic lesson practice.',
+    order: 6,
+    unitCount: 10,
+    published: true,
+  },
+];
+
+export function ensureAllCanonicalLevels(existingLevels: Level[]): Level[] {
+  const byId = new Map<string, Level>();
+  for (const c of CANONICAL_CEFR_LEVELS) {
+    byId.set(c.id, { ...c });
+  }
+  for (const l of existingLevels || []) {
+    const normId = l.id === 'B1+' ? 'B1P' : l.id;
+    const base = byId.get(normId);
+    byId.set(normId, base ? { ...base, ...l, id: normId, code: normId === 'B1P' ? 'B1+' : l.code || normId } : l);
+  }
+  return Array.from(byId.values()).sort((a, b) => (a.order || 99) - (b.order || 99));
+}
+
+const LEVEL_NO_TO_CEFR: Record<string, string> = {
+  '1': 'A1',
+  '2': 'A2',
+  '3': 'B1',
+  '4': 'B1P',
+  '5': 'B2',
+  '6': 'C1',
+};
+
+export interface ParsedCanonicalLessonMeta {
+  levelId: string;
+  courseId: string;
+  unitNumber: number;
+  lessonCode: string;
+  shortCode: string;
+}
+
+/**
+ * Parses canonical lesson codes like "L1-A1-U01-1A", "L3-B1-U04-4B", "L4-B1P-U02-2A", "L5-B2-U01-PRAC-GRAM".
+ * Enforces B7 rule: L1 = A1, L2 = A2, L3 = B1, L4 = B1P (B1+), L5 = B2, L6 = C1.
+ */
+export function parseCanonicalLessonCode(
+  codeOrId?: string,
+  title?: string
+): ParsedCanonicalLessonMeta | null {
+  const candidates = [codeOrId || '', title || ''].map((s) => s.trim()).filter(Boolean);
+  for (const text of candidates) {
+    // Match L1-A1-U01-1A or L4-B1P-U01-1A or L5-B2-U01-PRAC
+    const m = text.match(/\bL([1-6])-(A1|A2|B1P|B1\+|B1|B2|C1)-U(\d{1,2})(?:-([0-9A-Za-z\-]+))?/i);
+    if (m) {
+      const levelNo = m[1];
+      const rawCefr = m[2].toUpperCase();
+      const canonicalLevelId =
+        LEVEL_NO_TO_CEFR[levelNo] || (rawCefr === 'B1+' ? 'B1P' : rawCefr);
+      const unitNumber = parseInt(m[3], 10);
+      const suffix = (m[4] || '').replace(/-PRAC.*$/i, '');
+      const unitPad = String(unitNumber).padStart(2, '0');
+      const lessonCode = suffix
+        ? `L${levelNo}-${canonicalLevelId}-U${unitPad}-${suffix}`
+        : `L${levelNo}-${canonicalLevelId}-U${unitPad}`;
+      return {
+        levelId: canonicalLevelId,
+        courseId: `course_${canonicalLevelId.toLowerCase()}`,
+        unitNumber,
+        lessonCode,
+        shortCode: suffix || `U${unitNumber}`,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Cleans unit titles so they NEVER show "Unit 1: Unit 01 · Communicating".
+ * Always returns "Unit 1 · Communicating" (or "Unit 1" if no topic name).
+ * Supports cleanUnitTitle(rawString), cleanUnitTitle(unitNumber, rawTitle), or cleanUnitTitle(unitNumber, rawTitle, fallback).
+ */
+export function cleanUnitTitle(
+  unitNumberOrRaw?: number | string,
+  rawTitle?: string,
+  fallbackTitle?: string
+): string {
+  let unitNumber = 1;
+  let raw = '';
+  if (typeof unitNumberOrRaw === 'number') {
+    unitNumber = unitNumberOrRaw;
+    raw = (rawTitle || fallbackTitle || '').trim();
+  } else {
+    raw = String(unitNumberOrRaw || rawTitle || fallbackTitle || '').trim();
+    const match = raw.match(/Unit\s*(\d+)/i);
+    if (match) {
+      unitNumber = parseInt(match[1], 10);
+    } else if (!raw) {
+      return 'Unit 1';
+    }
+  }
+  const stripped = raw
+    .replace(/^Unit\s*\d+\s*[:·\-–—]\s*/i, '')
+    .replace(/^Unit\s*\d+\s*[:·\-–—]\s*/i, '')
+    .replace(/^Unit\s*\d+\s*/i, '')
+    .trim();
+  if (unitNumber === 0) {
+    return stripped ? `Unit 0 · ${stripped}` : 'Unit 0 · Welcome';
+  }
+  return stripped ? `Unit ${unitNumber} · ${stripped}` : `Unit ${unitNumber}`;
+}
+
+/**
+ * Repairs any in-memory lesson/quiz/question record whose levelId, courseId, or unitNumber
+ * disagrees with its canonical L1..L6 lesson code (e.g. L1-A1-U01-1A having levelId 'A2').
+ */
+export function normalizeLessonRecord<
+  T extends {
+    id?: string;
+    lessonCode?: string;
+    practiceCode?: string;
+    title?: string;
+    setTitle?: string;
+    levelId?: string;
+    courseId?: string;
+    unitNumber?: number;
+  }
+>(
+  record: T
+): {
+  item: T;
+  record: T;
+  changed: boolean;
+  fixed: boolean;
+  fixSummary?: string;
+  changes: string[];
+} {
+  const parsed = parseCanonicalLessonCode(
+    record.lessonCode || record.practiceCode || record.id,
+    record.title || record.setTitle
+  );
+  if (!parsed) {
+    return {
+      item: record,
+      record,
+      changed: false,
+      fixed: false,
+      changes: [],
+    };
+  }
+  let changed = false;
+  const fixes: string[] = [];
+  const next: T = { ...record };
+
+  if (next.levelId !== parsed.levelId) {
+    fixes.push(`levelId ${next.levelId || 'none'} → ${parsed.levelId}`);
+    next.levelId = parsed.levelId;
+    changed = true;
+  }
+  if ('courseId' in next && next.courseId && next.courseId !== parsed.courseId) {
+    fixes.push(`courseId ${next.courseId} → ${parsed.courseId}`);
+    next.courseId = parsed.courseId;
+    changed = true;
+  }
+  if (typeof next.unitNumber === 'number' && next.unitNumber !== parsed.unitNumber) {
+    fixes.push(`unitNumber ${next.unitNumber} → ${parsed.unitNumber}`);
+    next.unitNumber = parsed.unitNumber;
+    changed = true;
+  }
+  return {
+    item: next,
+    record: next,
+    changed,
+    fixed: changed,
+    fixSummary: changed ? `${record.lessonCode || record.id}: ${fixes.join(', ')}` : undefined,
+    changes: fixes,
+  };
+}
+
+// ==========================================
+// PART B2 — Firebase Storage Lesson Asset Upload (Max 20 MB)
+// ==========================================
+
+export const MAX_LESSON_ASSET_BYTES = 20 * 1024 * 1024; // 20 MB
+
+export function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export async function uploadLessonAssetFile(params: {
+  file: File;
+  lessonId: string;
+  classId?: string;
+  onProgress?: (percent: number) => void;
+}): Promise<{
+  url: string;
+  fileName: string;
+  fileSizeBytes: number;
+  fileMimeType: string;
+  storagePath: string;
+}> {
+  const { file, lessonId, classId, onProgress } = params;
+  if (file.size > MAX_LESSON_ASSET_BYTES) {
+    throw new Error(`File "${file.name}" exceeds the 20 MB maximum size limit.`);
+  }
+  const safeLessonId = sanitizeId(lessonId || 'lesson');
+  const safeClassId = classId ? sanitizeId(classId) : '';
+  const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const storagePath = safeClassId
+    ? `classes/${safeClassId}/lessons/${safeLessonId}/${Date.now()}_${cleanFileName}`
+    : `lessons/${safeLessonId}/${Date.now()}_${cleanFileName}`;
+
+  onProgress?.(5);
+  try {
+    const fileRef = storageRef(storage, storagePath);
+    const task = uploadBytesResumable(fileRef, file, {
+      contentType: file.type || 'application/octet-stream',
+    });
+
+    const url = await new Promise<string>((resolve, reject) => {
+      task.on(
+        'state_changed',
+        (snap) => {
+          if (snap.totalBytes > 0) {
+            const pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
+            onProgress?.(Math.max(5, Math.min(99, pct)));
+          }
+        },
+        (err) => reject(err),
+        async () => {
+          try {
+            const downloadUrl = await getDownloadURL(task.snapshot.ref);
+            resolve(downloadUrl);
+          } catch (e) {
+            reject(e);
+          }
+        }
+      );
+    });
+
+    onProgress?.(100);
+    return {
+      url,
+      fileName: file.name,
+      fileSizeBytes: file.size,
+      fileMimeType: file.type || 'application/octet-stream',
+      storagePath,
+    };
+  } catch (storageErr) {
+    // Fallback for small files (< 750 KB) if Storage bucket rules are not yet propagated
+    if (file.size <= 750 * 1024) {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(storageErr);
+        reader.readAsDataURL(file);
+      });
+      onProgress?.(100);
+      return {
+        url: dataUrl,
+        fileName: file.name,
+        fileSizeBytes: file.size,
+        fileMimeType: file.type || 'application/octet-stream',
+        storagePath,
+      };
+    }
+    throw storageErr;
+  }
+}
+
+// ==========================================
+// PART B2, B4, B5, B6 — Block Visibility & Per-Student Assignment Evaluator
+// ==========================================
+
+export type SessionTimeStage = 'before_class' | 'during_class' | 'after_class';
+
+export function getSessionStartEndUtcMs(session?: ClassSession | null): {
+  startMs: number | null;
+  endMs: number | null;
+} {
+  if (!session?.date) return { startMs: null, endMs: null };
+  const startTime = (session.startTimeMmt || session.startTime || '19:00').slice(0, 5);
+  const endTime = (session.endTimeMmt || '20:30').slice(0, 5);
+  const startMs = Date.parse(`${session.date}T${startTime}:00+06:30`);
+  let endMs = Date.parse(`${session.date}T${endTime}:00+06:30`);
+  if (!Number.isNaN(startMs) && (Number.isNaN(endMs) || endMs <= startMs)) {
+    endMs = startMs + (Number(session.durationHours) || 1.5) * 3600 * 1000;
+  }
+  return {
+    startMs: Number.isNaN(startMs) ? null : startMs,
+    endMs: Number.isNaN(endMs) ? null : endMs,
+  };
+}
+
+export function getCurrentSessionStage(
+  session?: ClassSession | null,
+  nowMs?: number | string,
+  _extra?: string
+): SessionTimeStage {
+  if (!session) return 'after_class';
+  if (session.status === 'Completed') return 'after_class';
+  if (session.status === 'Live') return 'during_class';
+  const effectiveNowMs = typeof nowMs === 'number' ? nowMs : Date.now();
+  const { startMs, endMs } = getSessionStartEndUtcMs(session);
+  if (startMs === null || endMs === null) return 'before_class';
+  // Consider "during_class" starting 15 minutes before startMs through endMs
+  if (effectiveNowMs < startMs - 15 * 60 * 1000) return 'before_class';
+  if (effectiveNowMs <= endMs) return 'during_class';
+  return 'after_class';
+}
+
+export function formatSessionOpenTimeForStudent(
+  sessionOrObj:
+    | ClassSession
+    | string
+    | null
+    | undefined
+    | {
+        session?: ClassSession | null;
+        sessionDateIso?: string;
+        sessionStartTimeMmt?: string;
+        sessionStartTimeUtc?: string;
+        studentTimeZone?: string;
+        schoolTimeZone?: string;
+        stageLabel?: string;
+        window?: BlockVisibilityWindow;
+      },
+  stageLabelOrTz?: string,
+  studentTimeZoneArg?: string,
+  extraStageArg?: string,
+  extraWindowArg?: string
+): string {
+  let session: ClassSession | null | undefined = null;
+  let rawStage = stageLabelOrTz || extraStageArg || extraWindowArg || 'before class';
+  let studentTimeZone = studentTimeZoneArg;
+
+  if (typeof sessionOrObj === 'string') {
+    session = stageLabelOrTz
+      ? ({
+          id: 'preview',
+          classId: '',
+          className: '',
+          levelId: '',
+          teacherIds: [],
+          studentIds: [],
+          date: stageLabelOrTz,
+          startTimeMmt: studentTimeZoneArg || '19:00',
+          endTimeMmt: '20:30',
+          durationHours: 1.5,
+          topic: '',
+          status: 'Scheduled',
+        } as ClassSession)
+      : null;
+    studentTimeZone = extraStageArg || 'Asia/Yangon';
+    rawStage = extraWindowArg || 'before class';
+  } else if (
+    sessionOrObj &&
+    typeof sessionOrObj === 'object' &&
+    !('classId' in sessionOrObj) &&
+    ('sessionDateIso' in sessionOrObj || 'session' in sessionOrObj || 'window' in sessionOrObj)
+  ) {
+    session = sessionOrObj.session || (sessionOrObj.sessionDateIso
+      ? ({
+          id: 'preview',
+          classId: '',
+          className: '',
+          levelId: '',
+          teacherIds: [],
+          studentIds: [],
+          date: sessionOrObj.sessionDateIso,
+          startTimeMmt: sessionOrObj.sessionStartTimeMmt || '19:00',
+          endTimeMmt: '20:30',
+          durationHours: 1.5,
+          topic: '',
+          status: 'Scheduled',
+        } as ClassSession)
+      : null);
+    rawStage = sessionOrObj.stageLabel || sessionOrObj.window || rawStage;
+    studentTimeZone = sessionOrObj.studentTimeZone || studentTimeZone;
+  } else {
+    session = sessionOrObj as ClassSession | null | undefined;
+    // Handle case where 2nd arg is actually a timezone like "Asia/Yangon"
+    if (stageLabelOrTz && stageLabelOrTz.includes('/')) {
+      studentTimeZone = stageLabelOrTz;
+      rawStage = extraStageArg || 'before class';
+    }
+  }
+
+  const normalizedStage: 'before class' | 'during class' | 'after class' =
+    rawStage === 'after_class' || rawStage === 'after class'
+      ? 'after class'
+      : rawStage === 'during_class' || rawStage === 'during class'
+        ? 'during class'
+        : 'before class';
+
+  if (!session?.date) {
+    return `Opens ${normalizedStage}`;
+  }
+  const { startMs, endMs } = getSessionStartEndUtcMs(session);
+  const targetMs = normalizedStage === 'after class' ? endMs || startMs : startMs;
+  if (!targetMs) {
+    return `Opens ${normalizedStage} on ${session.date}`;
+  }
+  try {
+    const tz = studentTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Yangon';
+    const dt = new Date(targetMs);
+    const datePart = new Intl.DateTimeFormat('en-GB', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      timeZone: tz,
+    }).format(dt);
+    const timePart = new Intl.DateTimeFormat('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: tz,
+    })
+      .format(dt)
+      .toLowerCase();
+    return `Opens ${normalizedStage} on ${datePart}, ${timePart} (your time)`;
+  } catch {
+    return `Opens ${normalizedStage} on ${session.date} (${session.startTimeMmt} MMT)`;
+  }
+}
+
+export interface BlockStudentVisibilityResult {
+  /** Should the student know this block exists or see it at all? False for teacher_note, hidden, or other-student extras */
+  assignedToStudent: boolean;
+  /** Is the block open right now for the student to view/interact with? */
+  visibleNow: boolean;
+  visible: boolean;
+  /** If assignedToStudent && !visibleNow, explains when it opens (e.g. "Opens after class on Mon 7 Dec, 8:30 pm (your time)") */
+  lockedMessage?: string;
+  lockedReason?: string;
+  effectiveWindow: BlockVisibilityWindow;
+  requiredWindow?: 'before_class' | 'during_class' | 'after_class';
+}
+
+export function evaluateBlockVisibilityForStudent(
+  paramsOrBlock:
+    | LessonBlock
+    | {
+        block: LessonBlock;
+        session?: ClassSession | null;
+        studentUid?: string;
+        studentTimeZone?: string;
+        simulatedStage?: SessionTimeStage;
+        sessionStage?: SessionTimeStage;
+        nowMs?: number;
+      },
+  studentUidArg?: string,
+  sessionStageArg?: SessionTimeStage
+): BlockStudentVisibilityResult {
+  const normalizedParams =
+    'block' in paramsOrBlock
+      ? paramsOrBlock
+      : {
+          block: paramsOrBlock,
+          studentUid: studentUidArg,
+          sessionStage: sessionStageArg,
+        };
+  const {
+    block,
+    session,
+    studentUid = '',
+    studentTimeZone,
+    simulatedStage,
+    sessionStage,
+    nowMs = Date.now(),
+  } = normalizedParams;
+
+  // Teacher notes are NEVER shown to students
+  if (block.type === 'teacher_note') {
+    return {
+      assignedToStudent: false,
+      visibleNow: false,
+      visible: false,
+      effectiveWindow: 'hidden',
+    };
+  }
+
+  const windowMode: BlockVisibilityWindow = block.visibilityWindow || 'always';
+
+  // Hidden blocks are NEVER shown to students
+  if (windowMode === 'hidden') {
+    return {
+      assignedToStudent: false,
+      visibleNow: false,
+      visible: false,
+      effectiveWindow: 'hidden',
+    };
+  }
+
+  // Per-student assignment filter (B4)
+  if (block.assignTo === 'chosen_students') {
+    const allowedIds = block.assignedStudentIds || [];
+    if (studentUid && !allowedIds.includes(studentUid)) {
+      return {
+        assignedToStudent: false,
+        visibleNow: false,
+        visible: false,
+        effectiveWindow: windowMode,
+      };
+    }
+  }
+
+  const currentStage: SessionTimeStage =
+    simulatedStage || sessionStage || getCurrentSessionStage(session, nowMs);
+
+  if (windowMode === 'always' || windowMode === 'before_class') {
+    return {
+      assignedToStudent: true,
+      visibleNow: true,
+      visible: true,
+      effectiveWindow: windowMode,
+      requiredWindow: windowMode === 'before_class' ? 'before_class' : undefined,
+    };
+  }
+
+  if (windowMode === 'during_class') {
+    if (currentStage === 'during_class' || currentStage === 'after_class') {
+      return {
+        assignedToStudent: true,
+        visibleNow: true,
+        visible: true,
+        effectiveWindow: windowMode,
+        requiredWindow: 'during_class',
+      };
+    }
+    const msg = formatSessionOpenTimeForStudent(session, 'during class', studentTimeZone);
+    return {
+      assignedToStudent: true,
+      visibleNow: false,
+      visible: false,
+      lockedMessage: msg,
+      lockedReason: msg,
+      effectiveWindow: windowMode,
+      requiredWindow: 'during_class',
+    };
+  }
+
+  if (windowMode === 'after_class') {
+    if (currentStage === 'after_class') {
+      return {
+        assignedToStudent: true,
+        visibleNow: true,
+        visible: true,
+        effectiveWindow: windowMode,
+        requiredWindow: 'after_class',
+      };
+    }
+    const msg = formatSessionOpenTimeForStudent(session, 'after class', studentTimeZone);
+    return {
+      assignedToStudent: true,
+      visibleNow: false,
+      visible: false,
+      lockedMessage: msg,
+      lockedReason: msg,
+      effectiveWindow: windowMode,
+      requiredWindow: 'after_class',
+    };
+  }
+
+  return {
+    assignedToStudent: true,
+    visibleNow: true,
+    visible: true,
+    effectiveWindow: windowMode,
+    requiredWindow: windowMode,
+  };
+}
+
+/**
+ * Computes a diff between Master lesson blocks and a customised Class lesson's blocks
+ * so the teacher/owner can preview changes before clicking "Update from master".
+ */
+export function computeClassLessonDiff(
+  masterBlocks: LessonBlock[],
+  classBlocks: LessonBlock[]
+): {
+  added: LessonBlock[];
+  updated: Array<{ master: LessonBlock; current: LessonBlock }>;
+  keptClassOnly: LessonBlock[];
+  mergedBlocks: LessonBlock[];
+  addedInMaster: string[];
+  modifiedInMaster: string[];
+  removedInMaster: string[];
+} {
+  const cleanMaster = (masterBlocks || []).filter((b) => b.type !== 'teacher_note');
+  const cleanClass = (classBlocks || []).filter((b) => b.type !== 'teacher_note');
+
+  const classById = new Map<string, LessonBlock>();
+  for (const cb of cleanClass) {
+    classById.set(cb.id, cb);
+  }
+  const masterIds = new Set(cleanMaster.map((b) => b.id));
+
+  const added: LessonBlock[] = [];
+  const updated: Array<{ master: LessonBlock; current: LessonBlock }> = [];
+  const mergedBlocks: LessonBlock[] = [];
+
+  for (const mb of cleanMaster) {
+    const existing = classById.get(mb.id);
+    if (!existing) {
+      added.push(mb);
+      mergedBlocks.push({ ...mb });
+    } else {
+      const masterSignature = JSON.stringify({
+        title: mb.title,
+        text: mb.text,
+        url: mb.url,
+        goals: mb.goals,
+        vocabItems: mb.vocabItems,
+        grammarForm: mb.grammarForm,
+        grammarMeaning: mb.grammarMeaning,
+        quizId: mb.quizId,
+      });
+      const currentSignature = JSON.stringify({
+        title: existing.title,
+        text: existing.text,
+        url: existing.url,
+        goals: existing.goals,
+        vocabItems: existing.vocabItems,
+        grammarForm: existing.grammarForm,
+        grammarMeaning: existing.grammarMeaning,
+        quizId: existing.quizId,
+      });
+      if (masterSignature !== currentSignature) {
+        updated.push({ master: mb, current: existing });
+      }
+      // Preserve class-level visibilityWindow and assignTo/assignedStudentIds while pulling master content
+      mergedBlocks.push({
+        ...mb,
+        visibilityWindow: existing.visibilityWindow || mb.visibilityWindow,
+        assignTo: existing.assignTo || mb.assignTo,
+        assignedStudentIds: existing.assignedStudentIds || mb.assignedStudentIds,
+      });
+    }
+  }
+
+  // Keep any extra blocks the teacher added specifically for this class (including per-student extras)
+  const keptClassOnly: LessonBlock[] = [];
+  for (const cb of cleanClass) {
+    if (!masterIds.has(cb.id)) {
+      keptClassOnly.push(cb);
+      mergedBlocks.push({ ...cb });
+    }
+  }
+
+  const normalizedMerged = mergedBlocks.map((b, idx) => ({ ...b, order: idx + 1 }));
+  return {
+    added,
+    updated,
+    keptClassOnly,
+    mergedBlocks: normalizedMerged,
+    addedInMaster: added.map((b) => b.title || b.type),
+    modifiedInMaster: updated.map((u) => u.master.title || u.master.type),
+    removedInMaster: keptClassOnly.map((b) => b.title || b.type),
+  };
+}
+
 

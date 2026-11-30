@@ -31,6 +31,8 @@ import {
   Lock,
   Menu,
   BarChart3,
+  Sparkles,
+  Activity,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
@@ -40,6 +42,7 @@ import {
   AttendanceStatus,
   Certificate,
   ClassCohort,
+  ClassLessonDoc,
   ClassSession,
   Course,
   Enrollment,
@@ -55,6 +58,7 @@ import {
   Submission,
   Unit,
   UnitProgress,
+  UserGuideProgress,
   UserProfile,
   Announcement,
   DirectMessage,
@@ -149,8 +153,18 @@ import { StudentPreviewModal, StudentPreviewTarget } from '../components/Student
 import { ContentStudioWorkspace } from '../components/ContentStudioWorkspace';
 import { StaffResultsWorkspace } from '../components/StaffResultsWorkspace';
 import { SessionSetLessonModal } from '../components/ClassScheduleLessonsModal';
+import { ClassLessonPrepareModal } from '../components/ClassLessonPrepareModal';
+import {
+  computeGuideBadgeText,
+  FirstSignInTourModal,
+  InteractiveGuideWorkspace,
+  SpotlightTooltipBanner,
+} from '../components/InteractiveGuideWorkspace';
+import { StudentActivityMonitorWorkspace } from '../components/StudentActivityMonitorWorkspace';
 
 type TeacherTab =
+  | 'guide'
+  | 'my_students'
   | 'attendance'
   | 'content'
   | 'results'
@@ -276,6 +290,24 @@ export const TeacherPortal: React.FC = () => {
   const [versionHistory, setVersionHistory] = useState<VersionSnapshot[]>([]);
   const [importJobs, setImportJobs] = useState<ImportJobDoc[]>([]);
   const [approvals, setApprovals] = useState<ContentApprovalDoc[]>([]);
+  const [classLessonsDocs, setClassLessonsDocs] = useState<ClassLessonDoc[]>([]);
+  const [prepareSessionTarget, setPrepareSessionTarget] = useState<{
+    session: ClassSession;
+    cohort: ClassCohort;
+    initialPreview?: boolean;
+  } | null>(null);
+  const [monitorClassFilter, setMonitorClassFilter] = useState<string>('ALL');
+  const [localGuideProgress, setLocalGuideProgress] = useState<UserGuideProgress | undefined>(
+    effectiveProfile?.guideProgress
+  );
+  const [activeSpotlight, setActiveSpotlight] = useState<{
+    id: string;
+    title: string;
+    text: string;
+  } | null>(null);
+  useEffect(() => {
+    setLocalGuideProgress(effectiveProfile?.guideProgress);
+  }, [effectiveProfile?.guideProgress]);
   const isTrustedTeacher = Boolean(
     effectiveProfile?.trustedTeacher || effectiveProfile?.role === 'owner'
   );
@@ -399,6 +431,13 @@ export const TeacherPortal: React.FC = () => {
         query(collection(db, 'sessions'), where('teacherIds', 'array-contains', teacherUid)),
         (snap) => setSessions(snap.docs.map((d) => d.data() as ClassSession)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'sessions')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'classLessons'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setClassLessonsDocs(snap.docs.map((d) => d.data() as ClassLessonDoc)),
+        () => undefined
       )
     );
     unsubs.push(
@@ -1457,16 +1496,36 @@ export const TeacherPortal: React.FC = () => {
     [rescheduleRequests]
   );
 
+  const guideBadgeInfo = computeGuideBadgeText('teacher', localGuideProgress);
+
   const teacherSidebarGroups: SidebarNavGroup[] = [
     {
       title: t('nav.today'),
       items: [
         {
+          id: 'guide',
+          label: t('nav.howToUse', 'How to use'),
+          icon: <Sparkles className="w-[18px] h-[18px] text-[#FFD23F]" />,
+          active: activeTab === 'guide',
+          badge: guideBadgeInfo.isFinished ? undefined : guideBadgeInfo.badgeText,
+          onClick: () => selectTeacherTab('guide'),
+        },
+        {
           id: 'attendance',
           label: t('nav.attendance'),
           icon: <ClipboardCheck className="w-[18px] h-[18px]" />,
           active: activeTab === 'attendance',
-          onClick: () => setActiveTab('attendance'),
+          onClick: () => selectTeacherTab('attendance'),
+        },
+        {
+          id: 'my_students',
+          label: t('nav.myStudents', 'My Students'),
+          icon: <Activity className="w-[18px] h-[18px]" />,
+          active: activeTab === 'my_students',
+          onClick: () => {
+            setMonitorClassFilter('ALL');
+            selectTeacherTab('my_students');
+          },
         },
         {
           id: 'schedule',
@@ -1474,13 +1533,7 @@ export const TeacherPortal: React.FC = () => {
           icon: <CalendarDays className="w-[18px] h-[18px]" />,
           active: activeTab === 'schedule',
           badge: pendingReschedulesCount,
-          onClick: () => setActiveTab('schedule'),
-        },
-        {
-          id: 'guide',
-          label: t('nav.howToUse'),
-          icon: <HelpCircle className="w-[18px] h-[18px]" />,
-          to: '/guide',
+          onClick: () => selectTeacherTab('schedule'),
         },
       ],
     },
@@ -1521,14 +1574,14 @@ export const TeacherPortal: React.FC = () => {
           icon: <Inbox className="w-[18px] h-[18px]" />,
           active: activeTab === 'marking',
           badge: pendingMarkingCount,
-          onClick: () => setActiveTab('marking'),
+          onClick: () => selectTeacherTab('marking'),
         },
         {
           id: 'gradebook',
           label: t('nav.reports'),
           icon: <Award className="w-[18px] h-[18px]" />,
           active: activeTab === 'gradebook',
-          onClick: () => setActiveTab('gradebook'),
+          onClick: () => selectTeacherTab('gradebook'),
         },
       ],
     },
@@ -1554,14 +1607,14 @@ export const TeacherPortal: React.FC = () => {
           label: t('nav.messages'),
           icon: <Megaphone className="w-[18px] h-[18px]" />,
           active: activeTab === 'comms',
-          onClick: () => setActiveTab('comms'),
+          onClick: () => selectTeacherTab('comms'),
         },
         {
           id: 'payroll',
           label: t('teacher.myHoursPayroll'),
           icon: <Wallet className="w-[18px] h-[18px]" />,
           active: activeTab === 'payroll',
-          onClick: () => setActiveTab('payroll'),
+          onClick: () => selectTeacherTab('payroll'),
         },
       ],
     },
@@ -1674,6 +1727,16 @@ export const TeacherPortal: React.FC = () => {
           title: t('teacher.myHoursPayroll'),
           summary: t('teacher.myHoursPayroll'),
         };
+      case 'guide':
+        return {
+          title: t('nav.howToUse', 'How to use'),
+          summary: '6 Easy Steps to Use Heinfinity English (Teacher Guide)',
+        };
+      case 'my_students':
+        return {
+          title: t('nav.myStudents', 'My Students (Live Activity & Progress)'),
+          summary: 'See who is online, what they are doing right now, and full progress for your assigned students',
+        };
     }
   })();
 
@@ -1684,6 +1747,13 @@ export const TeacherPortal: React.FC = () => {
       icon: <ClipboardCheck className="w-5 h-5" />,
       active: activeTab === 'attendance',
       onClick: () => selectTeacherTab('attendance'),
+    },
+    {
+      id: 'my_students',
+      label: t('nav.myStudents', 'Students'),
+      icon: <Activity className="w-5 h-5" />,
+      active: activeTab === 'my_students',
+      onClick: () => selectTeacherTab('my_students'),
     },
     {
       id: 'content',
@@ -1699,13 +1769,6 @@ export const TeacherPortal: React.FC = () => {
       active: activeTab === 'marking',
       onClick: () => selectTeacherTab('marking'),
       badge: pendingMarkingCount,
-    },
-    {
-      id: 'quizzes',
-      label: t('nav.quizzes'),
-      icon: <FileCheck2 className="w-5 h-5" />,
-      active: activeTab === 'quizzes',
-      onClick: () => selectTeacherTab('quizzes'),
     },
     {
       id: 'more',
@@ -1724,12 +1787,70 @@ export const TeacherPortal: React.FC = () => {
       notificationBanner={teacherNotificationBanner}
       searchItems={teacherSearchItems}
       mobileBottomTabs={teacherMobileBottomTabs}
-      fullWidth={activeTab === 'content'}
+      fullWidth={activeTab === 'content' || activeTab === 'my_students'}
+      onOpenGuide={() => selectTeacherTab('guide')}
       onOpenMobileDrawerRef={(fn) => {
         openMobileDrawerRef.current = fn;
       }}
     >
       <div className="space-y-6">
+        <FirstSignInTourModal
+          role="teacher"
+          profile={
+            effectiveProfile
+              ? { ...effectiveProfile, guideProgress: localGuideProgress }
+              : null
+          }
+          onStartTour={() => selectTeacherTab('guide')}
+          onProgressUpdated={(next) => setLocalGuideProgress(next)}
+        />
+
+        {activeSpotlight && (
+          <SpotlightTooltipBanner
+            spotlight={activeSpotlight}
+            onBackToGuide={() => {
+              setActiveSpotlight(null);
+              selectTeacherTab('guide');
+            }}
+            onDismiss={() => setActiveSpotlight(null)}
+          />
+        )}
+
+        {activeTab === 'guide' && (
+          <InteractiveGuideWorkspace
+            role="teacher"
+            profile={
+              effectiveProfile
+                ? { ...effectiveProfile, guideProgress: localGuideProgress }
+                : null
+            }
+            onProgressUpdated={(next) => setLocalGuideProgress(next)}
+            onNavigateToStepTarget={(targetTab, spotlight) => {
+              setActiveSpotlight(spotlight);
+              selectTeacherTab(targetTab as TeacherTab);
+            }}
+          />
+        )}
+
+        {activeTab === 'my_students' && (
+          <StudentActivityMonitorWorkspace
+            viewerProfile={effectiveProfile}
+            isOwnerOrAdmin={false}
+            users={enrolledStudentProfiles}
+            classes={classes}
+            enrollments={enrollments}
+            levels={levels}
+            sessions={sessions}
+            attendance={attendance}
+            quizzes={quizzes}
+            quizAttempts={quizAttempts}
+            submissions={submissions}
+            lessonItems={lessonItems}
+            studentMastery={studentMastery}
+            initialClassFilter={monitorClassFilter}
+            onOpenMarkingQueue={() => selectTeacherTab('marking')}
+          />
+        )}
         {/* At-Risk Alert Banner (2 consecutive absences) */}
         {atRiskStudents.length > 0 && (
           <div className="rounded-2xl p-4 bg-[#FCEBEA] dark:bg-[#C4342D]/15 border border-[#C4342D]/25 flex flex-wrap items-center justify-between gap-3">
@@ -2287,6 +2408,42 @@ export const TeacherPortal: React.FC = () => {
                         <BookOpen className="w-4 h-4" />
                         Set lesson
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cohort = classes.find((c) => c.id === activeSession.classId);
+                          if (cohort) {
+                            setPrepareSessionTarget({
+                              session: activeSession,
+                              cohort,
+                              initialPreview: false,
+                            });
+                          }
+                        }}
+                        className="hq-btn-secondary text-xs"
+                        title="Prepare lesson materials, goals, slides, audio, practice & homework for this session"
+                      >
+                        <Layers className="w-4 h-4 text-[#8A1F31]" />
+                        Prepare lesson
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cohort = classes.find((c) => c.id === activeSession.classId);
+                          if (cohort) {
+                            setPrepareSessionTarget({
+                              session: activeSession,
+                              cohort,
+                              initialPreview: true,
+                            });
+                          }
+                        }}
+                        className="hq-btn-ghost text-xs"
+                        title="Preview this session's lesson exactly as students see it"
+                      >
+                        <Eye className="w-4 h-4" />
+                        Preview as student
+                      </button>
                       {activeSession.meetingUrl && (
                         <a
                           href={activeSession.meetingUrl}
@@ -2581,6 +2738,43 @@ export const TeacherPortal: React.FC = () => {
                       {cls.lessonNotes && (
                         <p className="pt-1 text-xs italic">Notes: {cls.lessonNotes}</p>
                       )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMonitorClassFilter(cls.id);
+                          selectTeacherTab('my_students');
+                        }}
+                        className="hq-btn-secondary text-xs min-h-[36px]"
+                      >
+                        <Activity className="w-3.5 h-3.5 text-[#8A1F31]" />
+                        My Students (Live)
+                      </button>
+                      {(() => {
+                        const clsSessions = sortedSessions.filter((s) => s.classId === cls.id);
+                        const nextOrFirst =
+                          clsSessions.find((s) => s.date >= getMyanmarTodayIso()) ||
+                          clsSessions[0];
+                        if (!nextOrFirst) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPrepareSessionTarget({
+                                session: nextOrFirst,
+                                cohort: cls,
+                                initialPreview: false,
+                              })
+                            }
+                            className="hq-btn-ghost text-xs min-h-[36px]"
+                          >
+                            <Layers className="w-3.5 h-3.5 text-[#8A1F31]" />
+                            Prepare next lesson
+                          </button>
+                        );
+                      })()}
                     </div>
 
                     <JoinCodeCard cohort={cls} readOnly />
@@ -3171,6 +3365,65 @@ export const TeacherPortal: React.FC = () => {
               setSetLessonSession(null);
             }
           }}
+        />
+      )}
+
+      {prepareSessionTarget && (
+        <ClassLessonPrepareModal
+          onClose={() => setPrepareSessionTarget(null)}
+          cohort={prepareSessionTarget.cohort}
+          session={prepareSessionTarget.session}
+          sessionNumber={
+            Math.max(
+              1,
+              sortedSessions
+                .filter((s) => s.classId === prepareSessionTarget.cohort.id)
+                .findIndex((s) => s.id === prepareSessionTarget.session.id) + 1
+            )
+          }
+          lessonCode={
+            prepareSessionTarget.session.lessonCode ||
+            `S${String(
+              Math.max(
+                1,
+                sortedSessions
+                  .filter((s) => s.classId === prepareSessionTarget.cohort.id)
+                  .findIndex((s) => s.id === prepareSessionTarget.session.id) + 1
+              )
+            ).padStart(2, '0')}`
+          }
+          lessonTitle={
+            prepareSessionTarget.session.lessonTitle ||
+            prepareSessionTarget.session.topic
+          }
+          masterLesson={contentLessons.find(
+            (l) =>
+              l.id === prepareSessionTarget.session.studioLessonId ||
+              (prepareSessionTarget.session.lessonCode &&
+                l.lessonCode === prepareSessionTarget.session.lessonCode)
+          )}
+          existingClassLesson={classLessonsDocs.find(
+            (cl) =>
+              cl.classId === prepareSessionTarget.cohort.id &&
+              (cl.sessionId === prepareSessionTarget.session.id ||
+                (prepareSessionTarget.session.lessonCode &&
+                  cl.lessonCode === prepareSessionTarget.session.lessonCode))
+          )}
+          quizzes={quizzes}
+          rubrics={rubricLibrary}
+          classStudents={enrolledStudentProfiles.filter((stu) =>
+            (prepareSessionTarget.cohort.studentIds || []).includes(stu.uid)
+          )}
+          versionHistory={versionHistory}
+          actor={{
+            uid: teacherUid,
+            email: effectiveProfile?.email || '',
+            displayName: effectiveProfile?.displayName || 'Teacher',
+            role: 'teacher',
+            trustedTeacher: Boolean(effectiveProfile?.trustedTeacher),
+          }}
+          initialTab={prepareSessionTarget.initialPreview ? 'preview' : 'edit'}
+          onToast={(msg: string) => setFeedbackBanner(msg)}
         />
       )}
     </Layout>

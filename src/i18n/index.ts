@@ -1,9 +1,15 @@
 import i18n from 'i18next';
-import { initReactI18next } from 'react-i18next';
+import { initReactI18next, useTranslation as useI18nextTranslation } from 'react-i18next';
 import enTranslations from '../locales/en.json';
 import myTranslations from '../locales/my.json';
 
 export type AppLanguage = 'en' | 'my';
+
+export function useTranslation() {
+  const res = useI18nextTranslation();
+  const lang: AppLanguage = res.i18n.language === 'my' ? 'my' : 'en';
+  return { ...res, lang };
+}
 
 export const LANGUAGE_STORAGE_KEY = 'heinfinity_language';
 const MYANMAR_FONT_LINK_ID = 'heinfinity-myanmar-font';

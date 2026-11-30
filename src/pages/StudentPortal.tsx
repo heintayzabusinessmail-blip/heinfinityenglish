@@ -50,6 +50,7 @@ import {
   AttendanceRecord,
   Certificate,
   ClassCohort,
+  ClassLessonDoc,
   ClassSession,
   ContentLessonDoc,
   Enrollment,
@@ -57,6 +58,7 @@ import {
   GeneralSettings,
   Grade,
   Invoice,
+  LessonBlock,
   LessonItem,
   Level,
   PaymentProof,
@@ -73,6 +75,7 @@ import {
   SubmissionAssessmentType,
   Unit,
   UnitProgress,
+  UserGuideProgress,
   UserProfile,
   Announcement,
   DirectMessage,
@@ -80,6 +83,7 @@ import {
   RescheduleRequest,
 } from '../types/hq';
 import {
+  attachStudentScreenshotToExistingPayment,
   createSubmission,
   recordPracticeUnitProgress,
   recordStudentJoinAttendance,
@@ -88,6 +92,7 @@ import {
   submitDataDeletionRequest,
   submitPaymentProof,
   submitQuizAttempt,
+  toggleStudentLessonCompleted,
   updateOwnProfile,
   updateUserNickname,
 } from '../services/firestoreService';
@@ -109,6 +114,7 @@ import {
   getEffectiveInvoiceStatus,
   getInvoiceDaysOverdue,
   getInvoiceReminderType,
+  uploadPaymentProofFile,
 } from '../utils/finance';
 import {
   calculateStudentGradeSummary,
@@ -130,10 +136,26 @@ import { LessonBlockStudentView } from '../components/LessonBlockEditor';
 import { AssessmentStudentRunner } from '../components/SkillAssessmentEditor';
 import {
   checkPrerequisiteMet,
+  cleanUnitTitle,
+  evaluateBlockVisibilityForStudent,
+  formatSessionOpenTimeForStudent,
+  getCurrentSessionStage,
   isContentVisibleToStudent,
   isItemClosedForStudent,
+  normalizeLessonRecord,
   sanitizeAssessmentForStudent,
 } from '../utils/contentStudio';
+import {
+  ActiveSpotlight,
+  computeGuideBadgeText,
+  FirstSignInTourModal,
+  InteractiveGuideWorkspace,
+  SpotlightTooltipBanner,
+} from '../components/InteractiveGuideWorkspace';
+import {
+  StudentPrivacyNoticeBanner,
+  useStudentActivityTracker,
+} from '../components/StudentActivityMonitorWorkspace';
 import { PrintableReportCard } from '../components/PrintableReportCard';
 import { PrintableCertificate } from '../components/PrintableCertificate';
 import { PaymentProofModal } from '../components/PaymentProofModal';
@@ -167,6 +189,7 @@ import {
 import { stripQuizKeysForStudent } from '../utils/b2BankLoader';
 
 type StudentTab =
+  | 'guide'
   | 'overview'
   | 'practice'
   | 'results'
@@ -333,8 +356,18 @@ export const StudentPortal: React.FC = () => {
   const handledDeepLinkSetRef = useRef<string | null>(null);
   const [viewingReport, setViewingReport] = useState<ReportCard | null>(null);
   const [viewingCert, setViewingCert] = useState<Certificate | null>(null);
-  // Part 6A/6B: Published Content Studio lessons & assessments (NEVER drafts or private templates)
+  // Part 6A/6B & Part B: Published Content Studio lessons, classLessons & assessments (NEVER drafts or private templates)
   const [publishedStudioLessons, setPublishedStudioLessons] = useState<ContentLessonDoc[]>([]);
+  const [classLessonsDocs, setClassLessonsDocs] = useState<ClassLessonDoc[]>([]);
+  const [recentlyUpdatedLessonKeys, setRecentlyUpdatedLessonKeys] = useState<Record<string, number>>({});
+  const initialClassLessonsSnapRef = useRef(true);
+  const initialStudioLessonsSnapRef = useRef(true);
+  const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const [activeStudioLessonContext, setActiveStudioLessonContext] = useState<{
+    lesson: ContentLessonDoc;
+    session?: ClassSession;
+    classCohort?: ClassCohort;
+  } | null>(null);
   const [publishedStudioAssessments, setPublishedStudioAssessments] = useState<StudioAssessment[]>([]);
   const [activeStudioLesson, setActiveStudioLesson] = useState<ContentLessonDoc | null>(null);
   const [activeStudioAssessment, setActiveStudioAssessment] = useState<StudioAssessment | null>(null);
@@ -346,6 +379,11 @@ export const StudentPortal: React.FC = () => {
       return [];
     }
   });
+  const [localCompletedLessonIds, setLocalCompletedLessonIds] = useState<string[]>([]);
+  const [activeSpotlight, setActiveSpotlight] = useState<ActiveSpotlight | null>(null);
+  const [localGuideProgress, setLocalGuideProgress] = useState<UserGuideProgress | undefined>(
+    effectiveProfile?.guideProgress
+  );
 
   // Phase 3: Student Invoices, Payments, Credits & Soft Lock state
   const [financeSettings, setFinanceSettings] = useState<FinanceSettings>(DEFAULT_FINANCE_SETTINGS);
@@ -355,6 +393,7 @@ export const StudentPortal: React.FC = () => {
   const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null);
   const [viewingReceipt, setViewingReceipt] = useState<Invoice | null>(null);
   const [paymentBanner, setPaymentBanner] = useState<string | null>(null);
+  const [uploadingExtraProofPayId, setUploadingExtraProofPayId] = useState<string | null>(null);
 
   // Phase 4: Student/Guardian-scoped Schedule, Reschedule Requests, Announcements & Direct Messages
   const [rescheduleRequests, setRescheduleRequests] = useState<RescheduleRequest[]>([]);
@@ -939,12 +978,28 @@ export const StudentPortal: React.FC = () => {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'contentTree'), where('levelId', 'in', levelSlice)),
-          (snap) =>
+          (snap) => {
+            if (!initialStudioLessonsSnapRef.current) {
+              const updatedKeys: Record<string, number> = {};
+              const now = Date.now();
+              snap.docChanges().forEach((chg) => {
+                if (chg.type === 'modified' || chg.type === 'added') {
+                  const data = chg.doc.data() as ContentLessonDoc;
+                  updatedKeys[data.id] = now;
+                  if (data.lessonCode) updatedKeys[data.lessonCode] = now;
+                }
+              });
+              if (Object.keys(updatedKeys).length > 0) {
+                setRecentlyUpdatedLessonKeys((prev) => ({ ...prev, ...updatedKeys }));
+              }
+            }
+            initialStudioLessonsSnapRef.current = false;
             setPublishedStudioLessons(
               snap.docs
-                .map((d) => d.data() as ContentLessonDoc)
+                .map((d) => normalizeLessonRecord(d.data() as ContentLessonDoc).record)
                 .filter((l) => l.status === 'published')
-            ),
+            );
+          },
           () => undefined
         )
       );
@@ -961,6 +1016,59 @@ export const StudentPortal: React.FC = () => {
           () => undefined
         )
       );
+    }
+
+    // 4. Live Class Lessons (`classLessons` collection): instant sync when Owner/Teacher prepares or edits a class lesson!
+    if (!isGuardian) {
+      let clByStudent: ClassLessonDoc[] = [];
+      let clByClass: ClassLessonDoc[] = [];
+      const syncClassLessons = () => {
+        const byId = new Map<string, ClassLessonDoc>();
+        for (const cl of [...clByStudent, ...clByClass]) {
+          byId.set(cl.id, cl);
+        }
+        setClassLessonsDocs(Array.from(byId.values()));
+      };
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'classLessons'), where('studentIds', 'array-contains', uidToMatch)),
+          (snap) => {
+            if (!initialClassLessonsSnapRef.current) {
+              const updatedKeys: Record<string, number> = {};
+              const now = Date.now();
+              snap.docChanges().forEach((chg) => {
+                if (chg.type === 'modified' || chg.type === 'added') {
+                  const data = chg.doc.data() as ClassLessonDoc;
+                  updatedKeys[data.id] = now;
+                  if (data.sessionId) updatedKeys[data.sessionId] = now;
+                  if (data.lessonCode) updatedKeys[data.lessonCode] = now;
+                }
+              });
+              if (Object.keys(updatedKeys).length > 0) {
+                setRecentlyUpdatedLessonKeys((prev) => ({ ...prev, ...updatedKeys }));
+              }
+            }
+            initialClassLessonsSnapRef.current = false;
+            clByStudent = snap.docs.map((d) => d.data() as ClassLessonDoc);
+            syncClassLessons();
+          },
+          () => undefined
+        )
+      );
+
+      if (classSlice.length > 0) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'classLessons'), where('classId', 'in', classSlice)),
+            (snap) => {
+              clByClass = snap.docs.map((d) => d.data() as ClassLessonDoc);
+              syncClassLessons();
+            },
+            () => undefined
+          )
+        );
+      }
     }
 
     return () => unsubs.forEach((u) => u());
@@ -1081,7 +1189,57 @@ export const StudentPortal: React.FC = () => {
   }, [selectedLevelId, myLevelIds]);
 
   const activeLevelId = selectedLevelId || myLevelIds[0] || 'B2';
-  const activeClass = classes.find((c) => isSameLevel(c.levelId, activeLevelId)) || classes[0];
+  const activeClass = useMemo(() => {
+    if (selectedClassId) {
+      const found = classes.find((c) => c.id === selectedClassId);
+      if (found) return found;
+    }
+    return classes.find((c) => isSameLevel(c.levelId, activeLevelId)) || classes[0];
+  }, [classes, selectedClassId, activeLevelId]);
+
+  useEffect(() => {
+    if (!selectedClassId && classes.length > 0) {
+      setSelectedClassId(classes[0].id);
+    }
+  }, [classes, selectedClassId]);
+
+  useEffect(() => {
+    if (effectiveProfile?.guideProgress) {
+      setLocalGuideProgress(effectiveProfile.guideProgress);
+    }
+  }, [effectiveProfile?.guideProgress]);
+
+  useEffect(() => {
+    if (effectiveProfile?.completedLessonIds) {
+      setLocalCompletedLessonIds(effectiveProfile.completedLessonIds);
+    }
+  }, [effectiveProfile?.completedLessonIds]);
+
+  const completedLessonSet = useMemo(() => {
+    const s = new Set<string>(localCompletedLessonIds);
+    (effectiveProfile?.completedLessonIds || []).forEach((id) => s.add(id));
+    (linkedStudent?.completedLessonIds || []).forEach((id) => s.add(id));
+    return s;
+  }, [localCompletedLessonIds, effectiveProfile?.completedLessonIds, linkedStudent?.completedLessonIds]);
+
+  const { recordActivity } = useStudentActivityTracker({
+    enabled: !isGuardian && !useLocalDemo,
+    student: effectiveProfile || null,
+    activeClass: activeClass || null,
+    allStudentClasses: classes,
+    currentPage: activeTab,
+    currentActivity: activeQuiz
+      ? `Practising ${activeQuiz.lessonCode || activeQuiz.title}`
+      : activeStudioLessonContext
+        ? `Studying ${activeStudioLessonContext.lesson.lessonCode || activeStudioLessonContext.lesson.title}`
+        : activeStudioLesson
+          ? `Studying ${activeStudioLesson.lessonCode || activeStudioLesson.title}`
+          : activeLesson
+            ? `Viewing ${activeLesson.title}`
+            : `Viewing ${activeTab}`,
+    liveQuizProgress: null,
+  });
+
   const hasActiveEnrollment = useMemo(
     () => enrollments.some((e) => e.status === 'Active'),
     [enrollments]
@@ -2011,10 +2169,27 @@ export const StudentPortal: React.FC = () => {
 
   const openMobileDrawerRef = useRef<(() => void) | null>(null);
 
+  const guideBadgeInfo = useMemo(
+    () =>
+      computeGuideBadgeText(
+        isGuardian ? 'guardian' : 'student',
+        localGuideProgress || effectiveProfile?.guideProgress
+      ),
+    [isGuardian, localGuideProgress, effectiveProfile?.guideProgress]
+  );
+
   const studentSidebarGroups: SidebarNavGroup[] = [
     {
       title: t('nav.myClasses'),
       items: [
+        {
+          id: 'guide',
+          label: t('nav.howToUse', { defaultValue: 'How to use' }),
+          icon: <Sparkles className="w-[18px] h-[18px] text-[#8A1F31]" />,
+          active: activeTab === 'guide',
+          badge: guideBadgeInfo.isFinished ? undefined : guideBadgeInfo.badgeText,
+          onClick: () => selectStudentTab('guide'),
+        },
         {
           id: 'overview',
           label: t('nav.home'),
@@ -2060,7 +2235,10 @@ export const StudentPortal: React.FC = () => {
           label: t('nav.results'),
           icon: <BarChart3 className="w-[18px] h-[18px]" />,
           active: activeTab === 'results',
-          onClick: () => selectStudentTab('results'),
+          onClick: () => {
+            selectStudentTab('results');
+            void recordActivity('viewed_results', 'Viewed My Results & Mastery');
+          },
         },
         {
           id: 'grades',
@@ -2082,7 +2260,10 @@ export const StudentPortal: React.FC = () => {
           icon: <Receipt className="w-[18px] h-[18px]" />,
           active: activeTab === 'invoices',
           badge: unpaidInvoicesCount,
-          onClick: () => selectStudentTab('invoices'),
+          onClick: () => {
+            selectStudentTab('invoices');
+            void recordActivity('viewed_paid_invoice', 'Viewed Fees & Receipts');
+          },
         },
         {
           id: 'comms',
@@ -2102,12 +2283,6 @@ export const StudentPortal: React.FC = () => {
           icon: <User className="w-[18px] h-[18px]" />,
           active: activeTab === 'profile',
           onClick: () => selectStudentTab('profile'),
-        },
-        {
-          id: 'guide',
-          label: t('nav.howToUse'),
-          icon: <HelpCircle className="w-[18px] h-[18px]" />,
-          to: '/guide',
         },
       ],
     },
@@ -2151,6 +2326,13 @@ export const StudentPortal: React.FC = () => {
 
   const studentPageHeader: PageHeaderConfig = (() => {
     switch (activeTab) {
+      case 'guide':
+        return {
+          title: '6 Easy Steps to Use Heinfinity English',
+          summary: isGuardian
+            ? 'Interactive step-by-step walkthrough for Parents & Guardians.'
+            : 'Interactive step-by-step walkthrough for your Student Portal.',
+        };
       case 'overview':
         return {
           title: t('student.welcomeBack', { name: displayName.split(' ')[0] }),
@@ -2286,11 +2468,61 @@ export const StudentPortal: React.FC = () => {
       notificationBanner={studentNotificationBanner}
       searchItems={studentSearchItems}
       mobileBottomTabs={studentMobileBottomTabs}
+      onOpenGuide={() => selectStudentTab('guide')}
       onOpenMobileDrawerRef={(fn) => {
         openMobileDrawerRef.current = fn;
       }}
     >
       <div className="space-y-6">
+        <FirstSignInTourModal
+          profile={effectiveProfile || null}
+          role={isGuardian ? 'guardian' : 'student'}
+          onStartTour={() => selectStudentTab('guide')}
+          onProgressUpdated={(next) => setLocalGuideProgress(next)}
+        />
+        <SpotlightTooltipBanner
+          spotlight={activeSpotlight}
+          onBackToGuide={() => {
+            setActiveSpotlight(null);
+            selectStudentTab('guide');
+          }}
+          onDismiss={() => setActiveSpotlight(null)}
+        />
+        {!isGuardian && <StudentPrivacyNoticeBanner profile={effectiveProfile || null} />}
+
+        {/* INTERACTIVE HOW TO USE WALKTHROUGH */}
+        {activeTab === 'guide' && (
+          <InteractiveGuideWorkspace
+            role={isGuardian ? 'guardian' : 'student'}
+            profile={
+              effectiveProfile
+                ? {
+                    ...effectiveProfile,
+                    guideProgress: localGuideProgress || effectiveProfile.guideProgress,
+                  }
+                : null
+            }
+            onProgressUpdated={(next) => setLocalGuideProgress(next)}
+            onNavigateToStepTarget={(targetTab, spotlight) => {
+              const tabMap: Record<string, StudentTab> = {
+                profile: 'profile',
+                overview: 'overview',
+                lessons: 'lessons',
+                practice: 'practice',
+                grades: 'grades',
+                results: 'results',
+                fees: 'invoices',
+                invoices: 'invoices',
+                messages: 'comms',
+                comms: 'comms',
+                schedule: 'schedule',
+              };
+              selectStudentTab(tabMap[targetTab] || 'overview');
+              setActiveSpotlight(spotlight);
+            }}
+          />
+        )}
+
         {/* Guardian Read-Only Banner */}
         {isGuardian && (
           <div className="rounded-2xl p-4 bg-[#FFF6E0] dark:bg-[#B7791F]/15 border border-[#B7791F]/25 flex flex-wrap items-center justify-between gap-3">
@@ -2836,362 +3068,738 @@ export const StudentPortal: React.FC = () => {
           </div>
         )}
 
-        {/* TAB 2: LESSONS & PRACTICE WEBSITES */}
-        {activeTab === 'lessons' && (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-xl font-semibold">Units & Interactive Lessons</h2>
-                <p className="text-xs sm:text-sm text-[#6E6468] dark:text-neutral-400">
-                  Slides and videos open right inside Heinfinity English. Practice websites record your best score automatically!
-                </p>
-              </div>
-              {myLevelIds.length > 1 && (
-                <div className="flex items-center gap-1.5">
-                  {myLevelIds.map((lvl) => (
-                    <button
-                      key={lvl}
-                      type="button"
-                      onClick={() => setSelectedLevelId(lvl)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
-                        activeLevelId === lvl
-                          ? 'bg-[#8A1F31] text-white border-[#1B1B1F]'
-                          : 'bg-white dark:bg-[#1F1A1D] border-[#1B1B1F] dark:border-[#2E272B]'
-                      }`}
-                    >
-                      Level {lvl}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Part 6A: Published Interactive Lessons from Content Studio */}
-            {(() => {
-              const stuClassIds = classes.map((c) => c.id);
-              const visibleLessons = publishedStudioLessons
-                .filter(
-                  (l) =>
-                    l.levelId === activeLevelId &&
-                    isContentVisibleToStudent(l, targetStudentId, stuClassIds, myLevelIds)
+        {/* TAB 2: LESSONS & STUDY MATERIALS (B5: Follows Class Session Plan + Live Sync) */}
+        {activeTab === 'lessons' && (() => {
+          const selectedCohort = activeClass;
+          const classSessionsForPlan = selectedCohort
+            ? [...sessions]
+                .filter((s) => s.classId === selectedCohort.id && s.status !== 'Cancelled')
+                .sort((a, b) =>
+                  `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
                 )
-                .sort((a, b) => a.unitNumber - b.unitNumber || (a.order || 0) - (b.order || 0));
+            : [...sessions]
+                .filter((s) => s.status !== 'Cancelled')
+                .sort((a, b) =>
+                  `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
+                );
 
-              if (visibleLessons.length === 0) return null;
-              return (
-                <section className="hq-card p-5 space-y-3.5">
-                  <div>
-                    <div className="text-xs font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
-                      Level {activeLevelId} Interactive Class Lessons
-                    </div>
-                    <h3 className="text-lg font-semibold">
-                      Step-by-step lessons ({visibleLessons.length})
-                    </h3>
+          // Resolve effective ContentLessonDoc for a given session (Class copy > Master lesson > Starter/LessonItem synthesis)
+          const resolveSessionLessonDoc = (
+            sess: ClassSession,
+            sessionIdx: number
+          ): {
+            lessonDoc: ContentLessonDoc;
+            classLesson: ClassLessonDoc | null;
+            cleanedUnitTitle: string;
+            sourceMode: 'customised' | 'master' | 'teacher_prepared';
+            isRecentlyUpdated: boolean;
+          } => {
+            const classLesson =
+              classLessonsDocs.find(
+                (cl) =>
+                  cl.classId === sess.classId &&
+                  (cl.sessionId === sess.id ||
+                    (sess.lessonCode && cl.lessonCode && cl.lessonCode === sess.lessonCode))
+              ) || null;
+
+            const masterLesson =
+              (sess.studioLessonId
+                ? publishedStudioLessons.find((l) => l.id === sess.studioLessonId)
+                : undefined) ||
+              (sess.lessonCode
+                ? publishedStudioLessons.find(
+                    (l) =>
+                      l.lessonCode === sess.lessonCode ||
+                      l.id === sanitizeId(`studio_${sess.lessonCode}`)
+                  )
+                : undefined) ||
+              null;
+
+            // Find matching lessonItems for this session/lessonCode/unit
+            const matchingItems = lessonItems.filter((li) => {
+              if (sess.lessonCode && li.lessonCode === sess.lessonCode) return true;
+              if (li.classId === sess.classId && li.unitNumber === (sess.unitNumber || 1)) return true;
+              return false;
+            });
+
+            // Synthesize fallback blocks if neither classLesson nor masterLesson has blocks yet
+            const synthesizedBlocks: LessonBlock[] = [];
+            const matchedPracticeQuiz =
+              (sess.practiceSetId &&
+                levelLockedQuizzes.find(
+                  (q) => q.id === sess.practiceSetId || q.practiceCode === sess.practiceSetId
+                )) ||
+              (sess.lessonCode &&
+                levelLockedQuizzes.find(
+                  (q) =>
+                    q.lessonCode === sess.lessonCode ||
+                    q.id === `${sess.lessonCode}-PRAC` ||
+                    q.practiceCode === `${sess.lessonCode}-PRAC`
+                )) ||
+              null;
+
+            if (sess.lessonNotes) {
+              synthesizedBlocks.push({
+                id: `blk_notes_${sess.id}`,
+                type: 'heading',
+                title: 'Lesson Focus & Warm-up',
+                text: sess.lessonNotes,
+                visibilityWindow: 'always',
+                assignTo: 'all',
+              });
+            }
+
+            matchingItems.forEach((li, idx) => {
+              if (li.type === 'Slides') {
+                synthesizedBlocks.push({
+                  id: `blk_li_sl_${li.id}_${idx}`,
+                  type: 'slides',
+                  title: li.title,
+                  url: li.url,
+                  text: li.instructions || '',
+                  visibilityWindow: 'always',
+                  assignTo: 'all',
+                });
+              } else if (li.type === 'Video') {
+                synthesizedBlocks.push({
+                  id: `blk_li_vid_${li.id}_${idx}`,
+                  type: 'video',
+                  title: li.title,
+                  url: li.url,
+                  text: li.instructions || '',
+                  visibilityWindow: 'always',
+                  assignTo: 'all',
+                });
+              } else if (li.type === 'PDF-worksheet') {
+                synthesizedBlocks.push({
+                  id: `blk_li_pdf_${li.id}_${idx}`,
+                  type: 'pdf',
+                  title: li.title,
+                  url: li.url,
+                  text: li.instructions || '',
+                  visibilityWindow: 'always',
+                  assignTo: 'all',
+                });
+              } else if (li.type === 'Practice website') {
+                synthesizedBlocks.push({
+                  id: `blk_li_pw_${li.id}_${idx}`,
+                  type: 'practice_embed',
+                  title: li.title,
+                  url: li.url,
+                  text: li.instructions || '',
+                  visibilityWindow: 'always',
+                  assignTo: 'all',
+                });
+              } else if (li.type === 'Homework') {
+                synthesizedBlocks.push({
+                  id: `blk_li_hw_${li.id}_${idx}`,
+                  type: 'assignment',
+                  title: li.title,
+                  prompt: li.instructions || li.title,
+                  dueDateIso: li.dueDate || sess.date,
+                  maxPoints: 20,
+                  visibilityWindow: 'after_class',
+                  assignTo: 'all',
+                });
+              }
+            });
+
+            if (matchedPracticeQuiz) {
+              synthesizedBlocks.push({
+                id: `blk_prac_${sess.id}`,
+                type: 'quiz_embed',
+                title: `Practice Set · ${matchedPracticeQuiz.title}`,
+                quizId: matchedPracticeQuiz.id,
+                text: `Complete the ${matchedPracticeQuiz.questions.length}-question interactive practice set for this lesson.`,
+                visibilityWindow:
+                  sess.practiceReleaseMode === 'hidden'
+                    ? 'hidden'
+                    : sess.practiceReleaseMode === 'follow_session_date' ||
+                        sess.practiceReleaseMode === 'follow_schedule'
+                      ? 'during_class'
+                      : 'always',
+                assignTo: 'all',
+              });
+            }
+
+            const rawUnitNum =
+              classLesson?.unitNumber ||
+              masterLesson?.unitNumber ||
+              sess.unitNumber ||
+              matchingItems[0]?.unitNumber ||
+              1;
+            const unitObj = levelUnits.find((u) => u.unitNumber === rawUnitNum);
+            const cleanedUnit = cleanUnitTitle(
+              rawUnitNum,
+              classLesson?.unitTitle || masterLesson?.unitTitle || unitObj?.title || `Unit ${rawUnitNum}`
+            );
+
+            const useCustom =
+              Boolean(classLesson) &&
+              (classLesson?.isCustomised ||
+                selectedCohort?.lessonMode === 'customised_per_class' ||
+                selectedCohort?.lessonMode === 'teacher_prepared_only');
+
+            const chosenBlocks: LessonBlock[] = useCustom && classLesson
+              ? classLesson.blocks
+              : masterLesson && masterLesson.blocks.length > 0
+                ? masterLesson.blocks
+                : classLesson && classLesson.blocks.length > 0
+                  ? classLesson.blocks
+                  : synthesizedBlocks;
+
+            const effectiveDoc: ContentLessonDoc = normalizeLessonRecord<ContentLessonDoc>({
+              id:
+                classLesson?.id ||
+                masterLesson?.id ||
+                sanitizeId(`sess_lesson_${sess.classId}_${sess.id}`),
+              nodeType: 'lesson',
+              levelId:
+                classLesson?.levelId ||
+                masterLesson?.levelId ||
+                sess.lessonLevelId ||
+                sess.levelId ||
+                activeLevelId,
+              courseId: masterLesson?.courseId || '',
+              unitNumber: rawUnitNum,
+              unitTitle: cleanedUnit,
+              lessonNumber: sessionIdx + 1,
+              lessonCode:
+                classLesson?.lessonCode || masterLesson?.lessonCode || sess.lessonCode || '',
+              title:
+                classLesson?.title ||
+                masterLesson?.title ||
+                sess.lessonTitle ||
+                sess.topic ||
+                `Session ${sessionIdx + 1}`,
+              summary:
+                classLesson?.summary ||
+                masterLesson?.summary ||
+                (sess.lessonCode ? `${cleanedUnit} · ${sess.topic}` : cleanedUnit),
+              canDoStatements:
+                (useCustom ? classLesson?.canDoStatements : masterLesson?.canDoStatements) ||
+                classLesson?.canDoStatements ||
+                masterLesson?.canDoStatements ||
+                [],
+              warmUpText:
+                (useCustom ? classLesson?.warmUpText : masterLesson?.warmUpText) ||
+                classLesson?.warmUpText ||
+                masterLesson?.warmUpText ||
+                sess.lessonNotes ||
+                '',
+              skill: masterLesson?.skill || 'Mixed',
+              tags: masterLesson?.tags || [],
+              status: 'published',
+              visibilityScope: 'selected_classes',
+              assignedClassIds: [sess.classId],
+              assignedStudentIds: sess.studentIds || [],
+              points: masterLesson?.points || 0,
+              attemptsAllowed: masterLesson?.attemptsAllowed || 0,
+              completionRequirement: masterLesson?.completionRequirement || 'view',
+              blocks: chosenBlocks,
+              version: classLesson?.version || masterLesson?.version || 1,
+              authorUid: classLesson?.updatedByUid || masterLesson?.authorUid || '',
+              authorName: classLesson?.updatedByName || masterLesson?.authorName || 'Teacher Hein',
+              teacherIds: sess.teacherIds || [],
+              locked: false,
+              order: sessionIdx + 1,
+              createdAt: classLesson?.createdAt || masterLesson?.createdAt || sess.date,
+              updatedAt: classLesson?.updatedAt || masterLesson?.updatedAt || sess.date,
+            }).record;
+
+            const now = Date.now();
+            const isRecentlyUpdated = Boolean(
+              (classLesson &&
+                recentlyUpdatedLessonKeys[classLesson.id] &&
+                now - recentlyUpdatedLessonKeys[classLesson.id] < 5 * 60 * 1000) ||
+                (sess.id &&
+                  recentlyUpdatedLessonKeys[sess.id] &&
+                  now - recentlyUpdatedLessonKeys[sess.id] < 5 * 60 * 1000) ||
+                (effectiveDoc.lessonCode &&
+                  recentlyUpdatedLessonKeys[effectiveDoc.lessonCode] &&
+                  now - recentlyUpdatedLessonKeys[effectiveDoc.lessonCode] < 5 * 60 * 1000) ||
+                (masterLesson &&
+                  recentlyUpdatedLessonKeys[masterLesson.id] &&
+                  now - recentlyUpdatedLessonKeys[masterLesson.id] < 5 * 60 * 1000)
+            );
+
+            return {
+              lessonDoc: effectiveDoc,
+              classLesson,
+              cleanedUnitTitle: cleanedUnit,
+              sourceMode: useCustom
+                ? 'customised'
+                : selectedCohort?.lessonMode === 'teacher_prepared_only'
+                  ? 'teacher_prepared'
+                  : 'master',
+              isRecentlyUpdated,
+            };
+          };
+
+          const handleToggleLessonDone = async (lessonKey: string, currentlyDone: boolean) => {
+            if (isGuardian || !effectiveProfile) return;
+            const nextDone = !currentlyDone;
+            setLocalCompletedLessonIds((prev) =>
+              nextDone
+                ? Array.from(new Set([...prev, lessonKey]))
+                : prev.filter((id) => id !== lessonKey)
+            );
+            if (!useLocalDemo) {
+              await toggleStudentLessonCompleted(effectiveProfile.uid, lessonKey, nextDone).catch(
+                () => undefined
+              );
+            }
+          };
+
+          return (
+            <div className="space-y-5">
+              {/* Top Header + Class Switcher (when student is in 2+ classes) */}
+              <div className="hq-card p-5 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>
+                      {selectedCohort
+                        ? `${selectedCohort.name} · Level ${selectedCohort.levelId} Session Plan`
+                        : `Level ${activeLevelId} Lessons & Study Materials`}
+                    </span>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {visibleLessons.map((lesson) => {
-                      const prereq = checkPrerequisiteMet(
-                        lesson,
-                        targetStudentId,
-                        quizAttempts,
-                        submissions,
-                        viewedStudioLessonIds
-                      );
-                      const closed = isItemClosedForStudent(lesson.closeAt);
+                  <h2 className="text-xl font-bold mt-0.5">
+                    Lessons &amp; Study Materials ({classSessionsForPlan.length} sessions)
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[#6E6468] dark:text-neutral-400 mt-0.5">
+                    Every lesson follows your class schedule in session order. Changes prepared by Teacher Hein or your teacher appear here live.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {classes.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-bold text-[#6E6468] mr-1">Class:</span>
+                      {classes.map((cls) => (
+                        <button
+                          key={cls.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedClassId(cls.id);
+                            setSelectedLevelId(cls.levelId);
+                          }}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                            selectedCohort?.id === cls.id
+                              ? 'bg-[#8A1F31] text-white border-[#8A1F31] shadow-xs'
+                              : 'bg-white dark:bg-[#1F1A1D] text-[#1B1B1F] dark:text-white border-[#EFE5E3] dark:border-[#2E272B] hover:border-[#8A1F31]'
+                          }`}
+                        >
+                          {cls.name} ({cls.levelId})
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {classes.length <= 1 && myLevelIds.length > 1 && (
+                    <div className="flex items-center gap-1.5">
+                      {myLevelIds.map((lvl) => (
+                        <button
+                          key={lvl}
+                          type="button"
+                          onClick={() => setSelectedLevelId(lvl)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                            activeLevelId === lvl
+                              ? 'bg-[#8A1F31] text-white border-[#1B1B1F]'
+                              : 'bg-white dark:bg-[#1F1A1D] border-[#1B1B1F] dark:border-[#2E272B]'
+                          }`}
+                        >
+                          Level {lvl}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* CLASS SESSION PLAN IN ORDER */}
+              {classSessionsForPlan.length > 0 ? (
+                <div className="space-y-3.5">
+                  {classSessionsForPlan.map((sess, idx) => {
+                    const { lessonDoc, cleanedUnitTitle, sourceMode, isRecentlyUpdated } =
+                      resolveSessionLessonDoc(sess, idx);
+                    const sessionStage = getCurrentSessionStage(sess, Date.now());
+                    const doneKey = sess.lessonCode || sess.id;
+                    const attRec = attendance.find(
+                      (a) => a.sessionId === sess.id && a.studentId === targetStudentId
+                    );
+                    const matchedPracticeQuiz =
+                      (sess.practiceSetId &&
+                        levelLockedQuizzes.find(
+                          (q) =>
+                            q.id === sess.practiceSetId || q.practiceCode === sess.practiceSetId
+                        )) ||
+                      (lessonDoc.lessonCode &&
+                        levelLockedQuizzes.find(
+                          (q) =>
+                            q.lessonCode === lessonDoc.lessonCode ||
+                            q.id === `${lessonDoc.lessonCode}-PRAC` ||
+                            q.practiceCode === `${lessonDoc.lessonCode}-PRAC`
+                        )) ||
+                      null;
+                    const hasPracticeAttempt = matchedPracticeQuiz
+                      ? quizAttempts.some((a) => a.quizId === matchedPracticeQuiz.id)
+                      : false;
+
+                    const isMarkedDone =
+                      completedLessonSet.has(doneKey) ||
+                      completedLessonSet.has(sess.id) ||
+                      completedLessonSet.has(lessonDoc.id) ||
+                      hasPracticeAttempt;
+
+                    const sessionStatus: 'Today' | 'Done' | 'Missed' | 'Upcoming' =
+                      sess.date === todayMmt && !isMarkedDone
+                        ? 'Today'
+                        : isMarkedDone ||
+                            (sess.date < todayMmt &&
+                              (attRec?.status === 'Present' ||
+                                attRec?.status === 'Late' ||
+                                sess.status === 'Completed'))
+                          ? 'Done'
+                          : sess.date < todayMmt && attRec?.status === 'Absent'
+                            ? 'Missed'
+                            : sess.date < todayMmt
+                              ? 'Done'
+                              : 'Upcoming';
+
+                    // Evaluate which blocks are visible now vs scheduled for later
+                    const studentBlocks = lessonDoc.blocks.filter((b) => b.type !== 'teacher_note');
+                    const visibleNowBlocks: LessonBlock[] = [];
+                    const lockedLaterBlocks: { block: LessonBlock; message: string }[] = [];
+
+                    for (const blk of studentBlocks) {
+                      const ev = evaluateBlockVisibilityForStudent({
+                        block: blk,
+                        session: sess,
+                        studentUid: targetStudentId,
+                        studentTimeZone: userTimeZone,
+                        simulatedStage: sessionStage,
+                      });
+                      if (ev.visibleNow) {
+                        visibleNowBlocks.push(blk);
+                      } else if (ev.assignedToStudent && ev.lockedMessage) {
+                        lockedLaterBlocks.push({ block: blk, message: ev.lockedMessage });
+                      }
+                    }
+
+                    // Compute available content chips
+                    const availableChips: string[] = [];
+                    if (
+                      visibleNowBlocks.some((b) => b.type === 'slides') ||
+                      lessonDoc.blocks.some((b) => b.type === 'slides' && (!b.visibilityWindow || b.visibilityWindow === 'always'))
+                    ) {
+                      availableChips.push('Slides');
+                    }
+                    if (visibleNowBlocks.some((b) => b.type === 'video')) availableChips.push('Video');
+                    if (visibleNowBlocks.some((b) => b.type === 'audio')) availableChips.push('Audio');
+                    if (visibleNowBlocks.some((b) => b.type === 'file')) availableChips.push('Worksheet');
+                    if (visibleNowBlocks.some((b) => b.type === 'vocabulary')) availableChips.push('Vocabulary');
+                    if (
+                      matchedPracticeQuiz ||
+                      visibleNowBlocks.some((b) => b.type === 'quiz' || b.type === 'practice_website')
+                    ) {
+                      availableChips.push('Practice');
+                    }
+                    if (visibleNowBlocks.some((b) => b.type === 'assignment')) {
+                      availableChips.push('Homework');
+                    }
+
+                    const scheduledOpenMessage = lockedLaterBlocks[0]?.message || null;
+                    const lessonGoals =
+                      lessonDoc.blocks.find((b) => b.type === 'goals')?.goals?.filter(Boolean) || [];
+
+                    return (
+                      <div
+                        key={sess.id}
+                        className={`hq-card p-5 transition-all ${
+                          sessionStatus === 'Today'
+                            ? 'border-2 border-[#8A1F31] ring-4 ring-[#8A1F31]/10'
+                            : isRecentlyUpdated
+                              ? 'border-2 border-[#2E8B57]'
+                              : ''
+                        }`}
+                      >
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          <div className="space-y-2 min-w-0 flex-1">
+                            {/* Top Badge Strip: Session #, Status, Unit, Live Sync */}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white text-xs font-extrabold tabular-nums">
+                                Session #{idx + 1}
+                              </span>
+                              <StatusChip
+                                label={sessionStatus}
+                                tone={
+                                  sessionStatus === 'Done'
+                                    ? 'success'
+                                    : sessionStatus === 'Today'
+                                      ? 'crimson'
+                                      : sessionStatus === 'Missed'
+                                        ? 'danger'
+                                        : 'gold'
+                                }
+                              />
+                              <span className="text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3]">
+                                {cleanedUnitTitle}
+                              </span>
+                              {lessonDoc.lessonCode && (
+                                <span className="px-2 py-0.5 rounded bg-[#FFF2EC] dark:bg-white/10 border border-[#8A1F31]/20 font-mono text-[11px] font-bold text-[#8A1F31] dark:text-[#FFD23F]">
+                                  {lessonDoc.lessonCode}
+                                </span>
+                              )}
+                              {sourceMode === 'customised' && (
+                                <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-900 dark:text-amber-300 text-[11px] font-bold">
+                                  Customised for this class
+                                </span>
+                              )}
+                              {isRecentlyUpdated && (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-extrabold animate-pulse">
+                                  <Sparkles className="w-3 h-3" />
+                                  Updated just now
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Lesson Title */}
+                            <h3 className="text-base sm:text-lg font-extrabold text-[#1B1B1F] dark:text-white leading-snug">
+                              {lessonDoc.lessonCode
+                                ? `${lessonDoc.lessonCode} · ${lessonDoc.title.replace(new RegExp(`^${lessonDoc.lessonCode}\\s*[·:—-]\\s*`, 'i'), '')}`
+                                : lessonDoc.title}
+                            </h3>
+
+                            {/* Session Date & Time in Student's Local Time + Myanmar Time */}
+                            <SessionLocalTimeDisplay
+                              startAtUtc={sess.startAtUtc}
+                              endAtUtc={sess.endAtUtc}
+                              date={sess.date}
+                              startTimeMmt={sess.startTimeMmt}
+                              endTimeMmt={sess.endTimeMmt}
+                              sourceTimeZone={sess.createdInTimeZone || schoolTimeZone}
+                              targetTimeZone={userTimeZone}
+                              schoolTimeZone={schoolTimeZone}
+                              contextLabel="your time"
+                              compactCalendar
+                            />
+
+                            {/* Lesson Goals / Can-Do Preview */}
+                            {lessonGoals.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                {lessonGoals.slice(0, 2).map((goal: string, gIdx: number) => (
+                                  <span
+                                    key={gIdx}
+                                    className="inline-flex items-center gap-1 text-xs text-[#6E6468] dark:text-neutral-300 bg-[#FFF2EC]/60 dark:bg-white/5 px-2.5 py-1 rounded-lg border border-[#EFE5E3] dark:border-[#2E272B]"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-[#2E8B57] shrink-0" />
+                                    <span className="truncate max-w-md">{goal}</span>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Available Now Chips */}
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              {availableChips.length > 0 ? (
+                                <>
+                                  <span className="text-[11px] font-bold text-[#6E6468] dark:text-neutral-400 mr-1">
+                                    Available now:
+                                  </span>
+                                  {availableChips.map((chip) => (
+                                    <span
+                                      key={chip}
+                                      className="px-2.5 py-0.5 rounded-md bg-[#FFF2EC] dark:bg-[#292125] border border-[#8A1F31]/20 text-[11px] font-bold text-[#8A1F31] dark:text-[#FF9EB0]"
+                                    >
+                                      {chip}
+                                    </span>
+                                  ))}
+                                </>
+                              ) : (
+                                <span className="text-xs text-[#6E6468] dark:text-neutral-400">
+                                  {scheduledOpenMessage ||
+                                    formatSessionOpenTimeForStudent(
+                                      sess,
+                                      'before class',
+                                      userTimeZone
+                                    )}
+                                </span>
+                              )}
+
+                              {scheduledOpenMessage && availableChips.length > 0 && (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2.5 py-0.5 rounded-md">
+                                  <Clock className="w-3 h-3" />
+                                  {lockedLaterBlocks.length} more item
+                                  {lockedLaterBlocks.length !== 1 ? 's' : ''}: {scheduledOpenMessage}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Action Buttons: Open Lesson, Practise, Mark as Done */}
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveStudioLessonContext({
+                                  lesson: lessonDoc,
+                                  session: sess,
+                                  classCohort: selectedCohort,
+                                });
+                                void recordActivity(
+                                  'opened_lesson',
+                                  `Opened lesson ${lessonDoc.lessonCode || lessonDoc.title}`,
+                                  { lessonCode: lessonDoc.lessonCode }
+                                );
+                                if (!viewedStudioLessonIds.includes(lessonDoc.id)) {
+                                  const next = [...viewedStudioLessonIds, lessonDoc.id];
+                                  setViewedStudioLessonIds(next);
+                                  try {
+                                    localStorage.setItem(
+                                      'hq_viewed_studio_lessons',
+                                      JSON.stringify(next)
+                                    );
+                                  } catch {
+                                    // ignore
+                                  }
+                                }
+                              }}
+                              className="hq-btn-primary text-xs"
+                            >
+                              <BookOpen className="w-4 h-4" />
+                              Open lesson
+                            </button>
+
+                            {matchedPracticeQuiz &&
+                              sess.practiceReleaseMode !== 'hidden' &&
+                              (sess.practiceReleaseMode === 'open_now' ||
+                                sess.date <= todayMmt ||
+                                selectedCohort?.defaultReleaseMode === 'open_now') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (softLock.locked) {
+                                      setPaymentBanner(
+                                        'Quizzes are temporarily paused while an overdue invoice is pending.'
+                                      );
+                                      return;
+                                    }
+                                    void recordActivity(
+                                      'opened_practice_set',
+                                      `Opened practice set ${matchedPracticeQuiz.title}`,
+                                      {
+                                        lessonCode: matchedPracticeQuiz.lessonCode,
+                                        setId: matchedPracticeQuiz.id,
+                                        setTitle: matchedPracticeQuiz.title,
+                                      }
+                                    );
+                                    setActiveQuiz(
+                                      stripQuizKeysForStudent({
+                                        ...matchedPracticeQuiz,
+                                        mode: 'practice',
+                                        displayMode: 'one_per_page',
+                                      })
+                                    );
+                                  }}
+                                  className="hq-btn-secondary text-xs"
+                                >
+                                  <Play className="w-3.5 h-3.5" />
+                                  Practice ({matchedPracticeQuiz.questions.length} Qs)
+                                </button>
+                              )}
+
+                            {!isGuardian && (
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleLessonDone(doneKey, isMarkedDone)}
+                                className={`inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl text-xs font-bold border transition cursor-pointer ${
+                                  isMarkedDone
+                                    ? 'bg-[#2E8B57]/15 text-[#1E633D] dark:text-[#7BE0A8] border-[#2E8B57]'
+                                    : 'bg-white dark:bg-[#1F1A1D] text-[#1B1B1F] dark:text-white border-[#EFE5E3] dark:border-[#2E272B] hover:border-[#2E8B57]'
+                                }`}
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                {isMarkedDone ? 'Done ✓' : 'Mark as done'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                /* Fallback when the student has no scheduled class sessions yet: show published Content Studio lessons & units cleanly */
+                <div className="space-y-4">
+                  {publishedStudioLessons
+                    .filter((l) => isSameLevel(l.levelId, activeLevelId))
+                    .sort((a, b) => a.unitNumber - b.unitNumber || (a.order || 0) - (b.order || 0))
+                    .map((lesson) => {
+                      const doneKey = lesson.lessonCode || lesson.id;
+                      const isDone = completedLessonSet.has(doneKey);
+                      const fallbackUnitTitle =
+                        levelUnits.find((u) => u.unitNumber === lesson.unitNumber)?.title || '';
                       return (
                         <div
                           key={lesson.id}
-                          className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] p-4 flex flex-col justify-between gap-3"
+                          className="hq-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                         >
                           <div className="space-y-1">
-                            <div className="text-[11px] font-medium text-[#8A1F31] dark:text-[#FF8FA3]">
-                              Unit {lesson.unitNumber} · {lesson.skill}
-                              {lesson.differentiationGroup ? ` · ${lesson.differentiationGroup}` : ''}
-                              {(() => {
-                                const dl = formatDeadlineInTimeZone(
-                                  lesson.dueAt,
-                                  userTimeZone,
-                                  schoolTimeZone
-                                );
-                                return dl ? ` · Due ${dl.localLabel}` : '';
-                              })()}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3]">
+                                {cleanUnitTitle(lesson.unitNumber, fallbackUnitTitle)}
+                              </span>
+                              {lesson.lessonCode && (
+                                <span className="px-2 py-0.5 rounded bg-[#FFF2EC] font-mono text-[11px] font-bold text-[#8A1F31]">
+                                  {lesson.lessonCode}
+                                </span>
+                              )}
+                              <StatusChip
+                                label={isDone ? 'Done' : 'Available'}
+                                tone={isDone ? 'success' : 'gold'}
+                              />
                             </div>
-                            <div className="font-semibold text-sm sm:text-base">{lesson.title}</div>
+                            <h3 className="font-bold text-base">{lesson.title}</h3>
                             {lesson.summary && (
                               <p className="text-xs text-[#6E6468] dark:text-neutral-400">
                                 {lesson.summary}
                               </p>
                             )}
-                            {!prereq.unlocked && prereq.reason && (
-                              <p className="text-xs text-[#9A5B13] font-medium pt-0.5">
-                                Locked: {prereq.reason}
-                              </p>
-                            )}
-                            {closed && (
-                              <p className="text-xs text-[#C4342D] font-medium pt-0.5">
-                                Closed (
-                                {formatDeadlineInTimeZone(
-                                  lesson.closeAt,
-                                  userTimeZone,
-                                  schoolTimeZone
-                                )?.localLabel || lesson.closeAt?.replace('T', ' ')}
-                                )
-                              </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setActiveStudioLessonContext({
+                                  lesson,
+                                  classCohort: selectedCohort,
+                                })
+                              }
+                              className="hq-btn-primary text-xs"
+                            >
+                              <BookOpen className="w-4 h-4" />
+                              Open lesson
+                            </button>
+                            {!isGuardian && (
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleLessonDone(doneKey, isDone)}
+                                className="hq-btn-secondary text-xs"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                {isDone ? 'Done ✓' : 'Mark as done'}
+                              </button>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            disabled={!prereq.unlocked || closed}
-                            onClick={() => {
-                              setActiveStudioLesson(lesson);
-                              if (!viewedStudioLessonIds.includes(lesson.id)) {
-                                const next = [...viewedStudioLessonIds, lesson.id];
-                                setViewedStudioLessonIds(next);
-                                try {
-                                  localStorage.setItem('hq_viewed_studio_lessons', JSON.stringify(next));
-                                } catch {
-                                  // ignore storage quota error
-                                }
-                              }
-                            }}
-                            className="hq-btn-primary text-xs self-start disabled:opacity-50"
-                          >
-                            <BookOpen className="w-3.5 h-3.5" />{' '}
-                            {!prereq.unlocked ? 'Locked' : closed ? 'Closed' : 'Open lesson'}
-                          </button>
                         </div>
                       );
                     })}
-                  </div>
-                </section>
-              );
-            })()}
-
-            {levelUnits.length === 0 ? (
-              <div className="hq-card p-6 text-sm text-[#6E6468] dark:text-neutral-400">
-                No units published for Level {activeLevelId} yet.
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {levelUnits.map((unit) => {
-                  const items = lessonItems
-                    .filter(
-                      (li) =>
-                        isSameLevel(li.levelId, unit.levelId) &&
-                        li.unitNumber === unit.unitNumber &&
-                        (li.scope === 'level' || !li.classId || classes.some((c) => c.id === li.classId))
-                    )
-                    .sort((a, b) => (a.order || 0) - (b.order || 0));
-
-                  const prog = unitProgress.find(
-                    (up) => up.levelId === unit.levelId && up.unit === unit.unitNumber
-                  );
-
-                  return (
-                    <section key={unit.id} className="hq-card p-5 space-y-4">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#EFE5E3] dark:border-[#2E272B]">
-                        <div>
-                          <div className="text-xs font-bold text-[#8A1F31] dark:text-[#E0596F]">
-                            {unit.levelId} · Unit {unit.unitNumber}
-                          </div>
-                          <h3 className="text-lg font-semibold">{unit.title}</h3>
-                          {unit.summary && (
-                            <p className="text-xs text-[#6E6468] dark:text-neutral-400 mt-0.5">
-                              {unit.summary}
-                            </p>
-                          )}
-                        </div>
-
-                        {prog ? (
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <StatusChip
-                              label={`${prog.completionPct}% done · Best ${prog.bestScorePct}%`}
-                              tone={prog.completionPct >= 100 ? 'success' : 'warning'}
-                            />
-                            {prog.firstCompletedAt && (
-                              <span className="text-[11px] text-[#6E6468] dark:text-neutral-400 tabular-nums">
-                                1st done: {prog.firstCompletedAt.slice(0, 10)}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <StatusChip label="Not started" tone="neutral" />
-                        )}
-                      </div>
-
-                      {items.length === 0 ? (
-                        <p className="text-xs text-[#6E6468] dark:text-neutral-400">
-                          Materials for Unit {unit.unitNumber} will be released soon.
-                        </p>
-                      ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                          {items.map((item) => {
-                            const Icon =
-                              item.type === 'Practice website'
-                                ? Globe
-                                : item.type === 'Video'
-                                ? Play
-                                : item.type === 'PDF-worksheet'
-                                ? FileText
-                                : BookOpen;
-
-                            return (
-                              <div
-                                key={item.id}
-                                className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF2EC]/55 dark:bg-[#181417] p-4 flex flex-col justify-between gap-3"
-                              >
-                                <div className="space-y-1.5">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#8A1F31] dark:text-[#E0596F]">
-                                      <Icon className="w-3.5 h-3.5" />
-                                      {item.type}
-                                    </span>
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      {activeClass?.includeOptionalLessons === false &&
-                                        item.countsAsClassDay === false && (
-                                          <StatusChip label="Extra practice" tone="gold" />
-                                        )}
-                                      {item.dueDate && (() => {
-                                        const dl = formatDeadlineInTimeZone(
-                                          item.dueDate,
-                                          userTimeZone,
-                                          schoolTimeZone
-                                        );
-                                        return (
-                                          <span className="text-[11px] font-semibold text-[#6E6468] dark:text-neutral-400 tabular-nums">
-                                            Due {dl ? dl.localLabel : item.dueDate}
-                                          </span>
-                                        );
-                                      })()}
-                                    </div>
-                                  </div>
-                                  <div className="font-bold text-sm leading-snug">{item.title}</div>
-                                  {item.instructions && (
-                                    <p className="text-xs text-[#6E6468] dark:text-neutral-400">
-                                      {item.instructions}
-                                    </p>
-                                  )}
-                                </div>
-
-                                <div className="flex flex-wrap items-center gap-2">
-                                  {(() => {
-                                    const matchedPracticeQuiz =
-                                      (item.practiceSetId &&
-                                        levelLockedQuizzes.find((q) => q.id === item.practiceSetId)) ||
-                                      (item.lessonCode &&
-                                        levelLockedQuizzes.find((q) => q.lessonCode === item.lessonCode)) ||
-                                      null;
-                                    if (matchedPracticeQuiz) {
-                                      const matchedSession = sessions.find(
-                                        (s) =>
-                                          s.classId === activeClass?.id &&
-                                          s.status !== 'Cancelled' &&
-                                          ((item.practiceSetId && s.practiceSetId === item.practiceSetId) ||
-                                            (item.lessonCode && s.lessonCode === item.lessonCode))
-                                      );
-                                      const sessionReleaseMode =
-                                        matchedSession?.practiceReleaseMode ||
-                                        activeClass?.defaultReleaseMode;
-                                      const rel = evaluatePracticeReleaseForClass({
-                                        quiz: matchedPracticeQuiz,
-                                        cohort: activeClass,
-                                        lessonDayNo: item.dayNo,
-                                      });
-                                      let isVisible = rel.isVisible;
-                                      let isOpen = rel.isOpen;
-                                      let releaseDateIso = rel.releaseDateIso;
-                                      if (matchedSession) {
-                                        if (sessionReleaseMode === 'hidden') {
-                                          isVisible = false;
-                                        } else if (sessionReleaseMode === 'open_now') {
-                                          isVisible = true;
-                                          isOpen = true;
-                                        } else if (sessionReleaseMode === 'follow_schedule') {
-                                          isVisible = true;
-                                          releaseDateIso = matchedSession.date;
-                                          isOpen = matchedSession.date <= todayMmt;
-                                        }
-                                      }
-                                      if (!isVisible) return null;
-                                      const relLabel = releaseDateIso
-                                        ? formatDeadlineInTimeZone(
-                                            `${releaseDateIso}T09:00`,
-                                            userTimeZone,
-                                            schoolTimeZone
-                                          )?.localLabel || releaseDateIso
-                                        : '';
-                                      return isOpen ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            if (softLock.locked) {
-                                              setPaymentBanner(
-                                                'Quizzes are temporarily paused while an overdue invoice is pending.'
-                                              );
-                                              return;
-                                            }
-                                            setActiveQuiz(
-                                              stripQuizKeysForStudent({
-                                                ...matchedPracticeQuiz,
-                                                mode: 'practice',
-                                                displayMode: 'one_per_page',
-                                              })
-                                            );
-                                          }}
-                                          className="hq-btn-primary text-xs"
-                                        >
-                                          <Play className="w-3.5 h-3.5" />
-                                          Practise this lesson ({matchedPracticeQuiz.questions.length} Qs)
-                                        </button>
-                                      ) : (
-                                        <span className="inline-flex items-center gap-1.5 text-xs text-[#6E6468] dark:text-[#A89CA0]">
-                                          <Lock className="w-3.5 h-3.5" />
-                                          Opens {relLabel}
-                                        </span>
-                                      );
-                                    }
-                                    return null;
-                                  })()}
-                                  {item.type === 'Slides' ||
-                                  item.type === 'Video' ||
-                                  item.type === 'Practice website' ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => setActiveLesson(item)}
-                                      className={
-                                        item.type === 'Practice website'
-                                          ? 'hq-btn-primary text-xs w-full'
-                                          : 'hq-btn-secondary text-xs w-full'
-                                      }
-                                    >
-                                      {item.type === 'Practice website'
-                                        ? 'Open Practice (Auto-Tracked)'
-                                        : `View ${item.type}`}
-                                    </button>
-                                  ) : (
-                                    <a
-                                      href={item.url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="hq-btn-ghost text-xs w-full"
-                                    >
-                                      <ExternalLink className="w-3.5 h-3.5" />
-                                      Open {item.type}
-                                    </a>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </section>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* TAB 2B: QUIZZES & HOMEWORK (Phase 2 & Part 6A) */}
         {activeTab === 'work' && (
@@ -3991,6 +4599,11 @@ export const StudentPortal: React.FC = () => {
                             <span className="text-[11px] text-[#6E6468] dark:text-neutral-400">
                               Issued {formatMyanmarDate(inv.createdAt)}
                               {inv.notes ? ` · ${inv.notes}` : ''}
+                              {invPayments.some((p) => p.source === 'staff' && p.status === 'Verified') && (
+                                <strong className="ml-1.5 text-[#2E8B57]">
+                                  · Paid · recorded by Teacher Hein
+                                </strong>
+                              )}
                             </span>
                             <div className="flex flex-wrap items-center gap-2">
                               {canPay && (
@@ -4003,6 +4616,54 @@ export const StudentPortal: React.FC = () => {
                                   Pay / Upload Proof
                                 </button>
                               )}
+                              {!isGuardian &&
+                                (inv.status === 'Paid' || inv.status === 'Partially paid') &&
+                                invPayments.some((p) => p.status === 'Verified') && (
+                                  <label className="hq-btn-ghost text-xs cursor-pointer">
+                                    <Upload className="w-3.5 h-3.5" />
+                                    {uploadingExtraProofPayId === inv.id
+                                      ? 'Uploading...'
+                                      : 'Add my payment screenshot'}
+                                    <input
+                                      type="file"
+                                      accept="image/*,application/pdf"
+                                      className="hidden"
+                                      disabled={uploadingExtraProofPayId === inv.id}
+                                      onChange={async (e) => {
+                                        const file = e.target.files?.[0];
+                                        e.target.value = '';
+                                        if (!file || !effectiveProfile) return;
+                                        const verifiedPay = invPayments.find(
+                                          (p) => p.status === 'Verified'
+                                        );
+                                        if (!verifiedPay) return;
+                                        setUploadingExtraProofPayId(inv.id);
+                                        try {
+                                          const url = await uploadPaymentProofFile(
+                                            file,
+                                            effectiveProfile.uid,
+                                            verifiedPay.id
+                                          );
+                                          await attachStudentScreenshotToExistingPayment({
+                                            payment: verifiedPay,
+                                            newProofUrls: [url],
+                                          });
+                                          setPaymentBanner(
+                                            `Attached your payment screenshot to ${inv.invoiceNumber} (${verifiedPay.receiptNumber || 'Verified payment'}).`
+                                          );
+                                        } catch (err) {
+                                          setPaymentBanner(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Failed to attach payment screenshot.'
+                                          );
+                                        } finally {
+                                          setUploadingExtraProofPayId(null);
+                                        }
+                                      }}
+                                    />
+                                  </label>
+                                )}
                               {effectiveStatus === 'Proof submitted' && (
                                 <span className="text-xs font-bold text-[#8A1F31] dark:text-[#E0596F]">
                                   Proof submitted — awaiting verification
@@ -4420,37 +5081,131 @@ export const StudentPortal: React.FC = () => {
         />
       )}
 
-      {/* Part 6A: Published Interactive Lesson Modal */}
-      {activeStudioLesson && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3 sm:p-5">
-          <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
-                Heinfinity English · Interactive Lesson
-              </span>
-              <button
-                type="button"
-                onClick={() => setActiveStudioLesson(null)}
-                className="hq-btn-secondary text-xs"
-              >
-                Close lesson
-              </button>
+      {/* Part 6A & Part B: Published Interactive Lesson Modal (with Session Stage Visibility, Mark as Done, and In-Lesson Homework Submission) */}
+      {(activeStudioLessonContext || activeStudioLesson) && (() => {
+        const ctxLesson = activeStudioLessonContext?.lesson || activeStudioLesson!;
+        const ctxSession = activeStudioLessonContext?.session;
+        const ctxClass =
+          activeStudioLessonContext?.classCohort ||
+          classes.find((c) => c.levelId === ctxLesson.levelId) ||
+          activeClass;
+        const ctxDoneKey = ctxSession?.lessonCode || ctxLesson.lessonCode || ctxSession?.id || ctxLesson.id;
+        const isCtxDone = completedLessonSet.has(ctxDoneKey);
+        const ctxStage = getCurrentSessionStage(ctxSession, Date.now(), schoolTimeZone);
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3 sm:p-5">
+            <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
+                    Heinfinity English · {ctxClass?.name || `Level ${ctxLesson.levelId}`}
+                  </span>
+                  {ctxLesson.lessonCode && (
+                    <span className="px-2 py-0.5 rounded bg-[#FFF2EC] font-mono text-[11px] font-bold text-[#8A1F31]">
+                      {ctxLesson.lessonCode}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {!isGuardian && effectiveProfile && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextDone = !isCtxDone;
+                        setLocalCompletedLessonIds((prev) =>
+                          nextDone
+                            ? Array.from(new Set([...prev, ctxDoneKey]))
+                            : prev.filter((id) => id !== ctxDoneKey)
+                        );
+                        if (!useLocalDemo) {
+                          await toggleStudentLessonCompleted(
+                            effectiveProfile.uid,
+                            ctxDoneKey,
+                            nextDone
+                          ).catch(() => undefined);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        isCtxDone
+                          ? 'bg-[#2E8B57] text-white border-[#2E8B57]'
+                          : 'bg-[#FFF2EC] text-[#8A1F31] border-[#8A1F31]/30'
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {isCtxDone ? 'Completed ✓' : 'Mark lesson as done'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveStudioLessonContext(null);
+                      setActiveStudioLesson(null);
+                    }}
+                    className="hq-btn-secondary text-xs"
+                  >
+                    Close lesson
+                  </button>
+                </div>
+              </div>
+              <LessonBlockStudentView
+                lesson={ctxLesson}
+                quizzes={levelLockedQuizzes}
+                studentName={displayName}
+                studentUid={targetStudentId}
+                classNameLabel={ctxClass?.name || `Level ${ctxLesson.levelId}`}
+                allowedDomains={allowedDomains}
+                session={ctxSession}
+                sessionStage={ctxStage}
+                studentTimeZone={userTimeZone}
+                schoolTimeZone={schoolTimeZone}
+                onLaunchQuiz={(qz) => {
+                  setActiveStudioLessonContext(null);
+                  setActiveStudioLesson(null);
+                  setActiveQuiz(
+                    stripQuizKeysForStudent({
+                      ...qz,
+                      mode: 'practice',
+                      displayMode: 'one_per_page',
+                    })
+                  );
+                }}
+                onPracticeProgress={handleSavePracticeProgress}
+                onSubmitHomework={
+                  !isGuardian && effectiveProfile
+                    ? async (block, { content: responseText, attachmentUrl: linkUrl }) => {
+                        const targetCls = ctxClass || activeClass;
+                        await createSubmission({
+                          studentId: effectiveProfile.uid,
+                          studentName: effectiveProfile.displayName,
+                          guardianUid: effectiveProfile.guardianUid || '',
+                          classId: targetCls?.id || 'general',
+                          className: targetCls?.name || `Level ${ctxLesson.levelId}`,
+                          levelId: ctxLesson.levelId,
+                          teacherIds: targetCls?.teacherIds || ctxLesson.teacherIds || [],
+                          assessmentType: 'Homework',
+                          title: `${ctxLesson.lessonCode ? `${ctxLesson.lessonCode} · ` : ''}${block.title || 'Lesson Homework'}`,
+                          contentText: responseText,
+                          linkUrl: linkUrl || '',
+                          wordCount: countWords(responseText),
+                          rubricType: 'writing',
+                          maxScore: block.maxPoints || 20,
+                          unitNumber: ctxLesson.unitNumber,
+                          lessonCode: ctxLesson.lessonCode,
+                        });
+                        void recordActivity(
+                          'submitted_writing_speaking',
+                          `Submitted homework for ${ctxLesson.lessonCode || ctxLesson.title}`,
+                          { lessonCode: ctxLesson.lessonCode }
+                        );
+                      }
+                    : undefined
+                }
+              />
             </div>
-            <LessonBlockStudentView
-              lesson={activeStudioLesson}
-              quizzes={quizzes}
-              studentName={displayName}
-              classNameLabel={activeClass?.name || `Level ${activeStudioLesson.levelId}`}
-              allowedDomains={allowedDomains}
-              onLaunchQuiz={(qz) => {
-                setActiveStudioLesson(null);
-                setActiveQuiz(qz);
-              }}
-              onPracticeProgress={handleSavePracticeProgress}
-            />
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Part 6A/6B: Published 4-Skill Assessment / Exam Mode Runner Modal (sanitized: no transcripts/model answers before release) */}
       {activeStudioAssessment && (

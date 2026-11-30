@@ -1,3 +1,5 @@
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { storage } from '../firebase/config';
 import {
   Coupon,
   FinanceSettings,
@@ -95,12 +97,23 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
   },
 ];
 
+export const STAFF_PAYMENT_METHOD_OPTIONS = [
+  'KBZPay',
+  'WavePay',
+  'AYA Pay',
+  'CB Pay',
+  'UAB Pay',
+  'Bank transfer',
+  'Cash',
+  'Other',
+] as const;
+
 export const DEFAULT_FINANCE_SETTINGS: FinanceSettings = {
   paymentMethods: DEFAULT_PAYMENT_METHODS,
   softLockEnabled: true,
   softLockGraceDays: 5,
   invoicePrefix: 'HE-2026',
-  receiptPrefix: 'HE-REC-2026',
+  receiptPrefix: 'RC-2026',
   telegramAdminHandle: 'https://t.me/+959988265078',
 };
 
@@ -116,7 +129,7 @@ export function generateNextInvoiceNumber(existing: Invoice[], prefix = 'HE-2026
   return `${prefix}-${String(maxNum + 1).padStart(4, '0')}`;
 }
 
-export function generateNextReceiptNumber(existing: Invoice[], prefix = 'HE-REC-2026'): string {
+export function generateNextReceiptNumber(existing: Invoice[], prefix = 'RC-2026'): string {
   let maxNum = 0;
   for (const inv of existing) {
     if (!inv.receiptNumber) continue;
@@ -126,7 +139,8 @@ export function generateNextReceiptNumber(existing: Invoice[], prefix = 'HE-REC-
       if (n > maxNum) maxNum = n;
     }
   }
-  return `${prefix}-${String(maxNum + 1).padStart(4, '0')}`;
+  const normalizedPrefix = prefix === 'HE-REC-2026' ? 'RC-2026' : (prefix || 'RC-2026');
+  return `${normalizedPrefix}-${String(maxNum + 1).padStart(4, '0')}`;
 }
 
 export function daysBetweenIso(fromIso: string, toIso: string): number {
@@ -304,3 +318,106 @@ export function compressImageFileToDataUrl(file: File, maxWidth = 900, quality =
     reader.readAsDataURL(file);
   });
 }
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read file.'));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Validates and uploads an image or PDF payment receipt (max 5 MB) to Firebase Storage
+ * at payments/{studentId}/{paymentId}/{filename}, returning the download URL.
+ * If the Storage bucket is unreachable in a preview/sandbox environment, gracefully falls
+ * back to a compressed image thumbnail or bounded PDF data URL so the user's upload succeeds.
+ */
+export async function uploadPaymentProofFile(
+  fileOrObj:
+    | File
+    | {
+        file: File;
+        invoiceId?: string;
+        studentId?: string;
+        paymentId?: string;
+      },
+  studentIdArg?: string,
+  paymentIdArg?: string
+): Promise<string> {
+  const file = fileOrObj instanceof File ? fileOrObj : fileOrObj.file;
+  const studentId =
+    fileOrObj instanceof File ? studentIdArg || 'student' : fileOrObj.studentId || 'student';
+  const paymentId =
+    fileOrObj instanceof File
+      ? paymentIdArg || 'payment'
+      : fileOrObj.paymentId || fileOrObj.invoiceId || 'payment';
+  const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
+  if (file.size > MAX_BYTES) {
+    throw new Error(`File "${file.name}" is larger than 5 MB. Please choose a file under 5 MB.`);
+  }
+  const isImage = file.type.startsWith('image/');
+  const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+  if (!isImage && !isPdf) {
+    throw new Error(`File "${file.name}" must be an image (JPG, PNG, WEBP) or PDF.`);
+  }
+
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'receipt';
+  const storagePath = `payments/${studentId}/${paymentId}/${Date.now()}_${safeName}`;
+
+  try {
+    const storageRef = ref(storage, storagePath);
+    const uploadTaskPromise = uploadBytes(storageRef, file, {
+      contentType: file.type || (isPdf ? 'application/pdf' : 'image/jpeg'),
+    });
+    const timeoutPromise = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('Storage upload timeout')), 4500)
+    );
+    const snapshot = await Promise.race([uploadTaskPromise, timeoutPromise]);
+    const downloadUrl = await getDownloadURL(snapshot.ref);
+    return downloadUrl;
+  } catch {
+    // Graceful fallback if Firebase Storage bucket rules/CORS are not active in sandbox preview
+    if (isImage) {
+      return compressImageFileToDataUrl(file, 820, 0.65);
+    }
+    const pdfDataUrl = await readFileAsDataUrl(file);
+    if (pdfDataUrl.length <= 160000) {
+      return pdfDataUrl;
+    }
+    throw new Error(
+      `PDF "${file.name}" is too large for inline fallback. Please upload a screenshot image (PNG/JPG) or smaller PDF.`
+    );
+  }
+}
+
+export async function uploadPaymentProofFiles(
+  filesOrParams:
+    | File[]
+    | {
+        files: File[];
+        studentId: string;
+        paymentId?: string;
+        invoiceId?: string;
+      },
+  studentIdArg?: string,
+  paymentIdArg?: string
+): Promise<string[]> {
+  const files = Array.isArray(filesOrParams) ? filesOrParams : filesOrParams.files;
+  const studentId = Array.isArray(filesOrParams)
+    ? studentIdArg || 'student'
+    : filesOrParams.studentId || 'student';
+  const paymentId = Array.isArray(filesOrParams)
+    ? paymentIdArg || 'payment'
+    : filesOrParams.paymentId || filesOrParams.invoiceId || 'payment';
+
+  const urls: string[] = [];
+  for (const file of (files || []).slice(0, 6)) {
+    const url = await uploadPaymentProofFile(file, studentId, paymentId);
+    urls.push(url);
+  }
+  return urls;
+}
+
+

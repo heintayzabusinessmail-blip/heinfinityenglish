@@ -35,6 +35,7 @@
         "availableTrialTimes": { "type": "array", "description": "Up to 15 trial availability windows" },
         "privateNotes": { "type": "string", "maxLength": 2000 },
         "notes": { "type": "string", "maxLength": 2000 },
+        "completedLessonIds": { "type": "array", "description": "Up to 500 completed lesson/session keys" },
         "status": { "type": "string", "enum": ["Active", "Pending", "Inactive"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -125,6 +126,8 @@
         "linkedPracticeSetIds": { "type": "array", "description": "Up to 150 master practice set IDs linked to this class without duplicating questions" },
         "lessonSchedule": { "type": "object", "description": "Map of lessonCode -> scheduled YYYY-MM-DD date" },
         "skippedDates": { "type": "array", "description": "Up to 60 skipped YYYY-MM-DD dates" },
+        "classLessonMode": { "type": "string", "enum": ["master_auto_sync", "customised_per_class", "teacher_prepared_only"] },
+        "notifyStudentsOnLessonUpdate": { "type": "boolean" },
         "templateAppliedAt": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "enum": ["Active", "Upcoming", "Completed", "Archived"] },
         "published": { "type": "boolean" },
@@ -687,6 +690,12 @@
         "paidAt": { "type": "string", "maxLength": 40 },
         "notes": { "type": "string", "maxLength": 1000 },
         "createdBy": { "type": "string", "maxLength": 128 },
+        "recordedByRole": { "type": "string", "enum": ["owner", "admin", "staff", "student"] },
+        "recordedByName": { "type": "string", "maxLength": 120 },
+        "receiptVoided": { "type": "boolean" },
+        "voidReason": { "type": "string", "maxLength": 600 },
+        "voidedAt": { "type": "string", "maxLength": 40 },
+        "voidedBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -694,7 +703,7 @@
     },
     "PaymentProof": {
       "title": "PaymentProof",
-      "description": "Manual Myanmar payment proof uploaded by student and verified/rejected by Owner/Admin. Extensible for future server-side merchant gateways.",
+      "description": "Manual Myanmar payment proof uploaded by student or recorded directly by Owner/Admin. Supports multiple screenshot/PDF attachments and receipt voiding.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -708,15 +717,23 @@
         "levelId": { "type": "string", "maxLength": 32 },
         "method": { "type": "string", "minLength": 1, "maxLength": 60 },
         "amountMmk": { "type": "number" },
-        "transactionId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "transactionId": { "type": "string", "maxLength": 120 },
         "paymentDate": { "type": "string", "maxLength": 20 },
         "proofUrl": { "type": "string", "maxLength": 200000 },
+        "proofUrls": { "type": "array", "description": "Up to 10 uploaded receipt image or PDF URLs" },
+        "studentProofUrls": { "type": "array", "description": "Up to 10 supplementary screenshots uploaded by student" },
         "note": { "type": "string", "maxLength": 600 },
-        "status": { "type": "string", "enum": ["Pending", "Verified", "Rejected"] },
+        "status": { "type": "string", "enum": ["Pending", "Verified", "Rejected", "Voided"] },
+        "source": { "type": "string", "enum": ["student", "staff"] },
+        "recordedBy": { "type": "string", "maxLength": 128 },
+        "recordedByName": { "type": "string", "maxLength": 120 },
         "rejectionReason": { "type": "string", "maxLength": 600 },
         "receiptNumber": { "type": "string", "maxLength": 40 },
         "verifiedBy": { "type": "string", "maxLength": 128 },
         "verifiedAt": { "type": "string", "maxLength": 40 },
+        "voidReason": { "type": "string", "maxLength": 600 },
+        "voidedBy": { "type": "string", "maxLength": 128 },
+        "voidedAt": { "type": "string", "maxLength": 40 },
         "gatewayProvider": { "type": "string", "maxLength": 40 },
         "gatewayRef": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -1271,6 +1288,116 @@
         "reviewedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "itemKind", "itemId", "itemTitle", "levelId", "unitNumber", "authorUid", "authorName", "status", "submittedAt"]
+    },
+    "StudentPresence": {
+      "title": "StudentPresence",
+      "description": "Live student presence and current activity heartbeat. Only the student can write their own document with server timestamp; only assigned teachers and Owner/Admin can read.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["online", "idle", "offline"] },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "currentPage": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "currentActivity": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "currentSetId": { "type": "string", "maxLength": 128 },
+        "currentSetTitle": { "type": "string", "maxLength": 180 },
+        "currentLessonCode": { "type": "string", "maxLength": 64 },
+        "currentQuestionIndex": { "type": "number" },
+        "currentTotalQuestions": { "type": "number" },
+        "currentScoreSoFar": { "type": "number" },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 140 },
+        "levelId": { "type": "string", "maxLength": 64 },
+        "teacherIds": { "type": "array", "maxItems": 10, "items": { "type": "string" } },
+        "country": { "type": "string", "maxLength": 12 },
+        "timeZone": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["studentId", "studentName", "status", "lastActiveAt", "currentPage", "currentActivity", "teacherIds", "updatedAt"]
+    },
+    "StudentActivityEvent": {
+      "title": "StudentActivityEvent",
+      "description": "Immutable student activity event log. Student creates own events with server timestamp; assigned teachers and Owner/Admin read; Owner cleans up after retention window.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 140 },
+        "levelId": { "type": "string", "maxLength": 64 },
+        "teacherIds": { "type": "array", "maxItems": 10, "items": { "type": "string" } },
+        "type": {
+          "type": "string",
+          "enum": [
+            "signed_in", "opened_lesson", "opened_practice_set", "answered_question",
+            "skipped_speaking", "submitted_set", "submitted_writing_speaking",
+            "joined_live_class", "viewed_results", "viewed_paid_invoice", "uploaded_payment_proof"
+          ]
+        },
+        "lessonCode": { "type": "string", "maxLength": 64 },
+        "setId": { "type": "string", "maxLength": 128 },
+        "setTitle": { "type": "string", "maxLength": 180 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "scorePct": { "type": "number" },
+        "isCorrect": { "type": "boolean" },
+        "timeTakenSec": { "type": "number" },
+        "questionIndex": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtIso": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "studentId", "studentName", "teacherIds", "type", "details", "createdAt", "createdAtIso"]
+    },
+    "ClassLesson": {
+      "title": "ClassLesson",
+      "description": "Per-class lesson copy or teacher-prepared lesson synced live to the student portal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "masterLessonId": { "type": "string", "maxLength": 128 },
+        "masterUpdatedAt": { "type": "string", "maxLength": 40 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "unitNumber": { "type": "number" },
+        "lessonCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "shortLessonCode": { "type": "string", "maxLength": 24 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "summary": { "type": "string", "maxLength": 600 },
+        "skill": { "type": "string", "maxLength": 40 },
+        "blocks": { "type": "array", "description": "Up to 60 lesson blocks (excluding teacher notes)" },
+        "practiceSetId": { "type": "string", "maxLength": 80 },
+        "isCustomised": { "type": "boolean" },
+        "lessonMode": { "type": "string", "enum": ["master_auto_sync", "customised_per_class", "teacher_prepared_only"] },
+        "teacherIds": { "type": "array", "description": "Up to 10 teacher UIDs" },
+        "studentIds": { "type": "array", "description": "Up to 80 student UIDs" },
+        "guardianIds": { "type": "array", "description": "Up to 80 guardian UIDs" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "classId", "className", "levelId", "unitNumber", "lessonCode", "title", "blocks", "isCustomised", "lessonMode", "teacherIds", "studentIds", "updatedByUid", "updatedByName", "createdAt", "updatedAt"]
+    },
+    "LessonTeacherNote": {
+      "title": "LessonTeacherNote",
+      "description": "Staff-only teacher notes document for master or class lessons. Strictly inaccessible to students.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lessonId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "lessonCode": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 10000 },
+        "teacherIds": { "type": "array", "description": "Up to 10 teacher UIDs" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "lessonId", "notes", "teacherIds", "updatedByUid", "updatedByName", "updatedAt"]
     }
   },
   "firestore": {
@@ -1481,6 +1608,22 @@
     "/studentMastery/{studentId}": {
       "schema": { "$ref": "#/entities/StudentMastery" },
       "description": "Auto-updated student practice mastery, streak, XP, badges, and Unit/Skill/Tag accuracy. Strictly scoped to own student, linked guardian, assigned teachers, and Owner/Admin."
+    },
+    "/presence/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentPresence" },
+      "description": "Live student presence and current activity heartbeat. Student updates own document; assigned teachers and Owner/Admin read; students cannot read other students' presence."
+    },
+    "/activityEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/StudentActivityEvent" },
+      "description": "Immutable student learning activity event log. Student creates own events; assigned teachers and Owner/Admin read; Owner cleans up events older than 180 days."
+    },
+    "/classLessons/{classLessonId}": {
+      "schema": { "$ref": "#/entities/ClassLesson" },
+      "description": "Per-class customised or teacher-prepared lessons. Owner and the class's teachers write; enrolled students in that class read."
+    },
+    "/lessonTeacherNotes/{noteDocId}": {
+      "schema": { "$ref": "#/entities/LessonTeacherNote" },
+      "description": "Staff-only teacher notes for master or class lessons. Strictly staff-only; students DENIED."
     }
   }
 }

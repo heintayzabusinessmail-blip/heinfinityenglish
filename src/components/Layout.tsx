@@ -189,6 +189,7 @@ export const Layout: React.FC<{
   onOpenMobileDrawerRef?: (fn: () => void) => void;
   fullWidth?: boolean;
   topBarExtra?: React.ReactNode;
+  onOpenGuide?: () => void;
 }> = ({
   children,
   portalSubtitle,
@@ -202,6 +203,7 @@ export const Layout: React.FC<{
   onOpenMobileDrawerRef,
   fullWidth = false,
   topBarExtra,
+  onOpenGuide,
 }) => {
   const {
     firebaseUser,
@@ -852,7 +854,14 @@ export const Layout: React.FC<{
           </button>
           <button
             type="button"
-            onClick={() => setHelpOpen(true)}
+            onClick={() => {
+              setMobileDrawerOpen(false);
+              if (onOpenGuide) {
+                onOpenGuide();
+              } else {
+                setHelpOpen(true);
+              }
+            }}
             aria-label={t('nav.help')}
             title={t('nav.help')}
             className="w-9 h-9 rounded-[10px] border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] text-[#5C5256] dark:text-[#D5CBD0] hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center justify-center transition-colors cursor-pointer"
@@ -943,6 +952,15 @@ export const Layout: React.FC<{
                 </button>
               )}
               {effectiveProfile && renderBellPopover()}
+              <button
+                type="button"
+                onClick={() => (onOpenGuide ? onOpenGuide() : setHelpOpen(true))}
+                aria-label={t('nav.help')}
+                title={t('nav.help')}
+                className="w-10 h-10 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] flex items-center justify-center text-[#6E6468] dark:text-[#C4B9BD]"
+              >
+                <HelpCircle className="w-[18px] h-[18px]" strokeWidth={1.75} />
+              </button>
             </div>
           </header>
 
@@ -988,7 +1006,7 @@ export const Layout: React.FC<{
                 {effectiveProfile && renderBellPopover()}
                 <button
                   type="button"
-                  onClick={() => setHelpOpen(true)}
+                  onClick={() => (onOpenGuide ? onOpenGuide() : setHelpOpen(true))}
                   className="h-10 px-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-xs font-medium text-[#6E6468] dark:text-[#C4B9BD] hover:text-[#1F1A1C] dark:hover:text-white hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <HelpCircle className="w-4 h-4" strokeWidth={1.75} />
