@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Clock,
   Eye,
+  FileDown,
   Globe,
   GraduationCap,
   HelpCircle,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { db } from '../firebase/config';
 import { useAuth, PreviewRole } from '../context/AuthContext';
+import { downloadAuditReportPdf } from '../utils/auditReportPdf';
 import { markNotificationRead } from '../services/firestoreService';
 import { AppNotification } from '../types/hq';
 import { TEACHER_HEIN_AVATAR } from '../utils/myanmar';
@@ -93,7 +95,7 @@ export interface PageHelpConfig {
 function getDefaultHelpForPath(pathname: string): PageHelpConfig {
   if (pathname.startsWith('/admin')) {
     return {
-      pageTitle: 'Owner & Admin HQ',
+      pageTitle: 'Owner & Admin Workspace',
       summary:
         'Manage your entire school in one place — classes, teachers, students, grades, Myanmar payments, and full manual edits.',
       steps: [
@@ -549,11 +551,61 @@ export const Layout: React.FC<{
       };
     }
 
+    // Fallback for old notifications that were saved without a linkPath
+    const titleAndType = `${n.type || ''} ${n.title || ''} ${n.body || ''}`.toLowerCase();
+    const isStaffView =
+      location.pathname.startsWith('/teach') || location.pathname.startsWith('/admin');
+
+    if (/homework/.test(titleAndType)) {
+      return {
+        url: isStaffView ? `/teach/homework?n=${encodeURIComponent(n.id)}` : `/app/homework?n=${encodeURIComponent(n.id)}`,
+        actionLabel: 'Open homework →',
+      };
+    }
+    if (/invoice|payment|receipt|fee|overdue/.test(titleAndType)) {
+      return {
+        url: location.pathname.startsWith('/admin')
+          ? `/admin?tab=payments&n=${encodeURIComponent(n.id)}`
+          : `/app?tab=billing&n=${encodeURIComponent(n.id)}`,
+        actionLabel: 'Open fees & receipts →',
+      };
+    }
+    if (/attendance|present|absent/.test(titleAndType)) {
+      return {
+        url: isStaffView ? `/teach?n=${encodeURIComponent(n.id)}` : `/app?tab=attendance&n=${encodeURIComponent(n.id)}`,
+        actionLabel: 'Open attendance →',
+      };
+    }
+    if (/grade|marked|feedback|score|result|quiz/.test(titleAndType)) {
+      return {
+        url: isStaffView ? `/teach?tab=marking&n=${encodeURIComponent(n.id)}` : `/app/results?n=${encodeURIComponent(n.id)}`,
+        actionLabel: 'Open results →',
+      };
+    }
+    if (/certificate|report card/.test(titleAndType)) {
+      return {
+        url: `/app?tab=reports&n=${encodeURIComponent(n.id)}`,
+        actionLabel: 'Open reports →',
+      };
+    }
+    if (/schedule|session|reschedule/.test(titleAndType)) {
+      return {
+        url: isStaffView ? `/teach?n=${encodeURIComponent(n.id)}` : `/app?tab=schedule&n=${encodeURIComponent(n.id)}`,
+        actionLabel: 'Open schedule →',
+      };
+    }
+    if (/message|announcement/.test(titleAndType)) {
+      return {
+        url: isStaffView ? `/teach?tab=messages&n=${encodeURIComponent(n.id)}` : `/app?tab=messages&n=${encodeURIComponent(n.id)}`,
+        actionLabel: 'Open messages →',
+      };
+    }
+
     const fallback = location.pathname.startsWith('/teach')
-      ? '/teach'
+      ? `/teach?n=${encodeURIComponent(n.id)}`
       : location.pathname.startsWith('/admin')
-        ? '/admin'
-        : '/app';
+        ? `/admin?n=${encodeURIComponent(n.id)}`
+        : `/app?n=${encodeURIComponent(n.id)}`;
     return {
       url: fallback,
       actionLabel: 'Open →',
@@ -1021,6 +1073,17 @@ export const Layout: React.FC<{
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              {(canUseRoleSwitcher || effectiveRole === 'owner' || effectiveRole === 'admin' || effectiveRole === 'teacher') && (
+                <button
+                  type="button"
+                  onClick={downloadAuditReportPdf}
+                  title="Download Full 40-Item Audit Report (PDF)"
+                  className="h-9 px-2.5 rounded-xl border border-[#8A1F31]/30 bg-[#F9ECEE] dark:bg-[#E0596F]/15 text-[#8A1F31] dark:text-[#FF8FA3] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>Audit PDF</span>
+                </button>
+              )}
               <LanguageSwitch compact />
               {renderOwnerTeacherViewSwitch(true)}
               {searchItems && searchItems.length > 0 && (
@@ -1072,6 +1135,17 @@ export const Layout: React.FC<{
                 {topBarExtra}
               </div>
               <div className="flex items-center gap-2">
+                {(canUseRoleSwitcher || effectiveRole === 'owner' || effectiveRole === 'admin' || effectiveRole === 'teacher') && (
+                  <button
+                    type="button"
+                    onClick={downloadAuditReportPdf}
+                    title="Download Full 40-Item Cross-Check Audit Report (PDF)"
+                    className="h-10 px-3 rounded-xl border border-[#8A1F31]/30 bg-[#F9ECEE] dark:bg-[#E0596F]/15 text-xs font-semibold text-[#8A1F31] dark:text-[#FF8FA3] hover:bg-[#8A1F31] hover:text-white transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileDown className="w-4 h-4" />
+                    <span>Audit Report PDF</span>
+                  </button>
+                )}
                 <LanguageSwitch />
                 {effectiveProfile && (
                   <button

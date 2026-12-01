@@ -272,38 +272,6 @@ export const StaffHomeworkWorkspace: React.FC<StaffHomeworkWorkspaceProps> = ({
     return scopedHomework[0] || null;
   }, [scopedHomework, selectedHomeworkId]);
 
-  const syncedHomeworkIdsRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    const nowMs = Date.now();
-    for (const hw of scopedHomework) {
-      if (hw.status !== 'published') continue;
-      if (syncedHomeworkIdsRef.current.has(hw.id)) continue;
-      const cohort = classById.get(hw.classId);
-      if (!cohort) continue;
-      const hasSpecificAssigned =
-        Array.isArray(hw.assignedStudentIds) && hw.assignedStudentIds.length > 0;
-      const expectedUids = hasSpecificAssigned
-        ? hw.assignedStudentIds || []
-        : cohort.studentIds || [];
-      const currentSet = new Set(hw.studentIds || []);
-      const missing = expectedUids.some((uid) => uid && !currentSet.has(uid));
-      const futureVisibleMs = hw.visibleFromIso ? Date.parse(hw.visibleFromIso) : NaN;
-      const hasFutureVisibleFrom =
-        (!Number.isNaN(futureVisibleMs) && futureVisibleMs > nowMs) || Boolean(hw.visibleFrom);
-      if (missing || hasFutureVisibleFrom) {
-        syncedHomeworkIdsRef.current.add(hw.id);
-        onSaveHomework({
-          homework: {
-            ...hw,
-            visibleFromIso: undefined,
-          },
-          cohort,
-          notifyStudents: false,
-        }).catch(() => undefined);
-      }
-    }
-  }, [scopedHomework, classById, onSaveHomework]);
-
   const formCohort = classById.get(formClassId);
   const formSessions = useMemo(
     () =>
@@ -1401,6 +1369,21 @@ export const StaffHomeworkWorkspace: React.FC<StaffHomeworkWorkspaceProps> = ({
                   <p className="text-xs text-[#6E6468] dark:text-[#A89CA0] line-clamp-2">
                     {selectedHomework.instructions}
                   </p>
+                  <div className="pt-1 text-xs font-medium text-[#1E633D] dark:text-[#7BE0A8]">
+                    {selectedHomework.status === 'published' ? (
+                      <span>
+                        Visible to:{' '}
+                        {selectedHomeworkRows.length > 0
+                          ? selectedHomeworkRows.map((r) => r.studentName).join(', ')
+                          : selectedHomework.className}{' '}
+                        ✅
+                      </span>
+                    ) : (
+                      <span className="text-[#9A5B13]">
+                        Draft — publish to make visible to students
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <button
                   type="button"

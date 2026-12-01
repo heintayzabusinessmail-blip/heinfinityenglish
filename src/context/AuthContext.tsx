@@ -30,6 +30,7 @@ import {
   suggestCountryFromTimeZone,
 } from '../utils/worldTime';
 import {
+  runOneTimeHghHomeworkMigration,
   updateUserLanguage,
   updateUserLocationTimeZone,
 } from '../services/firestoreService';
@@ -380,6 +381,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
     return () => unsub();
   }, [profile]);
+
+  // One-time safe migration for pre-existing "hgh" homework in "Private class with Henary"
+  const hghMigrationStartedRef = useRef(false);
+  useEffect(() => {
+    if (!profile || isDemoSandbox) return;
+    if (profile.role !== 'owner' && profile.role !== 'admin' && profile.role !== 'teacher') return;
+    if (hghMigrationStartedRef.current) return;
+    hghMigrationStartedRef.current = true;
+    runOneTimeHghHomeworkMigration({
+      uid: profile.uid,
+      email: profile.email,
+      displayName: profile.displayName,
+    }).catch(() => undefined);
+  }, [profile, isDemoSandbox]);
 
   // Sync signed-in user's preferred language (or default to Myanmar for MM country / my browser)
   useEffect(() => {

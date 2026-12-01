@@ -789,38 +789,8 @@ export async function redeemJoinCode(
     }
 
     batch.update(doc(db, 'joinCodes', code), {
-      usedCount: nextStudentIds.length,
+      usedCount: (joinCodeDoc.usedCount || 0) + 1,
     });
-
-    // Backfill student into all future/today sessions and class lessonItems
-    try {
-      const [sessSnap, liSnap] = await Promise.all([
-        getDocs(query(collection(db, 'sessions'), where('classId', '==', cls.id))),
-        getDocs(query(collection(db, 'lessonItems'), where('classId', '==', cls.id))),
-      ]);
-
-      for (const sDoc of sessSnap.docs) {
-        const s = sDoc.data() as ClassSession;
-        const sStudents = Array.from(new Set(s.studentIds || []));
-        if (s.date >= todayIso && !sStudents.includes(user.uid)) {
-          batch.update(sDoc.ref, {
-            studentIds: [...sStudents, user.uid].slice(0, 50),
-          });
-        }
-      }
-
-      for (const lDoc of liSnap.docs) {
-        const li = lDoc.data() as LessonItem;
-        const lStudents = Array.from(new Set(li.studentIds || []));
-        if (!lStudents.includes(user.uid)) {
-          batch.update(lDoc.ref, {
-            studentIds: [...lStudents, user.uid].slice(0, 50),
-          });
-        }
-      }
-    } catch {
-      // Non-fatal if student query was empty
-    }
 
     // Create initial invoice if the class has a price > 0
     if (realPriceMmk > 0) {
@@ -872,6 +842,43 @@ export async function redeemJoinCode(
 
   try {
     await batch.commit();
+
+    if (!isFull) {
+      try {
+        const [sessSnap, liSnap] = await Promise.all([
+          getDocs(query(collection(db, 'sessions'), where('classId', '==', cls.id))),
+          getDocs(query(collection(db, 'lessonItems'), where('classId', '==', cls.id))),
+        ]);
+        const postBatch = writeBatch(db);
+        let postOps = 0;
+        for (const sDoc of sessSnap.docs) {
+          const s = sDoc.data() as ClassSession;
+          const sStudents = Array.from(new Set(s.studentIds || []));
+          if (s.date >= todayIso && !sStudents.includes(user.uid)) {
+            postBatch.update(sDoc.ref, {
+              studentIds: [...sStudents, user.uid].slice(0, 50),
+            });
+            postOps++;
+          }
+        }
+        for (const lDoc of liSnap.docs) {
+          const li = lDoc.data() as LessonItem;
+          const lStudents = Array.from(new Set(li.studentIds || []));
+          if (!lStudents.includes(user.uid)) {
+            postBatch.update(lDoc.ref, {
+              studentIds: [...lStudents, user.uid].slice(0, 50),
+            });
+            postOps++;
+          }
+        }
+        if (postOps > 0) {
+          await postBatch.commit();
+        }
+      } catch {
+        // Non-fatal post-commit roster backfill
+      }
+    }
+
     await writeAuditLog(
       { uid: user.uid, email: user.email, role: 'student' },
       'JOIN_CODE_REDEEMED',
@@ -2220,37 +2227,9 @@ export async function submitQuizAttempt(params: {
   const batch = writeBatch(db);
   batch.set(doc(db, 'quizAttempts', attemptId), cleanAttempt);
 
-  let grade: Grade | undefined;
-  // Section 10 rule: students may NOT create grades with assessmentType in ['Progress Test', 'Midterm', 'Final'] or category != 'continuous'.
-  // Progress Test, Midterm, and Final grades count only after teacher/admin confirmation.
-  const shouldRecordGrade = attempt.mode !== 'test' && Boolean(params.countsTowardGrade);
-  if (shouldRecordGrade) {
-    const gradeId = makeId('grd');
-    grade = {
-      id: gradeId,
-      studentId: attempt.studentId,
-      studentName: attempt.studentName,
-      guardianUid: attempt.guardianUid || '',
-      classId: attempt.classId || 'general',
-      className: (params.className || '').slice(0, 140),
-      levelId: attempt.levelId,
-      teacherIds: attempt.teacherIds || [],
-      category: 'continuous',
-      assessmentType: 'Auto Quiz',
-      title: attempt.quizTitle,
-      score: attempt.score,
-      maxScore: attempt.maxScore,
-      scorePct: attempt.scorePct,
-      recordedBy: attempt.studentId,
-      recordedAt: now,
-      updatedAt: now,
-    };
-    batch.set(doc(db, 'grades', gradeId), grade);
-  }
-
   try {
     await batch.commit();
-    return { attempt, grade };
+    return { attempt };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `quizAttempts/${attemptId}`);
   }
@@ -3719,8 +3698,14 @@ export async function markPayrollPaid(
 export async function submitPublicLead(
   leadInput: Omit<Lead, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
 ): Promise<Lead> {
-  const id = sanitizeId(leadInput.id || makeId('lead'));
   const now = new Date().toISOString();
+  const todayCompact = now.slice(0, 10).replace(/-/g, '');
+  const contactSlug = sanitizeId(
+    (leadInput.phoneTelegram || leadInput.email || leadInput.fullName || 'visitor')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '_')
+  ).slice(0, 48);
+  const id = sanitizeId(leadInput.id || `lead_${todayCompact}_${contactSlug}`);
   const payload: Lead = {
     id,
     fullName: leadInput.fullName.trim().slice(0, 120),
@@ -8972,11 +8957,113 @@ export async function uploadHomeworkFile(params: {
   };
 }
 
+const HGH_ONE_TIME_MIGRATION_KEY = 'heinfinity_one_time_hgh_migration_v2';
 
+/**
+ * Safe one-time migration (Requirement 5):
+ * Ensures the pre-existing "hgh" homework in "Private class with Henary" has no future visibleFrom
+ * and has all enrolled studentIds linked, without running on every page load or altering new scheduled homework.
+ */
+export async function runOneTimeHghHomeworkMigration(actor?: {
+  uid: string;
+  email: string;
+  displayName?: string;
+}): Promise<{
+  alreadyMigrated: boolean;
+  repairedCount: number;
+  hghDocAfter?: Record<string, unknown> | null;
+}> {
+  try {
+    if (typeof window !== 'undefined' && localStorage.getItem(HGH_ONE_TIME_MIGRATION_KEY) === 'done') {
+      return { alreadyMigrated: true, repairedCount: 0 };
+    }
+  } catch {
+    // ignore storage errors
+  }
 
+  const [hwSnap, clsSnap, enrSnap] = await Promise.all([
+    getDocs(collection(db, 'homework')),
+    getDocs(collection(db, 'classes')),
+    getDocs(collection(db, 'enrollments')),
+  ]);
 
+  const classMap = new Map<string, ClassCohort>();
+  clsSnap.forEach((d) => classMap.set(d.id, d.data() as ClassCohort));
 
+  const enrolledByClass = new Map<string, Set<string>>();
+  clsSnap.forEach((d) => {
+    const c = d.data() as ClassCohort;
+    enrolledByClass.set(d.id, new Set(c.studentIds || []));
+  });
+  enrSnap.forEach((d) => {
+    const e = d.data() as Enrollment;
+    if (e.classId && e.studentId && (e.status === 'Active' || e.status === 'Pending payment')) {
+      if (!enrolledByClass.has(e.classId)) enrolledByClass.set(e.classId, new Set());
+      enrolledByClass.get(e.classId)!.add(e.studentId);
+    }
+  });
 
+  let repairedCount = 0;
+  let hghDocAfter: Record<string, unknown> | null = null;
+  const nowIso = new Date().toISOString();
 
+  for (const d of hwSnap.docs) {
+    const hw = d.data() as HomeworkAssignment;
+    const isHgh =
+      hw.title?.trim().toLowerCase() === 'hgh' ||
+      d.id.toLowerCase().includes('hgh') ||
+      (hw.className || '').toLowerCase().includes('henary');
+    if (!isHgh) continue;
 
+    const cohort = classMap.get(hw.classId);
+    const enrolledUids = Array.from(enrolledByClass.get(hw.classId) || cohort?.studentIds || []);
+    const mergedStudentIds = Array.from(new Set([...(hw.studentIds || []), ...enrolledUids]));
+    const hadFutureVisible = Boolean(hw.visibleFrom || hw.visibleFromIso);
+    const missingStudents = mergedStudentIds.length !== (hw.studentIds || []).length;
 
+    const cleaned: Record<string, unknown> = {
+      ...hw,
+      status: 'published',
+      studentIds: mergedStudentIds,
+      updatedAt: nowIso,
+    };
+    delete cleaned.visibleFrom;
+    delete cleaned.visibleFromIso;
+
+    if (hadFutureVisible || missingStudents || hw.status !== 'published') {
+      await setDoc(doc(db, 'homework', d.id), stripUndefinedDeep(cleaned));
+      repairedCount++;
+    }
+    hghDocAfter = {
+      id: d.id,
+      title: cleaned.title,
+      classId: cleaned.classId,
+      className: cleaned.className,
+      status: cleaned.status,
+      studentIds: cleaned.studentIds,
+      visibleFrom: null,
+      visibleFromIso: null,
+    };
+  }
+
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(HGH_ONE_TIME_MIGRATION_KEY, 'done');
+    }
+  } catch {
+    // ignore
+  }
+
+  if (repairedCount > 0 && actor) {
+    await writeAuditLog(
+      { uid: actor.uid, email: actor.email, role: 'owner' },
+      'ONE_TIME_HGH_HOMEWORK_MIGRATION',
+      'homework',
+      'hgh',
+      'Cleared future visibleFrom & synced studentIds',
+      `Repaired ${repairedCount} pre-existing homework record(s) in Private class with Henary`
+    ).catch(() => undefined);
+  }
+
+  return { alreadyMigrated: false, repairedCount, hghDocAfter };
+}

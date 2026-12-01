@@ -92,8 +92,6 @@ service cloud.firestore {
       return isActiveStudent() && (
         ('activeLevelIds' in userDoc() && userDoc().activeLevelIds is list && levelId in userDoc().activeLevelIds)
         || ('levelHistory' in userDoc() && userDoc().levelHistory is list && levelId in userDoc().levelHistory)
-        || !('activeLevelIds' in userDoc())
-        || (userDoc().activeLevelIds is list && userDoc().activeLevelIds.size() == 0)
       );
     }
 
@@ -1848,6 +1846,11 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.active == true
           && 'activeLevelIds' in incoming()
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId in incoming().activeLevelIds
+          && (
+            !('activeLevelIds' in existing())
+            ? incoming().activeLevelIds.hasOnly([get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId])
+            : incoming().activeLevelIds.hasOnly(existing().activeLevelIds.concat([get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId]))
+          )
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'role', 'status', 'joinedWithCode', 'levelHistory', 'activeLevelIds', 'updatedAt'
           ])
@@ -1877,7 +1880,6 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'nickname', 'photoUrl', 'phoneTelegram', 'city',
             'country', 'countryName', 'timeZone', 'timeZoneConfirmed', 'language', 'ageGroup',
-            'activeLevelIds', 'levelHistory', 'joinedWithCode',
             'guideProgress', 'completedLessonIds', 'privacyNoticeAccepted', 'teacherAlertSettings', 'updatedAt'
           ])
         )
@@ -2026,7 +2028,8 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed))
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.active == true
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.classId == incoming().classId
-          && incoming().status == 'Active'
+          && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.levelId == incoming().levelId
+          && incoming().status in ['Active', 'Waitlisted']
         )
       ));
 
@@ -2041,7 +2044,8 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed))
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.active == true
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.classId == incoming().classId
-          && incoming().status == 'Active'
+          && get(/databases/$(database)/documents/joinCodes/$(incoming().joinCodeUsed)).data.levelId == incoming().levelId
+          && incoming().status in ['Active', 'Waitlisted']
         )
       ));
 
@@ -2108,11 +2112,11 @@ service cloud.firestore {
       allow list: if isVerified() && (
         isOwnerOrAdmin()
         || ('teacherIds' in resource.data && request.auth.uid in resource.data.teacherIds)
-        || ('studentIds' in resource.data && request.auth.uid in resource.data.studentIds)
         || (
           resource.data.published == true
           && (
-            isStudentLevelAllowed(resource.data.levelId)
+            ('studentIds' in resource.data && request.auth.uid in resource.data.studentIds)
+            || isStudentLevelAllowed(resource.data.levelId)
             || (
               'classId' in resource.data
               && isValidId(resource.data.classId)
@@ -2319,7 +2323,10 @@ service cloud.firestore {
           existing().published == true
           && isVisibleNow(existing())
           && isAssignedToStudent(existing())
-          && (isStudentLevelAllowed(existing().levelId) || isActiveStudent())
+          && (
+            isStudentLevelAllowed(existing().levelId)
+            || ('assignedStudentIds' in existing() && request.auth.uid in existing().assignedStudentIds)
+          )
         )
       );
       allow list: if isVerified() && (
@@ -2458,13 +2465,6 @@ service cloud.firestore {
       allow create: if isValidId(gradeId) && isVerified() && isValidGrade(incoming()) && (
         isOwnerOrAdmin()
         || (isTeacher() && request.auth.uid in incoming().teacherIds)
-        || (
-          isActiveStudent()
-          && incoming().studentId == request.auth.uid
-          && !(incoming().assessmentType in ['Progress Test', 'Midterm', 'Final'])
-          && incoming().assessmentType == 'Auto Quiz'
-          && incoming().category == 'continuous'
-        )
       );
       allow update: if isValidId(gradeId) && isVerified() && isValidGrade(incoming()) && (
         isOwnerOrAdmin()
@@ -2576,17 +2576,14 @@ service cloud.firestore {
         || (
           incoming().studentId == request.auth.uid
           && incoming().paidAmountMmk == 0
-          && incoming().status in ['Unpaid', 'Paid']
+          && incoming().status == 'Unpaid'
+          && exists(/databases/$(database)/documents/classes/$(incoming().classId))
+          && get(/databases/$(database)/documents/classes/$(incoming().classId)).data.joinCodeActive == true
+          && incoming().totalMmk == get(/databases/$(database)/documents/classes/$(incoming().classId)).data.priceMmk
         )
       ));
       allow update: if isOwner() || (isValidId(invoiceId) && isVerified() && isValidInvoice(incoming()) && (
         isOwnerOrAdmin()
-        || (
-          existing().studentId == request.auth.uid
-          && incoming().studentId == existing().studentId
-          && incoming().paidAmountMmk == 0
-          && incoming().status in ['Unpaid', 'Paid']
-        )
         // Student submitting manual payment proof can ONLY move own invoice to 'Proof submitted' (NEVER 'Paid'!)
         || (
           existing().studentId == request.auth.uid
@@ -2947,13 +2944,13 @@ service cloud.firestore {
           existing().status == 'published'
           && isVisibleNow(existing())
           && isAssignedToStudent(existing())
-          && (isStudentLevelAllowed(existing().levelId) || isActiveStudent())
+          && isStudentLevelAllowed(existing().levelId)
         )
       );
       allow list: if isVerified() && (
         isOwnerOrAdmin()
         || isTeacher()
-        || (resource.data.status == 'published' && (isStudentLevelAllowed(resource.data.levelId) || isActiveStudent()))
+        || (resource.data.status == 'published' && isStudentLevelAllowed(resource.data.levelId))
       );
       allow create: if isValidId(lessonId) && isVerified() && isValidContentLesson(incoming()) && (
         isOwnerOrAdmin()
@@ -3501,6 +3498,7 @@ service cloud.firestore {
         || (isTeacher() && request.auth.uid in existing().teacherIds)
         || (
           existing().status == 'published'
+          && isVisibleNow(existing())
           && isAssignedToStudent(existing())
           && (
             request.auth.uid in existing().studentIds
@@ -3514,9 +3512,12 @@ service cloud.firestore {
         isOwnerOrAdmin()
         || (isTeacher() && request.auth.uid in resource.data.teacherIds)
         || request.auth.uid in resource.data.studentIds
-        || ('assignedStudentIds' in resource.data && request.auth.uid in resource.data.assignedStudentIds)
         || ('guardianIds' in resource.data && request.auth.uid in resource.data.guardianIds)
-        || request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
+        || ('assignedStudentIds' in resource.data && request.auth.uid in resource.data.assignedStudentIds)
+        || (
+          resource.data.status == 'published'
+          && request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
+        )
       );
       allow create, update: if isOwner() || (isValidId(homeworkId) && isVerified() && isValidHomework(incoming()) && (
         isOwnerOrAdmin()

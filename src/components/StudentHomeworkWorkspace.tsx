@@ -211,11 +211,14 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
     return set;
   }, [classes, enrolledClassIdsProp]);
 
-  // Strictly student's own class/assigned homework and published
+  // Strictly student's own class/assigned homework, published, and visible now
   const visibleHomework = useMemo(() => {
+    const nowMs = Date.now();
     return homeworkList
       .filter((hw) => {
         if (hw.status !== 'published') return false;
+        const visMs = getVisibleFromMs(hw);
+        if (visMs !== null && visMs > nowMs) return false;
         const isInStudentIds = Array.isArray(hw.studentIds) && hw.studentIds.includes(studentId);
         const isInAssignedIds =
           Array.isArray(hw.assignedStudentIds) && hw.assignedStudentIds.includes(studentId);

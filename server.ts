@@ -1128,6 +1128,51 @@ async function startServer() {
     res.json(result);
   });
 
+  app.post('/api/notify', async (req, res) => {
+    const to = typeof req.body?.to === 'string' ? req.body.to.trim() : '';
+    const subject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : 'Heinfinity English Notification';
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!to || !subject) {
+      res.status(400).json({ ok: false, error: 'Missing recipient email (to) or subject.' });
+      return;
+    }
+    const resendKey = process.env.RESEND_API_KEY;
+    if (!resendKey) {
+      res.json({
+        ok: true,
+        status: 'skipped_no_api_key',
+        detail: 'RESEND_API_KEY is not configured; in-app notification delivered.',
+      });
+      return;
+    }
+    try {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: process.env.RESEND_FROM_EMAIL || 'Heinfinity English <notifications@heinfinityenglish.com>',
+          to: [to],
+          subject,
+          text: text || subject,
+        }),
+      });
+      if (!resp.ok) {
+        res.json({ ok: false, status: 'provider_error', httpStatus: resp.status });
+        return;
+      }
+      res.json({ ok: true, status: 'sent' });
+    } catch (err) {
+      res.json({
+        ok: false,
+        status: 'network_error',
+        detail: err instanceof Error ? err.message : 'Failed to send email.',
+      });
+    }
+  });
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

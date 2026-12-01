@@ -39,7 +39,7 @@ export const MYANMAR_CITIES = [
 export function formatMmk(amount: number): string {
   const isMy = getActiveLanguage() === 'my';
   if (!Number.isFinite(amount) || amount <= 0) {
-    return isMy ? `အခမဲ့ (${toMyanmarDigits('0')} ကျပ်)` : 'Free (0 MMK)';
+    return isMy ? `${toMyanmarDigits('0')} ကျပ်` : '0 MMK';
   }
   const formattedNum = Math.round(amount).toLocaleString('en-US');
   if (isMy) {

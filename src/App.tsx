@@ -1,7 +1,10 @@
+import { useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { FileText } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { RoleGuard } from './components/RoleGuard';
+import { AuditReportViewer } from './components/AuditReportModal';
 import { LandingPage } from './pages/LandingPage';
 import { PendingApprovalPage } from './pages/PendingApprovalPage';
 import { StudentPortal } from './pages/StudentPortal';
@@ -91,11 +94,32 @@ const StarterSeedProgressBanner: React.FC = () => {
 };
 
 export default function App() {
+  const [auditModalOpen, setAuditModalOpen] = useState(false);
+
   return (
     <ErrorBoundary>
       <AuthProvider>
         <BrowserRouter>
           <StarterSeedProgressBanner />
+
+          {/* Always-visible floating Audit Report PDF button (works without login inside preview iframe) */}
+          <button
+            type="button"
+            onClick={() => setAuditModalOpen(true)}
+            className="fixed bottom-4 left-4 z-[80] inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#7F1D1D] hover:bg-[#681616] text-white text-xs sm:text-sm font-bold shadow-[0_8px_24px_rgba(127,29,29,0.35)] border border-white/20 transition-all cursor-pointer"
+          >
+            <FileText className="w-4 h-4 shrink-0" />
+            <span>Audit Report PDF</span>
+          </button>
+
+          {auditModalOpen && (
+            <div className="fixed inset-0 z-[90] bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
+              <div className="w-full max-w-6xl">
+                <AuditReportViewer onClose={() => setAuditModalOpen(false)} />
+              </div>
+            </div>
+          )}
+
           <Routes>
             {/* Public landing, placement test, trial booking, enrollment & guide */}
             <Route path="/" element={<LandingPage />} />
@@ -107,6 +131,18 @@ export default function App() {
             {/* Public Certificate Verification (no login required) */}
             <Route path="/verify" element={<VerifyCertificatePage />} />
             <Route path="/verify/:certId" element={<VerifyCertificatePage />} />
+
+            {/* Public Audit Report PDF Download & Viewer Page */}
+            <Route
+              path="/audit-report"
+              element={
+                <div className="min-h-screen bg-[#FAF8F6] dark:bg-[#141113] p-4 sm:p-8">
+                  <div className="max-w-6xl mx-auto">
+                    <AuditReportViewer />
+                  </div>
+                </div>
+              }
+            />
 
             {/* Public demo URLs disabled — always redirect safely to landing page */}
             <Route path="/demo" element={<Navigate to="/" replace />} />

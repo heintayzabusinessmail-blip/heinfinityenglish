@@ -844,10 +844,13 @@ export const StudentPortal: React.FC = () => {
       });
     }
 
-    // 2. If student's users/{uid}.activeLevelIds is missing any level from their enrollments/classes, sync it
+    // 2. If student's users/{uid}.activeLevelIds is missing any level from their enrolled class with an active join code, sync via Tier 3 join-code rule
     const currentUserLevels = new Set(effectiveProfile.activeLevelIds || []);
     const missingLevels = myLevelIds.filter((lvl) => !currentUserLevels.has(lvl));
-    if (missingLevels.length > 0 && effectiveProfile.role === 'student') {
+    const validJoinCode =
+      classes.find((c) => c.joinCode && c.joinCodeActive)?.joinCode ||
+      effectiveProfile.joinedWithCode;
+    if (missingLevels.length > 0 && effectiveProfile.role === 'student' && validJoinCode) {
       const mergedActive = Array.from(
         new Set([...(effectiveProfile.activeLevelIds || []), ...myLevelIds])
       ).slice(0, 12);
@@ -855,6 +858,9 @@ export const StudentPortal: React.FC = () => {
         new Set([...(effectiveProfile.levelHistory || []), ...myLevelIds])
       ).slice(0, 12);
       updateDoc(doc(db, 'users', effectiveProfile.uid), {
+        role: 'student',
+        status: 'Active',
+        joinedWithCode: validJoinCode,
         activeLevelIds: mergedActive,
         levelHistory: mergedHistory,
         updatedAt: new Date().toISOString(),
@@ -1300,7 +1306,11 @@ export const StudentPortal: React.FC = () => {
       for (const cid of classSlice) {
         unsubs.push(
           onSnapshot(
-            query(collection(db, 'homework'), where('classId', '==', cid)),
+            query(
+              collection(db, 'homework'),
+              where('classId', '==', cid),
+              where('status', '==', 'published')
+            ),
             (snap) => {
               hwByClassMap.set(cid, snap.docs.map((d) => d.data() as HomeworkAssignment));
               syncHomework();
@@ -1828,7 +1838,12 @@ export const StudentPortal: React.FC = () => {
           levelId: found.levelId,
           teacherIds: found.teacherIds,
           startDate: new Date().toISOString().slice(0, 10),
-          pricePlan: 'Join Code Enrollment',
+          pricePlan:
+            found.priceBillingMode === 'monthly'
+              ? 'Monthly Plan'
+              : found.type === '1-on-1'
+                ? '1-on-1 Private Course'
+                : 'Standard Course Plan',
           status,
           joinCodeUsed: clean,
           createdAt: new Date().toISOString(),
