@@ -46,6 +46,7 @@ import {
   InvoiceStatus,
   JoinCode,
   Lead,
+  LessonBlock,
   LessonItem,
   LessonPlanMode,
   Level,
@@ -1341,8 +1342,62 @@ export async function saveUnit(unit: Unit): Promise<void> {
   }
 }
 
+function parseReleaseDateToTimestamp(raw?: string): Timestamp | null {
+  const val = (raw || '').trim();
+  if (!val) return null;
+  try {
+    // Support YYYY-MM-DD or YYYY-MM-DDTHH:mm (assumed Asia/Yangon +06:30 if no TZ suffix)
+    const normalized =
+      /^\d{4}-\d{2}-\d{2}$/.test(val)
+        ? `${val}T00:00:00+06:30`
+        : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(val)
+          ? `${val}:00+06:30`
+          : val;
+    const ms = Date.parse(normalized);
+    if (!Number.isFinite(ms)) return null;
+    return Timestamp.fromMillis(ms);
+  } catch {
+    return null;
+  }
+}
+
+export function convertLessonItemToBlock(item: LessonItem, order = 1): LessonBlock {
+  const typeMap: Record<LessonItem['type'], LessonBlock['type']> = {
+    Slides: 'slides',
+    Video: 'video',
+    'PDF-worksheet': 'file',
+    'Practice website': 'practice_website',
+    Quiz: 'quiz',
+    Homework: 'assignment',
+    'Progress test': 'quiz',
+  };
+  const blockType = typeMap[item.type] || 'file';
+  return stripUndefinedDeep({
+    id: sanitizeId(`blk_li_${item.id}`),
+    type: blockType,
+    title: item.title || item.type,
+    order,
+    visibilityWindow: 'always' as const,
+    assignTo:
+      item.assignedStudentIds && item.assignedStudentIds.length > 0
+        ? ('chosen_students' as const)
+        : ('all_students' as const),
+    ...(item.assignedStudentIds && item.assignedStudentIds.length > 0
+      ? { assignedStudentIds: item.assignedStudentIds }
+      : {}),
+    url: item.url || undefined,
+    caption: item.instructions || undefined,
+    text: blockType === 'assignment' ? item.instructions || '' : undefined,
+    dueDateIso: item.dueDate || undefined,
+    quizId: blockType === 'quiz' ? item.practiceSetId || undefined : undefined,
+    sourceItemId: item.id,
+    sourceCollection: 'lessonItems',
+  });
+}
+
 export async function saveLessonItem(item: LessonItem): Promise<void> {
   const cleanId = sanitizeId(item.id || makeId('li'));
+  const visibleFromTs = parseReleaseDateToTimestamp(item.releaseDate);
   const payload: LessonItem = stripUndefinedDeep({
     ...item,
     id: cleanId,
@@ -1361,6 +1416,9 @@ export async function saveLessonItem(item: LessonItem): Promise<void> {
     order: Number(item.order) || 1,
     published: Boolean(item.published),
     createdBy: (item.createdBy || '').slice(0, 128),
+    visibleFrom: visibleFromTs,
+    ...(item.sessionId ? { sessionId: sanitizeId(item.sessionId) } : {}),
+    ...(item.lessonCode ? { lessonCode: item.lessonCode.trim().slice(0, 64) } : {}),
     ...(item.topic ? { topic: item.topic.trim().slice(0, 100) } : {}),
     ...(item.assignedStudentIds && item.assignedStudentIds.length > 0
       ? { assignedStudentIds: item.assignedStudentIds.slice(0, 50) }
@@ -1371,6 +1429,117 @@ export async function saveLessonItem(item: LessonItem): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `lessonItems/${cleanId}`);
   }
+}
+
+/**
+ * One Source of Truth helper: whenever a LessonItem is created/edited in Lessons page or Teacher Portal,
+ * automatically link/upsert it as a student-safe block in the matching ClassLessonDoc(s) with zero duplicates.
+ */
+export async function syncLessonItemToClassLessons(params: {
+  item: LessonItem;
+  cohorts: ClassCohort[];
+  sessions: ClassSession[];
+  existingClassLessons: ClassLessonDoc[];
+  actor: { uid: string; email: string; role: string };
+}): Promise<number> {
+  const { item, cohorts, sessions, existingClassLessons, actor } = params;
+  if (!item.published) return 0;
+
+  const targetCohorts = item.classId
+    ? cohorts.filter((c) => c.id === item.classId)
+    : cohorts.filter(
+        (c) =>
+          (c.levelId || '').toUpperCase() === (item.levelId || '').toUpperCase() &&
+          c.status !== 'Archived'
+      );
+
+  if (targetCohorts.length === 0) return 0;
+
+  let syncedCount = 0;
+  for (const cohort of targetCohorts) {
+    const cohortSessions = sessions
+      .filter((s) => s.classId === cohort.id && s.status !== 'Cancelled')
+      .sort((a, b) => (a.sessionNumber || 0) - (b.sessionNumber || 0) || a.date.localeCompare(b.date));
+
+    const matchedSession =
+      (item.sessionId ? cohortSessions.find((s) => s.id === item.sessionId) : undefined) ||
+      (item.lessonCode
+        ? cohortSessions.find(
+            (s) => (s.lessonCode || '').toUpperCase() === item.lessonCode!.toUpperCase()
+          )
+        : undefined) ||
+      cohortSessions.find((s) => Number(s.unitNumber || 0) === Number(item.unitNumber || 0)) ||
+      cohortSessions[0];
+
+    const resolvedLessonCode =
+      item.lessonCode ||
+      matchedSession?.lessonCode ||
+      `${cohort.levelId}-U${String(item.unitNumber || 1).padStart(2, '0')}`;
+
+    const existing = existingClassLessons.find(
+      (cl) =>
+        cl.classId === cohort.id &&
+        ((matchedSession?.id && cl.sessionId === matchedSession.id) ||
+          (resolvedLessonCode &&
+            (cl.lessonCode || '').toUpperCase() === resolvedLessonCode.toUpperCase()))
+    );
+
+    const newBlock = convertLessonItemToBlock(item, (existing?.blocks?.length || 0) + 1);
+    const existingBlocks = existing?.blocks ? [...existing.blocks] : [];
+    const normUrl = (item.url || '').trim().toLowerCase();
+    const normTitle = (item.title || '').trim().toLowerCase();
+
+    const dupIdx = existingBlocks.findIndex(
+      (b) =>
+        b.sourceItemId === item.id ||
+        b.id === newBlock.id ||
+        (normUrl && (b.url || '').trim().toLowerCase() === normUrl) ||
+        (!normUrl && normTitle && (b.title || '').trim().toLowerCase() === normTitle && b.type === newBlock.type)
+    );
+
+    if (dupIdx >= 0) {
+      existingBlocks[dupIdx] = {
+        ...existingBlocks[dupIdx],
+        ...newBlock,
+        id: existingBlocks[dupIdx].id,
+        order: existingBlocks[dupIdx].order || dupIdx + 1,
+      };
+    } else {
+      existingBlocks.push(newBlock);
+    }
+
+    const clId = sanitizeId(existing?.id || `cl_${cohort.id}_${resolvedLessonCode}`);
+    await saveClassLesson({
+      classLesson: {
+        id: clId,
+        classId: cohort.id,
+        className: cohort.name,
+        levelId: cohort.levelId || item.levelId,
+        unitNumber: Math.max(1, Number(item.unitNumber) || matchedSession?.unitNumber || 1),
+        lessonCode: resolvedLessonCode,
+        masterLessonId: existing?.masterLessonId || resolvedLessonCode,
+        sessionId: existing?.sessionId || matchedSession?.id,
+        sessionNumber: existing?.sessionNumber || matchedSession?.sessionNumber,
+        title: existing?.title || matchedSession?.lessonTitle || matchedSession?.topic || item.title,
+        summary: existing?.summary || '',
+        skill: existing?.skill || 'Mixed',
+        isCustomised: true,
+        blocks: existingBlocks,
+        teacherIds: cohort.teacherIds || [actor.uid],
+        studentIds: cohort.studentIds || [],
+        guardianIds: cohort.guardianIds || [],
+        updatedByUid: actor.uid,
+        updatedByName: actor.role === 'owner' ? 'Teacher Hein' : actor.email,
+        createdAt: existing?.createdAt,
+      },
+      cohort,
+      recordVersion: false,
+      notifyStudents: true,
+      actor,
+    });
+    syncedCount += 1;
+  }
+  return syncedCount;
 }
 
 export async function deleteLessonItem(id: string): Promise<void> {
@@ -5081,6 +5250,7 @@ export async function saveContentLesson(
     assignedClassIds: (normalizedLesson.assignedClassIds || []).slice(0, 30),
     assignedStudentIds: (normalizedLesson.assignedStudentIds || []).slice(0, 80),
     releaseAt: (normalizedLesson.releaseAt || '').slice(0, 40),
+    visibleFrom: parseReleaseDateToTimestamp(normalizedLesson.releaseAt),
     dueAt: (normalizedLesson.dueAt || '').slice(0, 40),
     closeAt: (normalizedLesson.closeAt || '').slice(0, 40),
     points: Math.max(0, Math.min(500, Number(normalizedLesson.points) || 0)),
@@ -5118,15 +5288,75 @@ export async function saveContentLesson(
         doc(db, 'lessonTeacherNotes', noteId),
         stripUndefinedDeep({
           id: noteId,
+          targetType: 'master',
           lessonId: cleanId,
           lessonCode: cleanPayload.lessonCode || cleanId,
           notes: teacherNotesText.slice(0, 15000),
+          notesText: teacherNotesText.slice(0, 15000),
           teacherIds: cleanPayload.teacherIds || [actor.uid],
           updatedBy: actor.uid,
+          updatedByUid: actor.uid,
           updatedByName: cleanPayload.authorName || actor.email,
           updatedAt: now,
         })
       );
+    }
+
+    // One Source of Truth: propagate master lesson edits live to all non-customised ("Using master") classLessons
+    if (cleanPayload.status === 'published') {
+      try {
+        const studentSafeBlocks = (cleanPayload.blocks || [])
+          .filter((b) => b.type !== 'teacher_note')
+          .slice(0, 60)
+          .map((b, idx) => ({
+            ...b,
+            visibilityWindow: b.visibilityWindow || 'always',
+            order: idx + 1,
+          }));
+
+        const qByMaster = query(collection(db, 'classLessons'), where('masterLessonId', '==', cleanId));
+        const snapByMaster = await getDocs(qByMaster);
+        const docsToSync = new Map<string, ClassLessonDoc>();
+        snapByMaster.forEach((d) => {
+          const data = d.data() as ClassLessonDoc;
+          if (!data.isCustomised) docsToSync.set(d.id, data);
+        });
+        if (cleanPayload.lessonCode) {
+          const qByCode = query(
+            collection(db, 'classLessons'),
+            where('lessonCode', '==', cleanPayload.lessonCode)
+          );
+          const snapByCode = await getDocs(qByCode);
+          snapByCode.forEach((d) => {
+            const data = d.data() as ClassLessonDoc;
+            if (!data.isCustomised) docsToSync.set(d.id, data);
+          });
+        }
+        if (docsToSync.size > 0) {
+          const syncBatch = writeBatch(db);
+          docsToSync.forEach((clDoc, docId) => {
+            syncBatch.set(
+              doc(db, 'classLessons', docId),
+              stripUndefinedDeep({
+                ...clDoc,
+                title: cleanPayload.title,
+                summary: cleanPayload.summary || '',
+                skill: cleanPayload.skill,
+                lessonMode: clDoc.lessonMode || 'master_auto_sync',
+                blocks: studentSafeBlocks,
+                lastSyncedMasterAt: now,
+                lastSyncedMasterUpdatedAt: now,
+                updatedByUid: actor.uid,
+                updatedByName: cleanPayload.authorName || actor.email,
+                updatedAt: now,
+              })
+            );
+          });
+          await syncBatch.commit();
+        }
+      } catch {
+        // Non-fatal: master lesson itself is already saved and live-read by StudentPortal
+      }
     }
 
     if (recordVersion) {
@@ -7997,8 +8227,10 @@ export async function saveLessonTeacherNotes(params: {
     lessonId: sanitizeId(params.lessonId),
     ...(params.classId ? { classId: sanitizeId(params.classId) } : {}),
     ...(params.lessonCode ? { lessonCode: params.lessonCode.slice(0, 64) } : {}),
+    notes: (params.notes || '').slice(0, 15000),
     notesText: (params.notes || '').slice(0, 15000),
     teacherIds: Array.from(new Set([...(params.teacherIds || []), params.actor.uid])).slice(0, 10),
+    updatedBy: params.actor.uid,
     updatedByUid: params.actor.uid,
     updatedByName: (params.actor.role === 'owner' ? 'Teacher Hein' : params.actor.email).slice(0, 120),
     updatedAt: now,
@@ -8015,7 +8247,12 @@ export async function getLessonTeacherNotes(noteDocId: string): Promise<LessonTe
   try {
     const snap = await getDoc(doc(db, 'lessonTeacherNotes', sanitizeId(noteDocId)));
     if (!snap.exists()) return null;
-    return snap.data() as LessonTeacherNoteDoc;
+    const data = snap.data() as LessonTeacherNoteDoc;
+    return {
+      ...data,
+      notesText: data.notesText || data.notes || '',
+      notes: data.notes || data.notesText || '',
+    };
   } catch {
     return null;
   }
@@ -8039,11 +8276,15 @@ export async function saveClassLesson(params: {
   const studentSafeBlocks = (classLesson.blocks || [])
     .filter((b) => b.type !== 'teacher_note')
     .slice(0, 60)
-    .map((b, idx) => ({ ...b, order: idx + 1 }));
+    .map((b, idx) => ({
+      ...b,
+      visibilityWindow: b.visibilityWindow || 'always',
+      order: idx + 1,
+    }));
 
   const teacherNoteBlocksText = (classLesson.blocks || [])
     .filter((b) => b.type === 'teacher_note')
-    .map((b) => `${b.title ? `${b.title}: ` : ''}${b.body || ''}`.trim())
+    .map((b) => `${b.title ? `${b.title}: ` : ''}${b.text || b.body || ''}`.trim())
     .filter(Boolean)
     .join('\n\n');
 
@@ -8060,6 +8301,12 @@ export async function saveClassLesson(params: {
     )
   ).slice(0, 10);
 
+  const resolvedLessonMode =
+    classLesson.lessonMode ||
+    cohort.classLessonMode ||
+    cohort.lessonMode ||
+    (classLesson.isCustomised ? 'customised_per_class' : 'master_auto_sync');
+
   const payload: ClassLessonDoc = stripUndefinedDeep({
     ...classLesson,
     id: cleanId,
@@ -8072,11 +8319,14 @@ export async function saveClassLesson(params: {
     title: (classLesson.title || 'Class Lesson').trim().slice(0, 180),
     summary: (classLesson.summary || '').slice(0, 600),
     skill: classLesson.skill || 'Mixed',
+    lessonMode: resolvedLessonMode,
     isCustomised: Boolean(classLesson.isCustomised),
+    lastSyncedMasterAt: classLesson.lastSyncedMasterAt || now,
     lastSyncedMasterUpdatedAt: classLesson.lastSyncedMasterUpdatedAt || now,
     blocks: studentSafeBlocks,
     teacherIds,
-    studentIds: (cohort.studentIds || []).slice(0, 80),
+    studentIds: Array.from(new Set([...(cohort.studentIds || []), ...(classLesson.studentIds || [])])).slice(0, 80),
+    guardianIds: Array.from(new Set([...(cohort.guardianIds || []), ...(classLesson.guardianIds || [])])).slice(0, 80),
     updatedByUid: actor.uid,
     updatedByName: (actor.role === 'owner' ? 'Teacher Hein' : actor.email).slice(0, 120),
     createdAt: classLesson.createdAt || now,
@@ -8135,7 +8385,7 @@ export async function saveClassLesson(params: {
       const notifPayload: AppNotification = {
         id: notifId,
         recipientUid: studentUid,
-        type: 'general',
+        type: 'announcement',
         title: `New materials for ${shortCode} · ${payload.title}`,
         body: `${cohort.name}: Lesson materials and activities were updated just now.`,
         linkTab: 'lessons',

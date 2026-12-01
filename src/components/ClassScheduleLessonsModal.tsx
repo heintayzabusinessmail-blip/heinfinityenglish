@@ -6,6 +6,7 @@ import {
   Check,
   Clock,
   Eye,
+  EyeOff,
   FileEdit,
   GripVertical,
   Plus,
@@ -52,9 +53,11 @@ import {
   addExtraOrMakeupSession,
   assignLessonOrTopicToSession,
   rescheduleOrCancelSingleSession,
+  saveClassLesson,
   swapSessionLessons,
   updateClassScheduleAndSessions,
 } from '../services/firestoreService';
+import { evaluateBlockVisibilityForStudent } from '../utils/contentStudio';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { getMyanmarTodayIso } from '../utils/myanmar';
@@ -559,6 +562,8 @@ export function EditClassScheduleAndLessonsModal({
     session: ClassSession;
     tab: 'edit' | 'preview';
   } | null>(null);
+  const [diagSessionId, setDiagSessionId] = useState<string | null>(null);
+  const [fixingSessionId, setFixingSessionId] = useState<string | null>(null);
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
 
   // Add extra / make-up session state
@@ -1376,17 +1381,179 @@ export function EditClassScheduleAndLessonsModal({
                           const customCopy = classLessonsDocs.find(
                             (cl) =>
                               cl.classId === cohort.id &&
-                              (cl.lessonCode === code || cl.sessionId === sess.id)
+                              (cl.sessionId === sess.id || (sess.lessonCode && cl.lessonCode === sess.lessonCode) || cl.lessonCode === code)
                           );
-                          return customCopy?.isCustomised ? (
-                            <span className="rounded-md bg-[#FFF2EC] border border-[#8A1F31]/30 px-2 py-0.5 text-[10px] font-bold text-[#8A1F31]">
-                              Customised
-                            </span>
-                          ) : sess.lessonCode ? (
-                            <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                              Using master
-                            </span>
-                          ) : null;
+                          const masterMatch = contentStudioLessons.find(
+                            (m) =>
+                              (sess.studioLessonId && m.id === sess.studioLessonId) ||
+                              (sess.lessonCode && (m.lessonCode === sess.lessonCode || m.id === sess.lessonCode))
+                          );
+                          const activeBlocks =
+                            customCopy && (customCopy.blocks || []).length > 0
+                              ? customCopy.blocks
+                              : masterMatch && masterMatch.status === 'published'
+                                ? masterMatch.blocks || []
+                                : [];
+                          const matchingLegacyItems = allLessons.filter(
+                            (li) =>
+                              li.published &&
+                              (li.sessionId === sess.id ||
+                                (li.classId === cohort.id && (!li.lessonCode || li.lessonCode === sess.lessonCode)) ||
+                                (sess.lessonCode && li.lessonCode === sess.lessonCode && li.scope === 'level'))
+                          );
+                          const enrolledUids = cohort.studentIds || [];
+                          const totalStudents = enrolledUids.length;
+                          const studentFacingBlocks = activeBlocks.filter((b) => b.type !== 'teacher_note');
+                          let visibleToCount = 0;
+                          if (totalStudents > 0) {
+                            visibleToCount = enrolledUids.filter((uid) => {
+                              const hasVisibleBlock = studentFacingBlocks.some((b) =>
+                                evaluateBlockVisibilityForStudent({ block: b, session: sess, studentUid: uid }).visible
+                              );
+                              const hasLegacy = matchingLegacyItems.some(
+                                (li) => !li.assignedStudentIds || li.assignedStudentIds.length === 0 || li.assignedStudentIds.includes(uid)
+                              );
+                              const hasNote = Boolean(sess.lessonNotes?.trim());
+                              return hasVisibleBlock || hasLegacy || hasNote;
+                            }).length;
+                          }
+                          const isDiagOpen = diagSessionId === sess.id;
+                          const diagReasons: string[] = [];
+                          if (totalStudents === 0) diagReasons.push('No students enrolled in this class yet.');
+                          if (studentFacingBlocks.length === 0 && matchingLegacyItems.length === 0 && !sess.lessonNotes?.trim()) {
+                            diagReasons.push('No student-facing materials linked to this session yet.');
+                          }
+                          if (!customCopy && masterMatch && masterMatch.status !== 'published') {
+                            diagReasons.push(`Master lesson is "${masterMatch.status}" (not published).`);
+                          }
+                          const hiddenBlocks = studentFacingBlocks.filter((b) =>
+                            enrolledUids.length === 0
+                              ? b.visibilityWindow === 'hidden'
+                              : !enrolledUids.some((uid) =>
+                                  evaluateBlockVisibilityForStudent({ block: b, session: sess, studentUid: uid }).visible
+                                )
+                          );
+                          if (hiddenBlocks.length > 0) {
+                            diagReasons.push(
+                              `${hiddenBlocks.length} material block(s) hidden or scheduled for later (${hiddenBlocks
+                                .map((b) => `${b.title}: ${b.visibilityWindow || 'always'}`)
+                                .slice(0, 3)
+                                .join(', ')}).`
+                            );
+                          }
+
+                          return (
+                            <>
+                              {customCopy?.isCustomised ? (
+                                <span className="rounded-md bg-[#FFF2EC] border border-[#8A1F31]/30 px-2 py-0.5 text-[10px] font-bold text-[#8A1F31]">
+                                  Customised
+                                </span>
+                              ) : sess.lessonCode ? (
+                                <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                  Using master
+                                </span>
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() => setDiagSessionId(isDiagOpen ? null : sess.id)}
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold cursor-pointer transition ${
+                                  visibleToCount > 0 && visibleToCount === totalStudents
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                                    : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                                }`}
+                                title="Check student view for this session"
+                              >
+                                {visibleToCount > 0 ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                                Visible to:{' '}
+                                {totalStudents > 0 && visibleToCount === totalStudents
+                                  ? `all ${totalStudents} student${totalStudents === 1 ? '' : 's'}`
+                                  : `${visibleToCount} / ${totalStudents} student${totalStudents === 1 ? '' : 's'}`}
+                              </button>
+                              {isDiagOpen && (
+                                <div className="w-full basis-full mt-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-[11px] space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <strong className="text-[#1F1A1C]">
+                                      Check student view · Session #{idx + 1} ({sess.date})
+                                    </strong>
+                                    <button
+                                      type="button"
+                                      onClick={() => setDiagSessionId(null)}
+                                      className="text-[10px] font-bold text-[#6E6468] hover:underline cursor-pointer"
+                                    >
+                                      Close
+                                    </button>
+                                  </div>
+                                  <div className="text-[#1F1A1C]/80">
+                                    Linked materials: <strong>{studentFacingBlocks.length}</strong> block(s)
+                                    {matchingLegacyItems.length > 0 ? ` + ${matchingLegacyItems.length} legacy item(s)` : ''}
+                                    {sess.lessonNotes?.trim() ? ' + session notes' : ''}.
+                                  </div>
+                                  {diagReasons.length === 0 ? (
+                                    <p className="text-emerald-800 font-semibold">
+                                      All enrolled students in this class can see this session&apos;s materials right now.
+                                    </p>
+                                  ) : (
+                                    <ul className="list-disc pl-4 space-y-0.5 text-amber-950">
+                                      {diagReasons.map((r, rIdx) => (
+                                        <li key={rIdx}>{r}</li>
+                                      ))}
+                                    </ul>
+                                  )}
+                                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                                    {customCopy && hiddenBlocks.length > 0 && (
+                                      <button
+                                        type="button"
+                                        disabled={fixingSessionId === sess.id}
+                                        onClick={async () => {
+                                          setFixingSessionId(sess.id);
+                                          try {
+                                            await saveClassLesson({
+                                              classLesson: {
+                                                ...customCopy,
+                                                blocks: (customCopy.blocks || []).map((b) =>
+                                                  b.type === 'teacher_note'
+                                                    ? b
+                                                    : { ...b, visibilityWindow: 'always', assignedStudentIds: [] }
+                                                ),
+                                                updatedByUid: actor.uid,
+                                                updatedByName: actor.email || 'Teacher',
+                                              },
+                                              cohort,
+                                              notifyStudents: false,
+                                              actor,
+                                            });
+                                            setStatusBanner(
+                                              `Made all materials in session #${idx + 1} visible immediately ✓`
+                                            );
+                                            onUpdated?.();
+                                          } finally {
+                                            setFixingSessionId(null);
+                                          }
+                                        }}
+                                        className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-800 cursor-pointer"
+                                      >
+                                        {fixingSessionId === sess.id ? 'Updating...' : 'Make visible now'}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setPrepareModalState({ session: sess, tab: 'edit' })}
+                                      className="rounded-lg bg-[#8A1F31] px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+                                    >
+                                      Open Prepare lesson
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setPrepareModalState({ session: sess, tab: 'preview' })}
+                                      className="rounded-lg border border-black/15 bg-white px-2.5 py-1 text-[11px] font-bold text-[#1F1A1C] cursor-pointer"
+                                    >
+                                      Preview as student
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          );
                         })()}
                         <button
                           type="button"

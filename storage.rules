@@ -13,22 +13,66 @@ service firebase.storage {
       return isVerified() && request.auth.token.email == 'heintayzabusinessmail@gmail.com';
     }
 
+    function userDocPath() {
+      return /databases/ai-studio-texttask-41f1c016-ac4c-4752-b845-09bcdeb0e8f0/documents/users/$(request.auth.uid);
+    }
+
+    function classDocPath(classId) {
+      return /databases/ai-studio-texttask-41f1c016-ac4c-4752-b845-09bcdeb0e8f0/documents/classes/$(classId);
+    }
+
     function isOwnerOrAdmin() {
       return isOwnerEmail() || (
         isVerified()
-        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
-        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role in ['owner', 'admin']
-        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status in ['Active', 'active']
+        && firestore.exists(userDocPath())
+        && firestore.get(userDocPath()).data.role in ['owner', 'admin']
+        && firestore.get(userDocPath()).data.status in ['Active', 'active']
       );
     }
 
     function isStaff() {
       return isOwnerOrAdmin() || (
         isVerified()
-        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
-        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'teacher'
-        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status in ['Active', 'active']
+        && firestore.exists(userDocPath())
+        && firestore.get(userDocPath()).data.role == 'teacher'
+        && firestore.get(userDocPath()).data.status in ['Active', 'active']
       );
+    }
+
+    function isActiveStudent() {
+      return isVerified()
+        && firestore.exists(userDocPath())
+        && firestore.get(userDocPath()).data.role == 'student'
+        && firestore.get(userDocPath()).data.status in ['Active', 'active'];
+    }
+
+    function isEnrolledInClass(classId) {
+      return isVerified()
+        && firestore.exists(classDocPath(classId))
+        && (
+          request.auth.uid in firestore.get(classDocPath(classId)).data.studentIds
+          || ('guardianIds' in firestore.get(classDocPath(classId)).data
+              && request.auth.uid in firestore.get(classDocPath(classId)).data.guardianIds)
+          || ('teacherIds' in firestore.get(classDocPath(classId)).data
+              && request.auth.uid in firestore.get(classDocPath(classId)).data.teacherIds)
+        );
+    }
+
+    // Enforce scheduled release (visibleFrom epoch ms in custom metadata) and per-student assignment (comma-separated UIDs)
+    function isStorageMetadataVisibleNow() {
+      return resource == null
+        || resource.metadata == null
+        || !('visibleFrom' in resource.metadata)
+        || resource.metadata.visibleFrom == ''
+        || int(resource.metadata.visibleFrom) <= request.time.toMillis();
+    }
+
+    function isStorageMetadataAssignedToStudent() {
+      return resource == null
+        || resource.metadata == null
+        || !('assignedStudentIds' in resource.metadata)
+        || resource.metadata.assignedStudentIds == ''
+        || request.auth.uid in resource.metadata.assignedStudentIds.split(',');
     }
 
     function isValidReceiptUpload() {
@@ -55,7 +99,7 @@ service firebase.storage {
 
     // Payment proof screenshots & PDFs:
     // - Owner/Admin can upload or read screenshots for any student.
-    // - A student (or linked guardian) can only read/upload under their own studentId folder.
+    // - A student can only read/upload under their own studentId folder.
     // - Teachers cannot read or write any payment files.
     match /payments/{studentId}/{paymentId}/{fileName} {
       allow read: if isVerified() && (
@@ -69,16 +113,39 @@ service firebase.storage {
       allow delete: if isOwnerEmail();
     }
 
+    // Staff-only teacher notes attachments — students strictly denied
+    match /lessons/{lessonId}/teacher_notes/{allPaths=**} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidLessonUpload();
+      allow delete: if isStaff();
+    }
+
+    match /classes/{classId}/lessons/{lessonId}/teacher_notes/{allPaths=**} {
+      allow read: if isStaff();
+      allow create, update: if isStaff() && isValidLessonUpload();
+      allow delete: if isStaff();
+    }
+
     // Master lesson files: lessons/{lessonId}/...
+    // Staff can always read/write; active students can read only if visibleFrom <= now and assigned to them
     match /lessons/{lessonId}/{allPaths=**} {
-      allow read: if isVerified();
+      allow read: if isStaff() || (
+        isActiveStudent()
+        && isStorageMetadataVisibleNow()
+        && isStorageMetadataAssignedToStudent()
+      );
       allow create, update: if isStaff() && isValidLessonUpload();
       allow delete: if isStaff();
     }
 
     // Class-specific lesson files: classes/{classId}/lessons/{lessonId}/...
+    // Strictly scoped to staff or enrolled students/guardians of that class, with visibleFrom & assignedStudentIds checks
     match /classes/{classId}/lessons/{lessonId}/{allPaths=**} {
-      allow read: if isVerified();
+      allow read: if isStaff() || (
+        isEnrolledInClass(classId)
+        && isStorageMetadataVisibleNow()
+        && isStorageMetadataAssignedToStudent()
+      );
       allow create, update: if isStaff() && isValidLessonUpload();
       allow delete: if isStaff();
     }

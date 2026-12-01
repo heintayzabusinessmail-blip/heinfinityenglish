@@ -418,7 +418,13 @@
     "speakingWaitingTeacher": "Optional · Waiting for teacher",
     "speakingGraded": "Optional · {{score}}/{{max}}",
     "speakingOptionalLabel": "Speaking (optional)",
-    "levelLockedNotice": "Your account is currently enrolled in {{level}}. Practice sets for other levels are locked."
+    "levelLockedNotice": "Your account is currently enrolled in {{level}}. Practice sets for other levels are locked.",
+    "updatedJustNow": "Updated just now",
+    "lessonUpdatedToast": "Your teacher just updated lesson materials",
+    "openLessons": "Open lessons",
+    "todaysLessonMaterials": "Today's lesson materials",
+    "nextLessonMaterials": "Next lesson materials",
+    "openFullLesson": "Open full lesson"
   },
   "quiz": {
     "start": "Start",
@@ -599,5 +605,24 @@
     "attendanceSummary": "Attendance",
     "teacherComments": "Teacher comments",
     "skillBreakdown": "Skill breakdown"
+  },
+  "materials": {
+    "openInventoryBtn": "Material Inventory & Sync",
+    "syncExistingBtn": "Sync existing materials",
+    "syncing": "Syncing...",
+    "checkClassMaterials": "Check materials",
+    "inventoryTitle": "Material Inventory & Student Visibility Sync",
+    "inventorySubtitle": "Scan every slide, video, audio, PDF, note, quiz, practice set and homework across the school, see why anything is hidden from students, and sync existing items to class lessons.",
+    "checkGoogleLinks": "Check Google links",
+    "oneSourceBannerTitle": "One Source of Truth — Live Student Portal Sync",
+    "oneSourceBannerDesc": "Materials added here, in Content Studio, or inside class session rows save directly to class lessons and appear in the Student Portal immediately without refreshing.",
+    "googlePrivateWarning": "This file is private — set sharing to 'Anyone with the link can view' so students can open it",
+    "checkAgain": "Check again",
+    "fullScreen": "Full screen",
+    "checkStudentView": "Check student view",
+    "previewAsStudent": "Preview as student",
+    "makeVisibleNow": "Make visible now",
+    "publish": "Publish",
+    "keepDraft": "Keep draft"
   }
 }

@@ -49,6 +49,7 @@ import {
   BarChart3,
   Shield,
   Activity,
+  FolderSync,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
@@ -204,6 +205,7 @@ import {
   updateClassScheduleAndSessions,
   recordStaffPaymentOnInvoice,
   undoVerifiedPayment,
+  syncLessonItemToClassLessons,
 } from '../services/firestoreService';
 import {
   computeAttendanceRate,
@@ -258,6 +260,7 @@ import { ActionMenu, UndoToastBar, UndoToastState } from '../components/UxPrimit
 import { GlobalSearchItem } from '../components/GlobalSearchModal';
 import { ContentStudioWorkspace } from '../components/ContentStudioWorkspace';
 import { StaffResultsWorkspace } from '../components/StaffResultsWorkspace';
+import { MaterialInventorySyncModal } from '../components/MaterialInventorySyncModal';
 import { fetchAndBuildAttachedB2Bank } from '../utils/b2BankLoader';
 import { buildAutoScheduleForLevel } from '../utils/levelTemplateEngine';
 import { computeOwnerPracticeDashboardMetrics } from '../utils/practiceHub';
@@ -478,6 +481,10 @@ export const AdminDashboard: React.FC = () => {
   const [dragLessonId, setDragLessonId] = useState<string | null>(null);
   const [liTopic, setLiTopic] = useState('');
   const [liAssignedStudentIds, setLiAssignedStudentIds] = useState<string[]>([]);
+  const [liTargetClassId, setLiTargetClassId] = useState('');
+  const [liTargetSessionId, setLiTargetSessionId] = useState('');
+  const [inventoryModalOpen, setInventoryModalOpen] = useState(false);
+  const [inventoryInitialClassId, setInventoryInitialClassId] = useState('ALL');
 
   // Course creation state
   const [crsLevelId, setCrsLevelId] = useState('B2');
@@ -1346,15 +1353,31 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  // Add Lesson Item
+  // Add Lesson Item (One Source of Truth: writes to lessonItems AND syncs live to classLessons)
   const handleAddLesson = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!liTitle.trim() || !liUrl.trim()) return;
+    const chosenClass = liTargetClassId ? classes.find((c) => c.id === liTargetClassId) : undefined;
+    const chosenSession = liTargetSessionId ? sessions.find((s) => s.id === liTargetSessionId) : undefined;
+    const effectiveLevelId = chosenClass?.levelId || liLevelId;
     const item: LessonItem = {
-      id: sanitizeId(`li_${liLevelId}_u${liUnitNum}_${Date.now()}`),
-      levelId: liLevelId,
+      id: sanitizeId(`li_${effectiveLevelId}_u${liUnitNum}_${Date.now()}`),
+      levelId: effectiveLevelId,
       unitNumber: liUnitNum,
-      scope: 'level',
+      scope: chosenClass ? 'class' : 'level',
+      ...(chosenClass
+        ? {
+            classId: chosenClass.id,
+            studentIds: chosenClass.studentIds || [],
+            teacherIds: chosenClass.teacherIds || [],
+          }
+        : {}),
+      ...(chosenSession
+        ? {
+            sessionId: chosenSession.id,
+            ...(chosenSession.lessonCode ? { lessonCode: chosenSession.lessonCode } : {}),
+          }
+        : {}),
       title: liTitle.trim(),
       type: liType,
       url: liUrl.trim(),
@@ -1370,11 +1393,22 @@ export const AdminDashboard: React.FC = () => {
       setDemoData((prev) => ({ ...prev, lessonItems: [...prev.lessonItems, item] }));
     } else {
       await saveLessonItem(item);
+      try {
+        await syncLessonItemToClassLessons({
+          item,
+          cohorts: classes,
+          sessions,
+          existingClassLessons: classLessonsDocs,
+          actor,
+        });
+      } catch {
+        // Non-fatal fallback; item is still saved in lessonItems
+      }
       // Ensure unit exists too
-      if (!units.some((u) => u.levelId === liLevelId && u.unitNumber === liUnitNum)) {
+      if (!units.some((u) => u.levelId === effectiveLevelId && u.unitNumber === liUnitNum)) {
         await saveUnit({
-          id: `${liLevelId}_U${liUnitNum}`,
-          levelId: liLevelId,
+          id: `${effectiveLevelId}_U${liUnitNum}`,
+          levelId: effectiveLevelId,
           unitNumber: liUnitNum,
           title: `Unit ${liUnitNum}`,
           published: true,
@@ -1385,7 +1419,12 @@ export const AdminDashboard: React.FC = () => {
     setLiInstructions('');
     setLiTopic('');
     setLiAssignedStudentIds([]);
-    showToast(`Added "${item.title}" to ${liLevelId} Unit ${liUnitNum}.`);
+    setLiTargetSessionId('');
+    showToast(
+      chosenClass
+        ? `Added "${item.title}" to ${chosenClass.name} and synced live to Student Portal.`
+        : `Added "${item.title}" to ${effectiveLevelId} Unit ${liUnitNum} and synced live to Student Portal.`
+    );
   };
 
   // Invite Staff/Teacher/Guardian (Owner only)
@@ -4541,30 +4580,43 @@ export const AdminDashboard: React.FC = () => {
               onJump={handleSetupChecklistJump}
             />
 
-            {/* Level Filter Row — Calm segmented control */}
-            <div className="flex items-center gap-3 flex-wrap">
-              <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
-                Filter by level
-              </span>
-              <div className="hq-segmented">
-                <button
-                  type="button"
-                  onClick={() => setLevelFilter('ALL')}
-                  className={`hq-segmented-tab ${levelFilter === 'ALL' ? 'hq-segmented-tab-active' : ''}`}
-                >
-                  All levels
-                </button>
-                {levels.map((l) => (
+            {/* Level Filter Row + Material Inventory & Sync CTA */}
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-3 flex-wrap">
+                <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                  Filter by level
+                </span>
+                <div className="hq-segmented">
                   <button
-                    key={l.id}
                     type="button"
-                    onClick={() => setLevelFilter(l.id)}
-                    className={`hq-segmented-tab ${levelFilter === l.id ? 'hq-segmented-tab-active' : ''}`}
+                    onClick={() => setLevelFilter('ALL')}
+                    className={`hq-segmented-tab ${levelFilter === 'ALL' ? 'hq-segmented-tab-active' : ''}`}
                   >
-                    {l.code}
+                    All levels
                   </button>
-                ))}
+                  {levels.map((l) => (
+                    <button
+                      key={l.id}
+                      type="button"
+                      onClick={() => setLevelFilter(l.id)}
+                      className={`hq-segmented-tab ${levelFilter === l.id ? 'hq-segmented-tab-active' : ''}`}
+                    >
+                      {l.code}
+                    </button>
+                  ))}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setInventoryInitialClassId('ALL');
+                  setInventoryModalOpen(true);
+                }}
+                className="hq-btn-secondary text-xs min-h-[38px]"
+              >
+                <FolderSync className="w-4 h-4 text-[#8A1F31]" />
+                <span>{t('materials.openInventoryBtn')}</span>
+              </button>
             </div>
 
             {/* KPI Cards — Clean, soft-bordered, generous padding */}
@@ -5196,17 +5248,30 @@ export const AdminDashboard: React.FC = () => {
                   Pick level & cover colour, auto-generate sessions skipping Myanmar holidays, set pricing, copy content, and share a Join Code + QR.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingWizardClass(null);
-                  setClassWizardOpen(true);
-                }}
-                className="hq-btn-primary px-5 min-h-[46px] text-sm"
-              >
-                <Plus className="w-4 h-4" />
-                New class (Wizard)
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInventoryInitialClassId('ALL');
+                    setInventoryModalOpen(true);
+                  }}
+                  className="hq-btn-secondary px-4 min-h-[46px] text-sm"
+                >
+                  <FolderSync className="w-4 h-4 text-[#8A1F31]" />
+                  {t('materials.syncExistingBtn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingWizardClass(null);
+                    setClassWizardOpen(true);
+                  }}
+                  className="hq-btn-primary px-5 min-h-[46px] text-sm"
+                >
+                  <Plus className="w-4 h-4" />
+                  New class (Wizard)
+                </button>
+              </div>
             </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -5492,6 +5557,18 @@ export const AdminDashboard: React.FC = () => {
                           >
                             <UserPlus className="w-3.5 h-3.5" />
                             <span>Add student</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setInventoryInitialClassId(cohort.id);
+                              setInventoryModalOpen(true);
+                            }}
+                            className="hq-btn-ghost text-xs px-3 min-h-[40px] border-[#8A1F31]/30 text-[#8A1F31]"
+                            title="Check which materials students in this class can see and sync any missing items"
+                          >
+                            <FolderSync className="w-3.5 h-3.5" />
+                            <span>{t('materials.checkClassMaterials')}</span>
                           </button>
                           <button
                             type="button"
@@ -6000,11 +6077,33 @@ export const AdminDashboard: React.FC = () => {
 
         {/* TAB 5: LESSONS & PRACTICE PROGRESS */}
         {activeTab === 'lessons' && (
+          <div className="space-y-4">
+            <div className="hq-card p-4 flex flex-wrap items-center justify-between gap-3 bg-[#FFF2EC]/50 dark:bg-[#1E191B]">
+              <div>
+                <p className="text-sm font-bold text-[#1F1A1C] dark:text-white">
+                  {t('materials.oneSourceBannerTitle')}
+                </p>
+                <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                  {t('materials.oneSourceBannerDesc')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setInventoryInitialClassId('ALL');
+                  setInventoryModalOpen(true);
+                }}
+                className="hq-btn-primary text-xs min-h-[38px]"
+              >
+                <FolderSync className="w-4 h-4" />
+                {t('materials.openInventoryBtn')}
+              </button>
+            </div>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-5 hq-card p-5 space-y-3">
               <h2 className="text-lg font-semibold flex items-center gap-2">
                 <Plus className="w-5 h-5 text-[#8A1F31]" />
-                Add Level Lesson Item
+                Add Lesson Material (Syncs to Student Portal)
               </h2>
               <form onSubmit={handleAddLesson} className="space-y-3">
                 <div className="grid grid-cols-2 gap-2.5">
@@ -6033,6 +6132,48 @@ export const AdminDashboard: React.FC = () => {
                       className="hq-input text-sm tabular-nums"
                     />
                   </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-bold mb-1">Class (optional — all classes in level if blank)</label>
+                    <select
+                      value={liTargetClassId}
+                      onChange={(e) => {
+                        setLiTargetClassId(e.target.value);
+                        setLiTargetSessionId('');
+                        const c = classes.find((cls) => cls.id === e.target.value);
+                        if (c) setLiLevelId(c.levelId);
+                      }}
+                      className="hq-input text-sm"
+                    >
+                      <option value="">All classes in {liLevelId}</option>
+                      {classes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.levelId})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {liTargetClassId && (
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Session (optional)</label>
+                      <select
+                        value={liTargetSessionId}
+                        onChange={(e) => setLiTargetSessionId(e.target.value)}
+                        className="hq-input text-sm"
+                      >
+                        <option value="">Auto-match session</option>
+                        {sessions
+                          .filter((s) => s.classId === liTargetClassId)
+                          .sort((a, b) => a.date.localeCompare(b.date))
+                          .map((s, idx) => (
+                            <option key={s.id} value={s.id}>
+                              #{s.sessionNumber || idx + 1} · {s.date} · {s.topic}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-bold mb-1">Type</label>
@@ -6270,6 +6411,7 @@ export const AdminDashboard: React.FC = () => {
                 ))}
               </div>
             </div>
+          </div>
           </div>
         )}
 
@@ -7431,6 +7573,22 @@ export const AdminDashboard: React.FC = () => {
       <StudentPreviewModal
         target={studentPreview}
         onClose={() => setStudentPreview(null)}
+      />
+
+      <MaterialInventorySyncModal
+        open={inventoryModalOpen}
+        onClose={() => setInventoryModalOpen(false)}
+        classes={classes}
+        sessions={sessions}
+        classLessons={classLessonsDocs}
+        contentLessons={contentLessons}
+        lessonItems={lessonItems}
+        quizzes={quizzes}
+        assessments={studioAssessments}
+        users={users}
+        actor={actor}
+        initialClassId={inventoryInitialClassId}
+        onToast={showToast}
       />
 
       <UndoToastBar

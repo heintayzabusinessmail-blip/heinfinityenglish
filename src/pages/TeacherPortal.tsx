@@ -33,6 +33,7 @@ import {
   BarChart3,
   Sparkles,
   Activity,
+  FolderSync,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
@@ -114,6 +115,8 @@ import {
   saveContentLessonsBatch,
   assignWeakTagPracticeQuiz,
   assignLessonOrTopicToSession,
+  saveClassLesson,
+  syncLessonItemToClassLessons,
 } from '../services/firestoreService';
 import {
   computeAttendanceRate,
@@ -161,6 +164,7 @@ import {
   SpotlightTooltipBanner,
 } from '../components/InteractiveGuideWorkspace';
 import { StudentActivityMonitorWorkspace } from '../components/StudentActivityMonitorWorkspace';
+import { MaterialInventorySyncModal } from '../components/MaterialInventorySyncModal';
 
 type TeacherTab =
   | 'guide'
@@ -238,6 +242,10 @@ export const TeacherPortal: React.FC = () => {
   const [sessions, setSessions] = useState<ClassSession[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [units, setUnits] = useState<Unit[]>([]);
+  const [inventoryModalOpen, setInventoryModalOpen] = useState(false);
+  const [inventoryInitialClassId, setInventoryInitialClassId] = useState('ALL');
+  const [liTargetClassId, setLiTargetClassId] = useState('');
+  const [liTargetSessionId, setLiTargetSessionId] = useState('');
   const [lessonItems, setLessonItems] = useState<LessonItem[]>([]);
   const [unitProgress, setUnitProgress] = useState<UnitProgress[]>([]);
   const [allowedDomains, setAllowedDomains] = useState<string[]>([
@@ -975,8 +983,66 @@ export const TeacherPortal: React.FC = () => {
       }));
     } else {
       await updateSessionNotes(activeSession.id, notesDraft);
+      // One Source of Truth: mirror student-facing session notes into classLessons so Student Portal updates live
+      const cls = classes.find((c) => c.id === activeSession.classId);
+      if (cls && notesDraft.trim()) {
+        try {
+          const code =
+            activeSession.lessonCode ||
+            `S${String(activeSession.sessionNumber || 1).padStart(2, '0')}`;
+          const existing = classLessonsDocs.find(
+            (cl) =>
+              cl.classId === cls.id &&
+              (cl.sessionId === activeSession.id ||
+                (activeSession.lessonCode && cl.lessonCode === activeSession.lessonCode))
+          );
+          const noteBlockId = `session_notes_${activeSession.id}`;
+          const noteBlock = {
+            id: noteBlockId,
+            type: 'text' as const,
+            title: 'Lesson notes for students',
+            body: notesDraft.trim(),
+            visibilityWindow: 'always' as const,
+            sourceItemId: activeSession.id,
+            sourceCollection: 'sessions.lessonNotes',
+          };
+          const prevBlocks = existing?.blocks || [];
+          const hasNote = prevBlocks.some((b) => b.id === noteBlockId || b.sourceItemId === activeSession.id);
+          const nextBlocks = hasNote
+            ? prevBlocks.map((b) => (b.id === noteBlockId || b.sourceItemId === activeSession.id ? { ...b, body: notesDraft.trim() } : b))
+            : [...prevBlocks, noteBlock];
+          const nowIso = new Date().toISOString();
+          await saveClassLesson({
+            classLesson: {
+              id: existing?.id || sanitizeId(`cl_${cls.id}_${activeSession.id}`),
+              classId: cls.id,
+              className: cls.name,
+              sessionId: activeSession.id,
+              levelId: cls.levelId,
+              unitNumber: existing?.unitNumber ?? 1,
+              lessonCode: existing?.lessonCode || code,
+              title: existing?.title || activeSession.lessonTitle || activeSession.topic || 'Session Lesson',
+              skill: existing?.skill || 'Mixed',
+              blocks: nextBlocks,
+              isCustomised: true,
+              lessonMode: existing?.lessonMode || cls.classLessonMode || 'customised_per_class',
+              teacherIds: cls.teacherIds || [teacherUid],
+              studentIds: cls.studentIds || [],
+              guardianIds: cls.guardianIds || [],
+              updatedByUid: teacherUid,
+              updatedByName: effectiveProfile?.displayName || 'Teacher',
+              createdAt: existing?.createdAt || nowIso,
+            },
+            cohort: cls,
+            notifyStudents: false,
+            actor: teacherActor,
+          });
+        } catch {
+          // Non-fatal; session.lessonNotes is already saved
+        }
+      }
     }
-    setFeedbackBanner('Lesson notes saved.');
+    setFeedbackBanner('Lesson notes saved and synced live to Student Portal.');
   };
 
   const handleCreateSession = async (e: React.FormEvent) => {
@@ -1023,12 +1089,27 @@ export const TeacherPortal: React.FC = () => {
   const handleAddLessonItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!liTitle.trim() || !liUrl.trim()) return;
+    const chosenClass = liTargetClassId ? classes.find((c) => c.id === liTargetClassId) : undefined;
+    const chosenSession = liTargetSessionId ? sessions.find((s) => s.id === liTargetSessionId) : undefined;
+    const effectiveLevelId = chosenClass?.levelId || liLevelId;
     const item: LessonItem = {
-      id: sanitizeId(`li_${liLevelId}_u${liUnitNum}_${Date.now()}`),
-      levelId: liLevelId,
+      id: sanitizeId(`li_${effectiveLevelId}_u${liUnitNum}_${Date.now()}`),
+      levelId: effectiveLevelId,
       unitNumber: liUnitNum,
-      scope: 'level',
-      teacherIds: [teacherUid],
+      scope: chosenClass ? 'class' : 'level',
+      ...(chosenClass
+        ? {
+            classId: chosenClass.id,
+            studentIds: chosenClass.studentIds || [],
+          }
+        : {}),
+      ...(chosenSession
+        ? {
+            sessionId: chosenSession.id,
+            ...(chosenSession.lessonCode ? { lessonCode: chosenSession.lessonCode } : {}),
+          }
+        : {}),
+      teacherIds: chosenClass?.teacherIds?.length ? Array.from(new Set([...chosenClass.teacherIds, teacherUid])) : [teacherUid],
       title: liTitle.trim(),
       type: liType,
       url: liUrl.trim(),
@@ -1043,10 +1124,26 @@ export const TeacherPortal: React.FC = () => {
       setDemoData((prev) => ({ ...prev, lessonItems: [...prev.lessonItems, item] }));
     } else {
       await saveLessonItem(item);
+      try {
+        await syncLessonItemToClassLessons({
+          item,
+          cohorts: classes,
+          sessions,
+          existingClassLessons: classLessonsDocs,
+          actor: teacherActor,
+        });
+      } catch {
+        // Non-fatal fallback
+      }
     }
     setLiTitle('');
     setLiInstructions('');
-    setFeedbackBanner(`Uploaded "${item.title}" to Level ${liLevelId} Unit ${liUnitNum}.`);
+    setLiTargetSessionId('');
+    setFeedbackBanner(
+      chosenClass
+        ? `Uploaded "${item.title}" to ${chosenClass.name} and synced live to Student Portal.`
+        : `Uploaded "${item.title}" to Level ${effectiveLevelId} Unit ${liUnitNum} and synced live to Student Portal.`
+    );
   };
 
   const handleDeleteLessonItem = async (id: string) => {
@@ -2655,6 +2752,23 @@ export const TeacherPortal: React.FC = () => {
 
         {/* TAB 2: MY CLASSES */}
         {activeTab === 'classes' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                {t('materials.oneSourceBannerDesc')}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setInventoryInitialClassId('ALL');
+                  setInventoryModalOpen(true);
+                }}
+                className="hq-btn-secondary text-xs min-h-[36px]"
+              >
+                <FolderSync className="w-3.5 h-3.5 text-[#8A1F31]" />
+                {t('materials.openInventoryBtn')}
+              </button>
+            </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {classes.map((cls) => {
               const clsLessons = lessonItems.filter(
@@ -2775,6 +2889,17 @@ export const TeacherPortal: React.FC = () => {
                           </button>
                         );
                       })()}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInventoryInitialClassId(cls.id);
+                          setInventoryModalOpen(true);
+                        }}
+                        className="hq-btn-ghost text-xs min-h-[36px] text-[#8A1F31]"
+                      >
+                        <FolderSync className="w-3.5 h-3.5" />
+                        {t('materials.checkClassMaterials')}
+                      </button>
                     </div>
 
                     <JoinCodeCard cohort={cls} readOnly />
@@ -2783,10 +2908,33 @@ export const TeacherPortal: React.FC = () => {
               );
             })}
           </div>
+          </div>
         )}
 
         {/* TAB 3: LESSONS & UNITS UPLOADER */}
         {activeTab === 'lessons' && (
+          <div className="space-y-4">
+            <div className="hq-card p-4 flex flex-wrap items-center justify-between gap-3 bg-[#FFF2EC]/50 dark:bg-[#1E191B]">
+              <div>
+                <p className="text-sm font-bold text-[#1F1A1C] dark:text-white">
+                  {t('materials.oneSourceBannerTitle')}
+                </p>
+                <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                  {t('materials.oneSourceBannerDesc')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setInventoryInitialClassId('ALL');
+                  setInventoryModalOpen(true);
+                }}
+                className="hq-btn-primary text-xs min-h-[38px]"
+              >
+                <FolderSync className="w-4 h-4" />
+                {t('materials.openInventoryBtn')}
+              </button>
+            </div>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-5">
               <div className="hq-card p-5 space-y-4">
@@ -2822,6 +2970,48 @@ export const TeacherPortal: React.FC = () => {
                         required
                       />
                     </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Class (optional)</label>
+                      <select
+                        value={liTargetClassId}
+                        onChange={(e) => {
+                          setLiTargetClassId(e.target.value);
+                          setLiTargetSessionId('');
+                          const c = classes.find((cls) => cls.id === e.target.value);
+                          if (c) setLiLevelId(c.levelId);
+                        }}
+                        className="hq-input text-sm"
+                      >
+                        <option value="">All my classes in {liLevelId}</option>
+                        {classes.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({c.levelId})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {liTargetClassId && (
+                      <div>
+                        <label className="block text-xs font-bold mb-1">Session (optional)</label>
+                        <select
+                          value={liTargetSessionId}
+                          onChange={(e) => setLiTargetSessionId(e.target.value)}
+                          className="hq-input text-sm"
+                        >
+                          <option value="">Auto-match session</option>
+                          {sessions
+                            .filter((s) => s.classId === liTargetClassId)
+                            .sort((a, b) => a.date.localeCompare(b.date))
+                            .map((s, idx) => (
+                              <option key={s.id} value={s.id}>
+                                #{s.sessionNumber || idx + 1} · {s.date} · {s.topic}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-bold mb-1">Type</label>
@@ -2989,6 +3179,7 @@ export const TeacherPortal: React.FC = () => {
                 </div>
               ))}
             </div>
+          </div>
           </div>
         )}
 
@@ -3426,6 +3617,22 @@ export const TeacherPortal: React.FC = () => {
           onToast={(msg: string) => setFeedbackBanner(msg)}
         />
       )}
+
+      <MaterialInventorySyncModal
+        open={inventoryModalOpen}
+        onClose={() => setInventoryModalOpen(false)}
+        classes={classes}
+        sessions={sessions}
+        classLessons={classLessonsDocs}
+        contentLessons={contentLessons}
+        lessonItems={lessonItems}
+        quizzes={quizzes}
+        assessments={studioAssessments}
+        users={enrolledStudentProfiles}
+        actor={teacherActor}
+        initialClassId={inventoryInitialClassId}
+        onToast={(msg: string) => setFeedbackBanner(msg)}
+      />
     </Layout>
   );
 };

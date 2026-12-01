@@ -231,24 +231,247 @@ export function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
 }
 
-export function getEmbedUrl(type: string, url: string): { canEmbed: boolean; embedUrl: string } {
-  if (!url) return { canEmbed: false, embedUrl: '' };
-  if (type === 'Video') {
-    const ytMatch = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+export function isGoogleDriveOrSlidesUrl(url?: string): boolean {
+  if (!url) return false;
+  return (
+    /docs\.google\.com\/(presentation|document|spreadsheets|forms)\//i.test(url) ||
+    /drive\.google\.com\/(file\/d\/|open\?id=|uc\?)/i.test(url)
+  );
+}
+
+export function extractGoogleDriveFileId(url?: string): string | null {
+  if (!url) return null;
+  const m1 = url.match(/\/(?:file|presentation|document|spreadsheets)\/d\/([a-zA-Z0-9_-]{15,})/i);
+  if (m1) return m1[1];
+  const m2 = url.match(/[?&]id=([a-zA-Z0-9_-]{15,})/i);
+  if (m2) return m2[1];
+  return null;
+}
+
+export function getGoogleDriveAudioDirectUrl(url?: string): {
+  isDriveAudio: boolean;
+  streamUrl: string;
+  previewEmbedUrl: string;
+} {
+  const fileId = extractGoogleDriveFileId(url);
+  if (fileId && /drive\.google\.com/i.test(url || '')) {
+    return {
+      isDriveAudio: true,
+      streamUrl: `https://docs.google.com/uc?export=download&id=${fileId}`,
+      previewEmbedUrl: `https://drive.google.com/file/d/${fileId}/preview`,
+    };
+  }
+  return {
+    isDriveAudio: false,
+    streamUrl: url || '',
+    previewEmbedUrl: '',
+  };
+}
+
+export interface GoogleShareCheckResult {
+  isGoogleUrl: boolean;
+  isPublic: boolean;
+  status: 'public' | 'private' | 'not_found' | 'non_google' | 'empty' | 'unknown';
+  embedUrl: string;
+}
+
+const googleShareCache = new Map<string, GoogleShareCheckResult & { checkedAt: number }>();
+
+export async function checkGoogleFileSharing(
+  rawUrl?: string,
+  forceRefresh = false
+): Promise<GoogleShareCheckResult> {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    return { isGoogleUrl: false, isPublic: true, status: 'empty', embedUrl: '' };
+  }
+  if (!isGoogleDriveOrSlidesUrl(trimmed)) {
+    return { isGoogleUrl: false, isPublic: true, status: 'non_google', embedUrl: trimmed };
+  }
+  if (!forceRefresh) {
+    const cached = googleShareCache.get(trimmed);
+    if (cached && Date.now() - cached.checkedAt < 90_000) {
+      return cached;
+    }
+  }
+  try {
+    const resp = await fetch(`/api/check-google-share?url=${encodeURIComponent(trimmed)}`);
+    if (!resp.ok) {
+      return { isGoogleUrl: true, isPublic: true, status: 'unknown', embedUrl: trimmed };
+    }
+    const data = await resp.json();
+    const resObj = {
+      isGoogleUrl: Boolean(data.isGoogleUrl ?? true),
+      isPublic: Boolean(data.isPublic ?? true),
+      status: (data.status || 'unknown') as
+        | 'public'
+        | 'private'
+        | 'not_found'
+        | 'non_google'
+        | 'empty'
+        | 'unknown',
+      embedUrl: String(data.embedUrl || trimmed),
+      checkedAt: Date.now(),
+    };
+    googleShareCache.set(trimmed, resObj);
+    return resObj;
+  } catch {
+    return { isGoogleUrl: true, isPublic: true, status: 'unknown', embedUrl: trimmed };
+  }
+}
+
+export function getEmbedUrl(
+  type: string,
+  url: string
+): {
+  canEmbed: boolean;
+  embedUrl: string;
+  provider?: 'google_slides' | 'google_drive' | 'canva' | 'powerpoint' | 'pdf' | 'youtube' | 'direct';
+} {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return { canEmbed: false, embedUrl: '' };
+
+  const normalizedType = type.toLowerCase();
+
+  // 1. Video (YouTube, Google Drive, or direct video)
+  if (normalizedType === 'video') {
+    const ytMatch = trimmed.match(
+      /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/
+    );
     if (ytMatch) {
-      return { canEmbed: true, embedUrl: `https://www.youtube.com/embed/${ytMatch[1]}` };
+      return {
+        canEmbed: true,
+        embedUrl: `https://www.youtube.com/embed/${ytMatch[1]}`,
+        provider: 'youtube',
+      };
+    }
+    const driveId = extractGoogleDriveFileId(trimmed);
+    if (driveId && /drive\.google\.com/i.test(trimmed)) {
+      return {
+        canEmbed: true,
+        embedUrl: `https://drive.google.com/file/d/${driveId}/preview`,
+        provider: 'google_drive',
+      };
     }
   }
-  if (type === 'Slides') {
-    if (url.includes('docs.google.com/presentation')) {
-      const embed = url.replace(/\/(edit|view).*$/, '/embed?start=false&loop=false&delayms=3000');
-      return { canEmbed: true, embedUrl: embed.includes('/embed') ? embed : `${url.replace(/\/$/, '')}/embed` };
+
+  // 2. Slides / Presentations (Google Slides, Canva, PowerPoint Online, PDF, or Google Drive deck)
+  if (normalizedType === 'slides' || normalizedType === 'presentation') {
+    // Published Google Slides: /presentation/d/e/<PUB_ID>/...
+    const pubSlidesMatch = trimmed.match(
+      /docs\.google\.com\/presentation\/d\/e\/([a-zA-Z0-9_-]+)/i
+    );
+    if (pubSlidesMatch) {
+      return {
+        canEmbed: true,
+        embedUrl: `https://docs.google.com/presentation/d/e/${pubSlidesMatch[1]}/embed?start=false&loop=false&delayms=3000`,
+        provider: 'google_slides',
+      };
+    }
+    // Standard Google Slides: /presentation/d/<ID>/...
+    const slidesMatch = trimmed.match(
+      /docs\.google\.com\/presentation\/d\/([a-zA-Z0-9_-]+)/i
+    );
+    if (slidesMatch) {
+      return {
+        canEmbed: true,
+        embedUrl: `https://docs.google.com/presentation/d/${slidesMatch[1]}/embed?start=false&loop=false&delayms=3000`,
+        provider: 'google_slides',
+      };
+    }
+    if (trimmed.includes('docs.google.com/presentation')) {
+      const embed = trimmed.replace(
+        /\/(edit|view|pub|present).*$/,
+        '/embed?start=false&loop=false&delayms=3000'
+      );
+      return {
+        canEmbed: true,
+        embedUrl: embed.includes('/embed')
+          ? embed
+          : `${trimmed.replace(/\/$/, '')}/embed?start=false&loop=false&delayms=3000`,
+        provider: 'google_slides',
+      };
+    }
+    // Canva design links
+    if (/canva\.com\/design\//i.test(trimmed)) {
+      if (trimmed.includes('?embed') || trimmed.includes('&embed')) {
+        return { canEmbed: true, embedUrl: trimmed, provider: 'canva' };
+      }
+      const baseCanva = trimmed.replace(/\/(edit|view).*$/i, '/view');
+      const finalCanva = baseCanva.endsWith('/view') ? `${baseCanva}?embed` : `${trimmed}${trimmed.includes('?') ? '&' : '?'}embed`;
+      return { canEmbed: true, embedUrl: finalCanva, provider: 'canva' };
+    }
+    // PowerPoint Online / OneDrive / SharePoint / direct .pptx
+    if (
+      /onedrive\.live\.com\/embed|1drv\.ms\/p\/|sharepoint\.com.*action=embedview|office\.com/i.test(
+        trimmed
+      )
+    ) {
+      return { canEmbed: true, embedUrl: trimmed, provider: 'powerpoint' };
+    }
+    if (/\.(pptx|ppt)(\?.*)?$/i.test(trimmed)) {
+      return {
+        canEmbed: true,
+        embedUrl: `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(trimmed)}`,
+        provider: 'powerpoint',
+      };
+    }
+    // Google Drive file (PDF or Slides uploaded to Drive)
+    const driveId = extractGoogleDriveFileId(trimmed);
+    if (driveId && /drive\.google\.com/i.test(trimmed)) {
+      return {
+        canEmbed: true,
+        embedUrl: `https://drive.google.com/file/d/${driveId}/preview`,
+        provider: 'google_drive',
+      };
+    }
+    // Direct PDF link or data URL inside a slides block
+    if (
+      /\.pdf(\?.*)?$/i.test(trimmed) ||
+      trimmed.startsWith('data:application/pdf') ||
+      (trimmed.includes('firebasestorage.googleapis.com') && /\.pdf/i.test(trimmed))
+    ) {
+      return { canEmbed: true, embedUrl: trimmed, provider: 'pdf' };
     }
   }
-  if (type === 'Practice website') {
-    return { canEmbed: true, embedUrl: url };
+
+  // 3. PDF / Worksheet / File
+  if (
+    normalizedType === 'pdf' ||
+    normalizedType === 'pdf-worksheet' ||
+    normalizedType === 'file'
+  ) {
+    const driveId = extractGoogleDriveFileId(trimmed);
+    if (driveId && /drive\.google\.com/i.test(trimmed)) {
+      return {
+        canEmbed: true,
+        embedUrl: `https://drive.google.com/file/d/${driveId}/preview`,
+        provider: 'google_drive',
+      };
+    }
+    const docMatch = trimmed.match(/docs\.google\.com\/document\/d\/([a-zA-Z0-9_-]+)/i);
+    if (docMatch) {
+      return {
+        canEmbed: true,
+        embedUrl: `https://docs.google.com/document/d/${docMatch[1]}/preview`,
+        provider: 'google_drive',
+      };
+    }
+    if (
+      /\.pdf(\?.*)?$/i.test(trimmed) ||
+      trimmed.startsWith('data:application/pdf') ||
+      (trimmed.includes('firebasestorage.googleapis.com') && /\.pdf/i.test(trimmed))
+    ) {
+      return { canEmbed: true, embedUrl: trimmed, provider: 'pdf' };
+    }
   }
-  return { canEmbed: false, embedUrl: url };
+
+  // 4. Practice website
+  if (normalizedType === 'practice website' || normalizedType === 'practice_website' || normalizedType === 'practice_embed') {
+    return { canEmbed: true, embedUrl: trimmed, provider: 'direct' };
+  }
+
+  return { canEmbed: false, embedUrl: trimmed };
 }
 
 export async function sha256Hex(input: string): Promise<string> {

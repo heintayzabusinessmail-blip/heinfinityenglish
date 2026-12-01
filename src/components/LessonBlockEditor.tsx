@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   BookOpen,
@@ -18,6 +19,7 @@ import {
   Image as ImageIcon,
   Layers,
   Lock,
+  Maximize2,
   MessageSquare,
   Mic,
   Minus,
@@ -26,6 +28,7 @@ import {
   Plus,
   Presentation,
   Radio,
+  RefreshCw,
   RotateCw,
   Send,
   Sparkles,
@@ -37,12 +40,14 @@ import {
   Users,
   Video,
   Volume2,
+  X,
 } from 'lucide-react';
 import {
   BlockAssignTarget,
   BlockVisibilityWindow,
   ClassSession,
   ContentLessonDoc,
+  ContentStatus,
   LessonBlock,
   LessonBlockType,
   PracticeUnitMessage,
@@ -56,12 +61,17 @@ import {
   createBlankLessonBlock,
   evaluateBlockVisibilityForStudent,
   formatFileSize,
-  formatSessionOpenTimeForStudent,
   LESSON_BLOCK_CATALOG,
   makeBlockId,
   uploadLessonAssetFile,
 } from '../utils/contentStudio';
-import { getEmbedUrl } from '../utils/myanmar';
+import {
+  checkGoogleFileSharing,
+  getEmbedUrl,
+  getGoogleDriveAudioDirectUrl,
+  GoogleShareCheckResult,
+  isGoogleDriveOrSlidesUrl,
+} from '../utils/myanmar';
 
 /**
  * Safe rich-text renderer using pure React elements (zero dangerouslySetInnerHTML).
@@ -210,16 +220,20 @@ function getBlockIcon(type: LessonBlockType) {
     case 'slides':
       return <Presentation className={cls} />;
     case 'file':
+    case 'pdf':
       return <FileText className={cls} />;
     case 'practice_website':
+    case 'practice_embed':
       return <Globe className={cls} />;
     case 'vocabulary':
+    case 'vocab_list':
       return <Layers className={cls} />;
     case 'grammar':
       return <BookOpen className={cls} />;
     case 'pronunciation':
       return <Volume2 className={cls} />;
     case 'quiz':
+    case 'quiz_embed':
       return <CheckCircle2 className={cls} />;
     case 'assignment':
       return <PenTool className={cls} />;
@@ -249,6 +263,9 @@ interface LessonBlockEditorProps {
   readOnly?: boolean;
   classId?: string;
   classStudents?: UserProfile[];
+  session?: ClassSession | null;
+  lessonStatus?: ContentStatus;
+  onPublishLesson?: () => void;
   onChange: (updated: ContentLessonDoc) => void;
   onSelectQuizToOpen?: (quizId: string) => void;
 }
@@ -260,6 +277,9 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
   readOnly = false,
   classId,
   classStudents,
+  session,
+  lessonStatus,
+  onPublishLesson,
   onChange,
   onSelectQuizToOpen,
 }) => {
@@ -270,6 +290,9 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
   const [uploadingBlockId, setUploadingBlockId] = useState<string | null>(null);
   const [uploadProgressMap, setUploadProgressMap] = useState<Record<string, number>>({});
   const [uploadErrorMap, setUploadErrorMap] = useState<Record<string, string>>({});
+  const [googleShareMap, setGoogleShareMap] = useState<Record<string, GoogleShareCheckResult>>({});
+  const [checkingShareMap, setCheckingShareMap] = useState<Record<string, boolean>>({});
+  const [openDiagBlockId, setOpenDiagBlockId] = useState<string | null>(null);
 
   // Browser audio recorder state (B2: record audio in browser)
   const [recordingBlockId, setRecordingBlockId] = useState<string | null>(null);
@@ -277,8 +300,47 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordingTimerRef = useRef<number | null>(null);
+  const checkedUrlsRef = useRef<Record<string, string>>({});
+
+  const runGoogleShareCheck = async (blockId: string, rawUrl: string, forceRefresh = false) => {
+    const trimmed = (rawUrl || '').trim();
+    if (!trimmed || !isGoogleDriveOrSlidesUrl(trimmed)) {
+      setGoogleShareMap((prev) => {
+        if (!prev[blockId]) return prev;
+        const copy = { ...prev };
+        delete copy[blockId];
+        return copy;
+      });
+      return;
+    }
+    setCheckingShareMap((prev) => ({ ...prev, [blockId]: true }));
+    try {
+      const res = await checkGoogleFileSharing(trimmed, forceRefresh);
+      checkedUrlsRef.current[blockId] = trimmed;
+      setGoogleShareMap((prev) => ({ ...prev, [blockId]: res }));
+    } finally {
+      setCheckingShareMap((prev) => ({ ...prev, [blockId]: false }));
+    }
+  };
 
   const blocks = lesson.blocks || [];
+
+  // Auto-check Google Slides / Drive links whenever URL changes
+  useEffect(() => {
+    const timers: number[] = [];
+    blocks.forEach((b) => {
+      const url = (b.url || '').trim();
+      if (url && isGoogleDriveOrSlidesUrl(url) && checkedUrlsRef.current[b.id] !== url) {
+        const timerId = window.setTimeout(() => {
+          void runGoogleShareCheck(b.id, url, false);
+        }, 450);
+        timers.push(timerId);
+      }
+    });
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, [blocks]);
 
   const updateBlocks = (next: LessonBlock[]) => {
     onChange({
@@ -765,6 +827,10 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
       case 'video':
       case 'slides':
       case 'file':
+      case 'pdf': {
+        const shareStatus = googleShareMap[block.id];
+        const isCheckingShare = Boolean(checkingShareMap[block.id]);
+        const isGoogleUrl = Boolean(block.url && isGoogleDriveOrSlidesUrl(block.url));
         return (
           <div className="space-y-2">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -785,7 +851,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                   block.type === 'video'
                     ? 'YouTube or Google Drive video URL'
                     : block.type === 'slides'
-                      ? 'Google Slides URL (or upload PDF/PPTX below)'
+                      ? 'Google Slides, Canva, PowerPoint Online URL (or upload PDF/PPTX below)'
                       : block.type === 'image'
                         ? 'Image URL (or upload image below)'
                         : 'PDF, DOCX or worksheet link (or upload file below)'
@@ -802,6 +868,87 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
               />
             </div>
 
+            {isGoogleUrl && (
+              <div className="space-y-1.5">
+                {shareStatus?.status === 'private' ? (
+                  <div className="rounded-xl border border-[#C4342D]/40 bg-[#FCEBEA] dark:bg-[#3A191B] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#9B1C1C] dark:text-[#FCA5A5]">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#C4342D]" />
+                      <span className="font-medium leading-snug">
+                        This file is private — set sharing to &apos;Anyone with the link can view&apos; so students can open it
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isCheckingShare}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void runGoogleShareCheck(block.id, block.url || '', true);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1F1A1D] border border-[#C4342D]/30 text-[#9B1C1C] dark:text-[#FCA5A5] font-semibold inline-flex items-center gap-1 hover:bg-[#FFF5F5] cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isCheckingShare ? 'animate-spin' : ''}`} />
+                      {isCheckingShare ? 'Checking…' : 'Check again'}
+                    </button>
+                  </div>
+                ) : shareStatus?.status === 'not_found' ? (
+                  <div className="rounded-xl border border-[#D49B27]/40 bg-[#FFF6E0] dark:bg-[#2F2414] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#8F5B14] dark:text-[#FFD23F]">
+                    <span className="flex items-center gap-1.5 font-medium">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      Google file link not found (404). Please verify the URL.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isCheckingShare}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void runGoogleShareCheck(block.id, block.url || '', true);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-white/80 dark:bg-[#1F1A1D] border border-[#D49B27]/40 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isCheckingShare ? 'animate-spin' : ''}`} />
+                      Check again
+                    </button>
+                  </div>
+                ) : shareStatus?.status === 'public' ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#1E633D] dark:text-[#7BE0A8] bg-[#EEF7F1] dark:bg-[#1E633D]/15 px-2.5 py-1.5 rounded-lg">
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Google sharing verified — students can open this link inside the app
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isCheckingShare}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void runGoogleShareCheck(block.id, block.url || '', true);
+                      }}
+                      className="underline font-medium inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isCheckingShare ? 'animate-spin' : ''}`} />
+                      Check again
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-[#6E6468]">
+                    <span>{isCheckingShare ? 'Checking Google sharing permissions…' : 'Google link detected'}</span>
+                    <button
+                      type="button"
+                      disabled={isCheckingShare}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void runGoogleShareCheck(block.id, block.url || '', true);
+                      }}
+                      className="text-[#8A1F31] hover:underline font-medium inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isCheckingShare ? 'animate-spin' : ''}`} />
+                      Check sharing
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {block.type === 'slides' &&
               renderFileAttachmentToolbar(
                 block,
@@ -809,7 +956,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                 'Upload PDF or PPTX slides (max 20 MB)'
               )}
 
-            {block.type === 'file' &&
+            {(block.type === 'file' || block.type === 'pdf') &&
               renderFileAttachmentToolbar(
                 block,
                 '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,application/pdf,image/*',
@@ -824,6 +971,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
               )}
           </div>
         );
+      }
 
       case 'audio': {
         const isRecordingThis = recordingBlockId === block.id;
@@ -891,8 +1039,28 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
               )}
             </div>
 
+            {block.url && isGoogleDriveOrSlidesUrl(block.url) && googleShareMap[block.id]?.status === 'private' && (
+              <div className="rounded-xl border border-[#C4342D]/40 bg-[#FCEBEA] dark:bg-[#3A191B] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#9B1C1C] dark:text-[#FCA5A5]">
+                <span className="flex items-center gap-1.5 font-medium">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  This file is private — set sharing to &apos;Anyone with the link can view&apos; so students can open it
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void runGoogleShareCheck(block.id, block.url || '', true);
+                  }}
+                  className="px-2 py-1 rounded-lg bg-white border border-[#C4342D]/30 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${checkingShareMap[block.id] ? 'animate-spin' : ''}`} />
+                  Check again
+                </button>
+              </div>
+            )}
+
             {block.url && (
-              <audio controls src={block.url} className="w-full h-9 mt-1" />
+              <audio controls src={getGoogleDriveAudioDirectUrl(block.url).streamUrl} className="w-full h-9 mt-1" />
             )}
 
             <textarea
@@ -908,6 +1076,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
       }
 
       case 'practice_website':
+      case 'practice_embed':
         return (
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <input
@@ -934,6 +1103,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
         );
 
       case 'vocabulary':
+      case 'vocab_list':
         return (
           <div className="space-y-2.5">
             <input
@@ -1209,7 +1379,8 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
           </div>
         );
 
-      case 'quiz': {
+      case 'quiz':
+      case 'quiz_embed': {
         const expectedPracCode = lesson.lessonCode ? `${lesson.lessonCode}-PRAC` : '';
         const matchingPracQuiz = expectedPracCode
           ? quizzes.find(
@@ -1459,6 +1630,63 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
             const isTeacherOnly = block.type === 'teacher_note';
             const visWindow: BlockVisibilityWindow = block.visibilityWindow || 'always';
             const assignTarget: BlockAssignTarget = block.assignTo || 'all_students';
+            const effectiveStatus = lessonStatus || lesson.status || 'published';
+            const shareInfo = googleShareMap[block.id];
+            const totalClassStudents = (classStudents || []).length;
+            const blockDiagReasons: string[] = [];
+            let visibleStudentCount = 0;
+
+            if (isTeacherOnly) {
+              blockDiagReasons.push('Teacher note — staff only (never shown to students)');
+            } else {
+              if (effectiveStatus === 'draft' || effectiveStatus === 'waiting_approval' || effectiveStatus === 'archived') {
+                blockDiagReasons.push(`Lesson status is "${effectiveStatus}" — publish it so students can see it.`);
+              }
+              if (visWindow === 'hidden') {
+                blockDiagReasons.push('Block visibility is set to "Hidden from students".');
+              }
+              if (assignTarget === 'chosen_students' && (!block.assignedStudentIds || block.assignedStudentIds.length === 0)) {
+                blockDiagReasons.push('Assigned to "Chosen students only", but 0 students are selected.');
+              }
+              if (shareInfo?.status === 'private') {
+                blockDiagReasons.push("Google file is private — set sharing to 'Anyone with the link can view'.");
+              }
+
+              if (totalClassStudents > 0) {
+                (classStudents || []).forEach((stu) => {
+                  const res = evaluateBlockVisibilityForStudent({
+                    block,
+                    session: session || null,
+                    studentUid: stu.uid,
+                    studentTimeZone: stu.timeZone || 'Asia/Yangon',
+                  });
+                  if (res.visibleNow && effectiveStatus === 'published' && shareInfo?.status !== 'private') {
+                    visibleStudentCount += 1;
+                  } else if (res.assignedToStudent && !res.visibleNow && res.lockedMessage && !blockDiagReasons.includes(res.lockedMessage)) {
+                    blockDiagReasons.push(res.lockedMessage);
+                  }
+                });
+              } else {
+                const sampleRes = evaluateBlockVisibilityForStudent({
+                  block,
+                  session: session || null,
+                  studentUid: '',
+                });
+                if (sampleRes.assignedToStudent && !sampleRes.visibleNow && sampleRes.lockedMessage) {
+                  blockDiagReasons.push(sampleRes.lockedMessage);
+                }
+              }
+            }
+
+            const visibleLabel = isTeacherOnly
+              ? 'Staff only'
+              : totalClassStudents > 0
+                ? visibleStudentCount === totalClassStudents
+                  ? `Visible to: all ${totalClassStudents} ${totalClassStudents === 1 ? 'student' : 'students'}`
+                  : `Visible to: ${visibleStudentCount}/${totalClassStudents} ${totalClassStudents === 1 ? 'student' : 'students'}`
+                : blockDiagReasons.length === 0
+                  ? 'Visible to class'
+                  : 'Visible to: 0 students';
 
             return (
               <React.Fragment key={block.id}>
@@ -1485,7 +1713,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                 >
                   {/* Block Toolbar */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-[#F4ECEA] dark:border-[#2A2327]">
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
                       {!readOnly && (
                         <span
                           className="text-[#9A8F93] cursor-grab active:cursor-grabbing"
@@ -1504,6 +1732,29 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                         <span className="text-[11px] text-[#6E6468] dark:text-[#A99EA2]">
                           · {block.stageLabel}
                         </span>
+                      )}
+                      {/* Eye badge + Check student view toggle */}
+                      {!isTeacherOnly && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenDiagBlockId(openDiagBlockId === block.id ? null : block.id);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border cursor-pointer transition-colors ${
+                            blockDiagReasons.length === 0 && (totalClassStudents === 0 || visibleStudentCount > 0)
+                              ? 'bg-[#EEF7F1] text-[#1E633D] border-[#2E8B57]/30 hover:bg-[#E1F2E7]'
+                              : 'bg-[#FFF6E0] text-[#8F5B14] border-[#D49B27]/40 hover:bg-[#FDECC4]'
+                          }`}
+                          title="Check student view — see why students can or cannot see this block"
+                        >
+                          {blockDiagReasons.length === 0 && (totalClassStudents === 0 || visibleStudentCount > 0) ? (
+                            <Eye className="w-3 h-3" />
+                          ) : (
+                            <EyeOff className="w-3 h-3" />
+                          )}
+                          <span>{visibleLabel}</span>
+                        </button>
                       )}
                     </div>
 
@@ -1659,6 +1910,84 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                       </div>
                     )}
 
+                  {/* Check student view diagnostic panel */}
+                  {openDiagBlockId === block.id && !isTeacherOnly && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="mb-3 p-3 rounded-xl bg-[#FCF8F7] dark:bg-[#151214] border border-[#EFE5E3] dark:border-[#2E272B] space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] flex items-center gap-1.5">
+                          <Eye className="w-3.5 h-3.5 text-[#8A1F31]" />
+                          Check student view — {visibleLabel}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setOpenDiagBlockId(null)}
+                          className="text-[11px] text-[#6E6468] hover:text-[#1F1A1C] cursor-pointer"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      {blockDiagReasons.length === 0 ? (
+                        <p className="text-[#1E633D] dark:text-[#7BE0A8]">
+                          Students in this class can see this material right now.
+                        </p>
+                      ) : (
+                        <ul className="space-y-1 text-[#8F5B14] dark:text-[#FFD23F] list-disc pl-4">
+                          {blockDiagReasons.map((reason, rIdx) => (
+                            <li key={rIdx}>{reason}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {!readOnly && blockDiagReasons.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {visWindow !== 'always' && (
+                            <button
+                              type="button"
+                              onClick={() => updateSingleBlock(block.id, { visibilityWindow: 'always' })}
+                              className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white font-semibold text-[11px] cursor-pointer hover:bg-[#701827]"
+                            >
+                              Make visible now (Always visible)
+                            </button>
+                          )}
+                          {assignTarget === 'chosen_students' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateSingleBlock(block.id, {
+                                  assignTo: 'all_students',
+                                  assignedStudentIds: undefined,
+                                })
+                              }
+                              className="px-2.5 py-1 rounded-lg border border-[#8A1F31]/40 text-[#8A1F31] bg-white font-semibold text-[11px] cursor-pointer hover:bg-[#FFF2EC]"
+                            >
+                              Assign to all students
+                            </button>
+                          )}
+                          {effectiveStatus !== 'published' && onPublishLesson && (
+                            <button
+                              type="button"
+                              onClick={onPublishLesson}
+                              className="px-2.5 py-1 rounded-lg bg-[#2E8B57] text-white font-semibold text-[11px] cursor-pointer"
+                            >
+                              Publish lesson now
+                            </button>
+                          )}
+                          {shareInfo?.status === 'private' && block.url && (
+                            <button
+                              type="button"
+                              onClick={() => void runGoogleShareCheck(block.id, block.url || '', true)}
+                              className="px-2.5 py-1 rounded-lg border border-[#C4342D]/40 text-[#9B1C1C] bg-white font-semibold text-[11px] cursor-pointer"
+                            >
+                              Check Google sharing again
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {renderBlockFields(block)}
                 </div>
                 {renderInserter(index + 1)}
@@ -1732,11 +2061,39 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
   const [homeworkLinkMap, setHomeworkLinkMap] = useState<Record<string, string>>({});
   const [submittingHomeworkId, setSubmittingHomeworkId] = useState<string | null>(null);
   const [submittedHomeworkBannerMap, setSubmittedHomeworkBannerMap] = useState<Record<string, string>>({});
+  const [fullscreenEmbed, setFullscreenEmbed] = useState<{
+    title: string;
+    url: string;
+    downloadUrl?: string;
+    fileName?: string;
+  } | null>(null);
+  const [studentGoogleShareMap, setStudentGoogleShareMap] = useState<Record<string, GoogleShareCheckResult>>({});
   const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
+
+  // Check Google Slides / Drive sharing status on student view so private files show a friendly message
+  useEffect(() => {
+    let cancelled = false;
+    const googleBlocks = (lesson.blocks || []).filter(
+      (b) => b.url && isGoogleDriveOrSlidesUrl(b.url) && b.type !== 'teacher_note'
+    );
+    if (googleBlocks.length === 0) return;
+    googleBlocks.forEach((b) => {
+      void checkGoogleFileSharing(b.url || '', false).then((res) => {
+        if (!cancelled) {
+          setStudentGoogleShareMap((prev) => ({ ...prev, [b.id]: res }));
+        }
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lesson.blocks]);
 
   // Wire existing postMessage bridge for any Practice Website blocks inside the lesson
   useEffect(() => {
-    const hasPractice = (lesson.blocks || []).some((b) => b.type === 'practice_website');
+    const hasPractice = (lesson.blocks || []).some(
+      (b) => b.type === 'practice_website' || b.type === 'practice_embed'
+    );
     if (!hasPractice) return;
 
     const normalizedAllowed = new Set([
@@ -1946,6 +2303,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
 
             case 'video': {
               const { canEmbed, embedUrl } = getEmbedUrl('Video', block.url || '');
+              const isPrivateGoogle = studentGoogleShareMap[block.id]?.status === 'private';
               return (
                 <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] overflow-hidden">
                   <div className="px-4 py-2.5 border-b border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between gap-2">
@@ -1964,7 +2322,17 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       </a>
                     )}
                   </div>
-                  {canEmbed && embedUrl ? (
+                  {isPrivateGoogle ? (
+                    <div className="p-5 bg-[#FFF6E0]/70 dark:bg-[#2F2414]/40 text-xs text-[#8F5B14] dark:text-[#FFD23F] flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-semibold">This video is currently private on Google Drive.</p>
+                        <p className="mt-0.5 opacity-90">
+                          Please let your teacher know so they can set sharing to &ldquo;Anyone with the link can view&rdquo;.
+                        </p>
+                      </div>
+                    </div>
+                  ) : canEmbed && embedUrl ? (
                     <iframe
                       src={embedUrl}
                       title={block.title || 'Lesson video'}
@@ -1988,26 +2356,59 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
               const max = Number(block.maxPlays) || 0;
               const used = audioPlays[block.id] || 0;
               const limitReached = max > 0 && used >= max;
+              const isDriveAudio = Boolean(block.url && isGoogleDriveOrSlidesUrl(block.url));
+              const isPrivateGoogle = studentGoogleShareMap[block.id]?.status === 'private';
+              const directAudioUrl = block.url ? getGoogleDriveAudioDirectUrl(block.url) : '';
+              const driveEmbed = isDriveAudio ? getEmbedUrl('Video', block.url || '') : null;
+
               return (
                 <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-4 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-semibold flex items-center gap-2">
                       <Headphones className="w-4 h-4 text-[#8A1F31]" />
                       {block.title || 'Listening audio'}
                     </span>
-                    <span className="text-xs text-[#6E6468] tabular-nums">
-                      {max > 0 ? `Plays used: ${used}/${max}` : 'Unlimited plays'}
-                    </span>
+                    <div className="flex items-center gap-3">
+                      <span className="text-xs text-[#6E6468] tabular-nums">
+                        {max > 0 ? `Plays used: ${used}/${max}` : 'Unlimited plays'}
+                      </span>
+                      {block.url && (
+                        <a
+                          href={block.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs text-[#8A1F31] hover:underline inline-flex items-center gap-1"
+                        >
+                          <Download className="w-3 h-3" /> Open
+                        </a>
+                      )}
+                    </div>
                   </div>
-                  {block.url ? (
+                  {isPrivateGoogle ? (
+                    <div className="text-xs text-[#8F5B14] bg-[#FFF6E0] px-3 py-2.5 rounded-xl flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        This audio file is private on Google Drive. Please ask your teacher to share it as &ldquo;Anyone with the link can view&rdquo;.
+                      </span>
+                    </div>
+                  ) : block.url ? (
                     limitReached ? (
                       <div className="text-xs text-[#8F5B14] bg-[#FFF6E0] px-3 py-2 rounded-xl">
                         You have reached the maximum number of plays ({max}) for this audio clip.
                       </div>
+                    ) : isDriveAudio && driveEmbed?.canEmbed && driveEmbed.embedUrl ? (
+                      <div className="space-y-2">
+                        <iframe
+                          src={driveEmbed.embedUrl}
+                          title={block.title || 'Listening audio'}
+                          className="w-full h-[88px] rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7]"
+                          allow="autoplay"
+                        />
+                      </div>
                     ) : (
                       <audio
                         controls
-                        src={block.url}
+                        src={typeof directAudioUrl === 'string' ? directAudioUrl : directAudioUrl.streamUrl}
                         onEnded={() =>
                           setAudioPlays((prev) => ({ ...prev, [block.id]: (prev[block.id] || 0) + 1 }))
                         }
@@ -2032,6 +2433,8 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                 (block.fileName || '').toLowerCase().endsWith('.pptx') ||
                 urlLower.includes('.pptx');
               const { canEmbed, embedUrl } = getEmbedUrl('Slides', block.url || '');
+              const activeEmbedUrl = isPdf && block.url ? block.url : canEmbed && embedUrl ? embedUrl : '';
+              const isPrivateGoogle = studentGoogleShareMap[block.id]?.status === 'private';
 
               return (
                 <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] overflow-hidden">
@@ -2045,30 +2448,71 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                         </span>
                       ) : null}
                     </span>
-                    {block.url && (
-                      <a
-                        href={block.url}
-                        download={block.fileName || true}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-xs font-medium text-[#8A1F31] hover:underline inline-flex items-center gap-1"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        {isPptx ? 'Download PPTX slides' : 'Open / Download'}
-                      </a>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {activeEmbedUrl && !isPrivateGoogle && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFullscreenEmbed({
+                              title: block.title || 'Lesson Slides',
+                              url: activeEmbedUrl,
+                              downloadUrl: block.url,
+                              fileName: block.fileName,
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white text-xs font-semibold inline-flex items-center gap-1 hover:bg-[#701827] cursor-pointer"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" /> Full screen
+                        </button>
+                      )}
+                      {block.url && (
+                        <a
+                          href={block.url}
+                          download={block.fileName || undefined}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-xs font-medium text-[#8A1F31] hover:underline inline-flex items-center gap-1"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {isPptx ? 'Download PPTX' : 'Open / Download'}
+                        </a>
+                      )}
+                    </div>
                   </div>
-                  {isPdf && block.url ? (
+                  {isPrivateGoogle ? (
+                    <div className="p-5 bg-[#FFF6E0]/75 dark:bg-[#2F2414]/40 text-xs text-[#8F5B14] dark:text-[#FFD23F] flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-semibold">These slides are currently private.</p>
+                          <p className="mt-0.5 opacity-90">
+                            Please let your teacher know so they can change sharing to &ldquo;Anyone with the link can view&rdquo;.
+                          </p>
+                        </div>
+                      </div>
+                      {block.url && (
+                        <a
+                          href={block.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 rounded-lg bg-white border border-[#D49B27]/40 text-[#8F5B14] font-semibold inline-flex items-center gap-1"
+                        >
+                          Open in Google <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  ) : isPdf && block.url ? (
                     <iframe
                       src={block.url}
                       title={block.title || 'PDF Slides'}
-                      className="w-full h-[480px] border-0 bg-white"
+                      className="w-full h-[520px] border-0 bg-white"
+                      allowFullScreen
                     />
                   ) : canEmbed && embedUrl ? (
                     <iframe
                       src={embedUrl}
                       title={block.title || 'Slides'}
-                      className="w-full aspect-video border-0"
+                      className="w-full aspect-video min-h-[300px] sm:min-h-[420px] border-0 bg-white"
                       allowFullScreen
                     />
                   ) : (
@@ -2091,9 +2535,11 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
               );
             }
 
-            case 'file': {
+            case 'file':
+            case 'pdf': {
               const urlLower = (block.url || '').toLowerCase();
               const isPdf =
+                block.type === 'pdf' ||
                 block.fileMimeType === 'application/pdf' ||
                 (block.fileName || '').toLowerCase().endsWith('.pdf') ||
                 urlLower.endsWith('.pdf') ||
@@ -2101,6 +2547,9 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
               const isImage =
                 (block.fileMimeType || '').startsWith('image/') ||
                 /\.(png|jpg|jpeg|webp)$/i.test(block.fileName || block.url || '');
+              const { canEmbed, embedUrl } = getEmbedUrl('PDF-worksheet', block.url || '');
+              const viewerUrl = canEmbed && embedUrl ? embedUrl : isPdf ? block.url || '' : '';
+              const isPrivateGoogle = studentGoogleShareMap[block.id]?.status === 'private';
 
               return (
                 <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] overflow-hidden">
@@ -2117,26 +2566,52 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       </div>
                       {block.caption && <p className="text-xs text-[#6E6468] mt-0.5">{block.caption}</p>}
                     </div>
-                    {block.url && (
-                      <a
-                        href={block.url}
-                        download={block.fileName || true}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="hq-btn-secondary text-xs shrink-0"
-                      >
-                        <Download className="w-3.5 h-3.5" /> Download / View
-                      </a>
-                    )}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {viewerUrl && !isPrivateGoogle && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFullscreenEmbed({
+                              title: block.title || block.fileName || 'Worksheet',
+                              url: viewerUrl,
+                              downloadUrl: block.url,
+                              fileName: block.fileName,
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] hover:border-[#8A1F31] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5 text-[#8A1F31]" /> Full screen
+                        </button>
+                      )}
+                      {block.url && (
+                        <a
+                          href={block.url}
+                          download={block.fileName || true}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hq-btn-secondary text-xs shrink-0"
+                        >
+                          <Download className="w-3.5 h-3.5" /> Download / View
+                        </a>
+                      )}
+                    </div>
                   </div>
-                  {isPdf && block.url && (
+                  {isPrivateGoogle ? (
+                    <div className="p-4 border-t border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF6E0]/75 text-xs text-[#8F5B14] flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        This worksheet is currently private on Google Drive. Please ask your teacher to share it as &ldquo;Anyone with the link can view&rdquo;.
+                      </span>
+                    </div>
+                  ) : viewerUrl ? (
                     <iframe
-                      src={block.url}
+                      src={viewerUrl}
                       title={block.title || 'Worksheet PDF'}
-                      className="w-full h-[440px] border-t border-[#EFE5E3] dark:border-[#2E272B] bg-white"
+                      className="w-full h-[460px] border-t border-[#EFE5E3] dark:border-[#2E272B] bg-white"
+                      allowFullScreen
                     />
-                  )}
-                  {isImage && block.url && (
+                  ) : null}
+                  {isImage && block.url && !isPrivateGoogle && (
                     <div className="p-3 border-t border-[#EFE5E3] dark:border-[#2E272B]">
                       <img
                         src={block.url}
@@ -2150,6 +2625,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
             }
 
             case 'practice_website':
+            case 'practice_embed':
               return (
                 <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] overflow-hidden">
                   <div className="px-4 py-3 border-b border-[#EFE5E3] dark:border-[#2E272B] flex flex-wrap items-center justify-between gap-2 bg-[#FFF2EC]/55 dark:bg-[#1A1618]">
@@ -2162,11 +2638,27 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                         Auto-records your progress and best score directly to Heinfinity English
                       </div>
                     </div>
-                    {block.url && (
-                      <a href={block.url} target="_blank" rel="noopener noreferrer" className="text-xs text-[#8A1F31] hover:underline">
-                        Open in new tab
-                      </a>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {block.url && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFullscreenEmbed({
+                              title: block.title || 'Interactive Practice',
+                              url: block.url!,
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Maximize2 className="w-3 h-3" /> Full screen
+                        </button>
+                      )}
+                      {block.url && (
+                        <a href={block.url} target="_blank" rel="noopener noreferrer" className="text-xs text-[#8A1F31] hover:underline">
+                          Open in new tab
+                        </a>
+                      )}
+                    </div>
                   </div>
                   {block.url ? (
                     <iframe
@@ -2184,6 +2676,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
               );
 
             case 'vocabulary':
+            case 'vocab_list':
               return (
                 <div key={block.id} className="space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -2311,7 +2804,8 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                 </div>
               );
 
-            case 'quiz': {
+            case 'quiz':
+            case 'quiz_embed': {
               const linkedQuiz =
                 quizzes.find((q) => q.id === block.quizId) ||
                 (lesson.lessonCode
@@ -2554,6 +3048,43 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
           }
         })}
       </div>
+
+      {/* Fullscreen Viewer Modal for Slides, PDFs, and Practice Embeds */}
+      {fullscreenEmbed && (
+        <div className="fixed inset-0 z-[80] bg-black/85 backdrop-blur-xs flex flex-col">
+          <div className="px-4 py-3 bg-[#1F1A1D] text-white flex items-center justify-between gap-3 border-b border-white/10">
+            <span className="text-sm font-semibold truncate">{fullscreenEmbed.title}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {fullscreenEmbed.downloadUrl && (
+                <a
+                  href={fullscreenEmbed.downloadUrl}
+                  download={fullscreenEmbed.fileName || undefined}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" /> Open / Download
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setFullscreenEmbed(null)}
+                className="px-3 py-1.5 rounded-lg bg-[#8A1F31] hover:bg-[#701827] text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <X className="w-4 h-4" /> Close full screen
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 p-2 sm:p-4">
+            <iframe
+              src={fullscreenEmbed.url}
+              title={fullscreenEmbed.title}
+              className="w-full h-full rounded-xl border-0 bg-white"
+              allowFullScreen
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

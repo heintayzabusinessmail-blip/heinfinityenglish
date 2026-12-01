@@ -278,6 +278,8 @@ export interface LessonItem {
   everydayEnglishOrWriting?: string;
   framework?: string;
   practiceSetId?: string; // e.g. L5-B2-U03-3A-PRAC
+  sessionId?: string;
+  visibleFrom?: unknown; // optional Firestore Timestamp or ISO date for strict rule enforcement
 }
 
 export interface PracticeLessonScore {
@@ -1620,6 +1622,9 @@ export interface LessonBlock {
   meetingUrl?: string;
   sessionDateTimeMmt?: string;
   durationMinutes?: number;
+  // Sync provenance for zero-duplicate linking
+  sourceItemId?: string;
+  sourceCollection?: string;
 }
 
 export interface ClassLessonDoc {
@@ -1637,6 +1642,7 @@ export interface ClassLessonDoc {
   title: string;
   summary?: string;
   skill: QuestionSkill;
+  lessonMode?: ClassLessonMode;
   isCustomised: boolean; // false = using master (auto-sync), true = customised for this class
   lastSyncedMasterAt?: string;
   lastSyncedMasterUpdatedAt?: string;
@@ -1644,6 +1650,8 @@ export interface ClassLessonDoc {
   canDoStatements?: string[];
   warmUpText?: string;
   version?: number;
+  visibleFrom?: unknown;
+  assignedStudentIds?: string[];
   blocks: LessonBlock[]; // Student-safe blocks (teacher_note blocks are stored in /lessonTeacherNotes)
   teacherIds: string[];
   studentIds: string[];
@@ -1705,6 +1713,7 @@ export interface ContentLessonDoc {
   assignedClassIds: string[];
   assignedStudentIds: string[];
   releaseAt?: string; // YYYY-MM-DDTHH:mm (Myanmar Time)
+  visibleFrom?: unknown;
   dueAt?: string;
   closeAt?: string;
   points: number;

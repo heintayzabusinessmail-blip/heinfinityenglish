@@ -661,6 +661,9 @@ export const ClassLessonPrepareModal: React.FC<ClassLessonPrepareModalProps> = (
                   rubrics={rubrics}
                   classId={cohort.id}
                   classStudents={classStudents}
+                  session={session}
+                  lessonStatus={draftLesson.status}
+                  onPublishLesson={() => handleDraftChange({ ...draftLesson, status: 'published' })}
                   onChange={handleDraftChange}
                 />
               </div>

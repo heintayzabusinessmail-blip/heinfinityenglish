@@ -97,6 +97,19 @@ service cloud.firestore {
       );
     }
 
+    function isVisibleNow(data) {
+      return !('visibleFrom' in data)
+        || data.visibleFrom == null
+        || (data.visibleFrom is timestamp && data.visibleFrom <= request.time);
+    }
+
+    function isAssignedToStudent(data) {
+      return !('assignedStudentIds' in data)
+        || !(data.assignedStudentIds is list)
+        || data.assignedStudentIds.size() == 0
+        || request.auth.uid in data.assignedStudentIds;
+    }
+
     function isValidString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
@@ -370,10 +383,10 @@ service cloud.firestore {
     function isValidLessonItem(data) {
       return data.keys().hasAll(['id', 'levelId', 'unitNumber', 'scope', 'title', 'type', 'url', 'order', 'published'])
         && data.keys().hasOnly([
-          'id', 'levelId', 'unitNumber', 'classId', 'scope', 'topic',
+          'id', 'levelId', 'unitNumber', 'classId', 'sessionId', 'scope', 'topic',
           'teacherIds', 'studentIds', 'assignedStudentIds',
           'title', 'type', 'url', 'instructions', 'releaseDate', 'dueDate',
-          'order', 'published', 'createdBy',
+          'visibleFrom', 'order', 'published', 'createdBy',
           'lessonCode', 'shortLessonCode', 'lessonType', 'countsAsClassDay',
           'dayNo', 'objective', 'grammar', 'vocabulary', 'pronunciation',
           'everydayEnglishOrWriting', 'framework', 'practiceSetId'
@@ -382,6 +395,7 @@ service cloud.firestore {
         && data.levelId is string && data.levelId.size() >= 1 && data.levelId.size() <= 128 && data.levelId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.unitNumber is number && data.unitNumber >= 0 && data.unitNumber <= 50
         && (!('classId' in data) || (data.classId is string && data.classId.size() <= 64))
+        && (!('sessionId' in data) || (data.sessionId is string && data.sessionId.size() <= 128))
         && data.scope in ['level', 'class']
         && (!('topic' in data) || (data.topic is string && data.topic.size() <= 120))
         && (!('teacherIds' in data) || (data.teacherIds is list && data.teacherIds.size() <= 5 && (data.teacherIds.size() == 0 || data.teacherIds[0] is string)))
@@ -393,6 +407,7 @@ service cloud.firestore {
         && (!('instructions' in data) || (data.instructions is string && data.instructions.size() <= 2000))
         && (!('releaseDate' in data) || (data.releaseDate is string && data.releaseDate.size() <= 30))
         && (!('dueDate' in data) || (data.dueDate is string && data.dueDate.size() <= 30))
+        && (!('visibleFrom' in data) || data.visibleFrom == null || data.visibleFrom is timestamp)
         && data.order is number
         && data.published is bool
         && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128))
@@ -404,7 +419,7 @@ service cloud.firestore {
         && (!('objective' in data) || (data.objective is string && data.objective.size() <= 400))
         && (!('grammar' in data) || (data.grammar is string && data.grammar.size() <= 400))
         && (!('vocabulary' in data) || (data.vocabulary is string && data.vocabulary.size() <= 400))
-        && (!('pronunciation' in data) || (data.pronunciation is string && data.pronunciation is string && data.pronunciation.size() <= 400))
+        && (!('pronunciation' in data) || (data.pronunciation is string && data.pronunciation.size() <= 400))
         && (!('everydayEnglishOrWriting' in data) || (data.everydayEnglishOrWriting is string && data.everydayEnglishOrWriting.size() <= 400))
         && (!('framework' in data) || (data.framework is string && data.framework.size() <= 80))
         && (!('practiceSetId' in data) || (data.practiceSetId is string && data.practiceSetId.size() <= 80));
@@ -738,13 +753,14 @@ service cloud.firestore {
 
     function isValidNotification(data) {
       return data.keys().hasAll(['id', 'recipientUid', 'type', 'title', 'body', 'read', 'createdAt'])
-        && data.keys().hasOnly(['id', 'recipientUid', 'type', 'title', 'body', 'linkPath', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientUid', 'type', 'title', 'body', 'linkPath', 'linkTab', 'read', 'createdAt'])
         && isValidId(data.id)
         && isValidId(data.recipientUid)
-        && data.type in ['class_reminder', 'grade_posted', 'invoice_due', 'payment_verified', 'announcement', 'reschedule', 'message']
+        && data.type in ['class_reminder', 'grade_posted', 'invoice_due', 'payment_verified', 'announcement', 'reschedule', 'message', 'general', 'lesson_updated']
         && isValidString(data.title, 1, 180)
         && isValidString(data.body, 1, 800)
         && isOptionalString(data, 'linkPath', 200)
+        && isOptionalString(data, 'linkTab', 60)
         && data.read is bool
         && isValidString(data.createdAt, 1, 40);
     }
@@ -1479,9 +1495,10 @@ service cloud.firestore {
           'tags', 'authorUid', 'authorName', 'teacherIds', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'nodeType', 'levelId', 'courseId', 'unitNumber', 'title', 'summary',
+          'id', 'nodeType', 'levelId', 'courseId', 'unitNumber', 'unitTitle', 'lessonNumber',
+          'title', 'summary', 'canDoStatements', 'warmUpText', 'version',
           'skill', 'order', 'status', 'templateName', 'blocks', 'visibilityScope',
-          'assignedClassIds', 'assignedStudentIds', 'releaseAt', 'dueAt', 'closeAt',
+          'assignedClassIds', 'assignedStudentIds', 'releaseAt', 'visibleFrom', 'dueAt', 'closeAt',
           'points', 'attemptsAllowed', 'prerequisiteItemId', 'prerequisiteLabel',
           'prerequisiteMinPct', 'prerequisiteOverrides', 'differentiationGroup',
           'completionRequirement', 'completionMinPct', 'tags',
@@ -1496,17 +1513,23 @@ service cloud.firestore {
         && data.levelId is string && data.levelId.size() >= 1 && data.levelId.size() <= 128 && data.levelId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.courseId is string && data.courseId.size() >= 1 && data.courseId.size() <= 128 && data.courseId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.unitNumber is number && data.unitNumber >= 0 && data.unitNumber <= 50
+        && (!('unitTitle' in data) || (data.unitTitle is string && data.unitTitle.size() <= 180))
+        && (!('lessonNumber' in data) || (data.lessonNumber is number && data.lessonNumber >= 0 && data.lessonNumber <= 500))
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
         && (!('summary' in data) || (data.summary is string && data.summary.size() <= 600))
+        && (!('canDoStatements' in data) || (data.canDoStatements is list && data.canDoStatements.size() <= 20))
+        && (!('warmUpText' in data) || (data.warmUpText is string && data.warmUpText.size() <= 2000))
+        && (!('version' in data) || data.version is number)
         && data.skill in ['Grammar', 'Vocabulary', 'Reading', 'Listening', 'Writing', 'Speaking', 'Pronunciation', 'Communication', 'Mixed']
         && data.order is number && data.order >= 0
         && data.status in ['draft', 'waiting_approval', 'published', 'scheduled', 'archived']
         && (!('templateName' in data) || (data.templateName is string && data.templateName.size() <= 120))
         && data.blocks is list && data.blocks.size() <= 60
-        && data.visibilityScope in ['all_level', 'chosen_classes', 'chosen_students']
+        && data.visibilityScope in ['all_level', 'chosen_classes', 'selected_classes', 'chosen_students']
         && data.assignedClassIds is list && data.assignedClassIds.size() <= 30 && (data.assignedClassIds.size() == 0 || data.assignedClassIds[0] is string)
         && data.assignedStudentIds is list && data.assignedStudentIds.size() <= 80 && (data.assignedStudentIds.size() == 0 || data.assignedStudentIds[0] is string)
         && (!('releaseAt' in data) || (data.releaseAt is string && data.releaseAt.size() <= 40))
+        && (!('visibleFrom' in data) || data.visibleFrom == null || data.visibleFrom is timestamp)
         && (!('dueAt' in data) || (data.dueAt is string && data.dueAt.size() <= 40))
         && (!('closeAt' in data) || (data.closeAt is string && data.closeAt.size() <= 40))
         && data.points is number && data.points >= 0 && data.points <= 500
@@ -2053,6 +2076,8 @@ service cloud.firestore {
         || ('teacherIds' in existing() && request.auth.uid in existing().teacherIds)
         || (
           existing().published == true
+          && isVisibleNow(existing())
+          && isAssignedToStudent(existing())
           && (
             (existing().scope == 'level' && isStudentLevelAllowed(existing().levelId))
             || ('studentIds' in existing() && request.auth.uid in existing().studentIds)
@@ -2279,7 +2304,12 @@ service cloud.firestore {
     match /quizzes/{quizId} {
       allow get: if isValidId(quizId) && isVerified() && (
         isStaff()
-        || (existing().published == true && (isStudentLevelAllowed(existing().levelId) || isActiveStudent()))
+        || (
+          existing().published == true
+          && isVisibleNow(existing())
+          && isAssignedToStudent(existing())
+          && (isStudentLevelAllowed(existing().levelId) || isActiveStudent())
+        )
       );
       allow list: if isVerified() && (
         isStaff()
@@ -2879,7 +2909,12 @@ service cloud.firestore {
       allow get: if isValidId(lessonId) && isVerified() && (
         isOwnerOrAdmin()
         || isTeacher()
-        || (existing().status == 'published' && (isStudentLevelAllowed(existing().levelId) || isActiveStudent()))
+        || (
+          existing().status == 'published'
+          && isVisibleNow(existing())
+          && isAssignedToStudent(existing())
+          && (isStudentLevelAllowed(existing().levelId) || isActiveStudent())
+        )
       );
       allow list: if isVerified() && (
         isOwnerOrAdmin()
@@ -2912,9 +2947,10 @@ service cloud.firestore {
             || (isTrustedTeacher() && incoming().status in ['draft', 'waiting_approval', 'published', 'scheduled', 'archived'])
           )
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'levelId', 'courseId', 'unitNumber', 'title', 'summary', 'skill', 'order',
+            'levelId', 'courseId', 'unitNumber', 'unitTitle', 'lessonNumber',
+            'title', 'summary', 'canDoStatements', 'warmUpText', 'version', 'skill', 'order',
             'status', 'templateName', 'blocks', 'visibilityScope', 'assignedClassIds',
-            'assignedStudentIds', 'releaseAt', 'dueAt', 'closeAt', 'points',
+            'assignedStudentIds', 'releaseAt', 'visibleFrom', 'dueAt', 'closeAt', 'points',
             'attemptsAllowed', 'prerequisiteItemId', 'prerequisiteLabel',
             'prerequisiteMinPct', 'differentiationGroup', 'completionRequirement', 'completionMinPct',
             'tags', 'teacherIds', 'approvalComment', 'lessonCode', 'shortLessonCode',
@@ -2940,7 +2976,12 @@ service cloud.firestore {
       allow get: if isValidId(assessmentId) && isVerified() && (
         isOwnerOrAdmin()
         || (isTeacher() && (existing().status == 'published' || existing().authorUid == request.auth.uid))
-        || (existing().status == 'published' && isStudentLevelAllowed(existing().levelId))
+        || (
+          existing().status == 'published'
+          && isVisibleNow(existing())
+          && isAssignedToStudent(existing())
+          && isStudentLevelAllowed(existing().levelId)
+        )
       );
       allow list: if isVerified() && (
         isOwnerOrAdmin()
@@ -3248,30 +3289,41 @@ service cloud.firestore {
           'studentIds', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'classId', 'className', 'sessionId', 'masterLessonId',
-          'masterUpdatedAt', 'levelId', 'unitNumber', 'lessonCode',
-          'shortLessonCode', 'title', 'summary', 'skill', 'blocks',
-          'practiceSetId', 'isCustomised', 'lessonMode', 'teacherIds',
-          'studentIds', 'guardianIds', 'updatedByUid', 'updatedByName',
+          'id', 'classId', 'className', 'sessionId', 'sessionNumber', 'masterLessonId',
+          'masterUpdatedAt', 'lastSyncedMasterAt', 'lastSyncedMasterUpdatedAt',
+          'levelId', 'unitNumber', 'unitTitle', 'lessonCode',
+          'shortLessonCode', 'title', 'summary', 'canDoStatements', 'warmUpText',
+          'version', 'skill', 'blocks', 'practiceSetId', 'isCustomised', 'lessonMode',
+          'visibleFrom', 'assignedStudentIds',
+          'teacherIds', 'studentIds', 'guardianIds', 'updatedByUid', 'updatedByName',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.classId)
         && isValidString(data.className, 1, 140)
         && isOptionalString(data, 'sessionId', 128)
+        && (!('sessionNumber' in data) || (data.sessionNumber is number && data.sessionNumber >= 0 && data.sessionNumber <= 500))
         && isOptionalString(data, 'masterLessonId', 128)
         && isOptionalString(data, 'masterUpdatedAt', 40)
+        && isOptionalString(data, 'lastSyncedMasterAt', 40)
+        && isOptionalString(data, 'lastSyncedMasterUpdatedAt', 40)
         && isValidId(data.levelId)
         && data.unitNumber is number && data.unitNumber >= 0 && data.unitNumber <= 50
+        && isOptionalString(data, 'unitTitle', 180)
         && isValidString(data.lessonCode, 1, 64)
         && isOptionalString(data, 'shortLessonCode', 24)
         && isValidString(data.title, 1, 180)
         && isOptionalString(data, 'summary', 600)
+        && (!('canDoStatements' in data) || (data.canDoStatements is list && data.canDoStatements.size() <= 20))
+        && isOptionalString(data, 'warmUpText', 2000)
+        && (!('version' in data) || data.version is number)
         && isOptionalString(data, 'skill', 40)
         && data.blocks is list && data.blocks.size() <= 60
         && isOptionalString(data, 'practiceSetId', 80)
         && data.isCustomised is bool
         && data.lessonMode in ['master_auto_sync', 'customised_per_class', 'teacher_prepared_only']
+        && (!('visibleFrom' in data) || data.visibleFrom == null || data.visibleFrom is timestamp)
+        && (!('assignedStudentIds' in data) || isBoundedStringList(data.assignedStudentIds, 80))
         && isBoundedStringList(data.teacherIds, 10)
         && isBoundedStringList(data.studentIds, 80)
         && (!('guardianIds' in data) || isBoundedStringList(data.guardianIds, 80))
@@ -3286,32 +3338,43 @@ service cloud.firestore {
           'id', 'lessonId', 'notes', 'teacherIds', 'updatedByUid', 'updatedByName', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'lessonId', 'classId', 'lessonCode', 'notes',
-          'teacherIds', 'updatedByUid', 'updatedByName', 'updatedAt'
+          'id', 'lessonId', 'targetType', 'classId', 'lessonCode', 'notes', 'notesText',
+          'noteBlocks', 'teacherIds', 'updatedBy', 'updatedByUid', 'updatedByName', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.lessonId)
+        && isOptionalString(data, 'targetType', 40)
         && isOptionalString(data, 'classId', 64)
         && isOptionalString(data, 'lessonCode', 64)
-        && data.notes is string && data.notes.size() <= 10000
+        && data.notes is string && data.notes.size() <= 15000
+        && isOptionalString(data, 'notesText', 15000)
+        && (!('noteBlocks' in data) || (data.noteBlocks is list && data.noteBlocks.size() <= 30))
         && isBoundedStringList(data.teacherIds, 10)
+        && isOptionalString(data, 'updatedBy', 128)
         && isValidId(data.updatedByUid)
         && isValidString(data.updatedByName, 1, 120)
         && isValidString(data.updatedAt, 1, 40);
     }
 
-    // /classLessons/{classLessonId} — Per-class lessons; Owner and class teachers write; students in that class read
+    // /classLessons/{classLessonId} — Per-class lessons; Owner and class teachers write; students in that class read only if visible now and assigned
     match /classLessons/{classLessonId} {
       allow get: if isValidId(classLessonId) && isVerified() && (
         isOwnerOrAdmin()
         || (isTeacher() && request.auth.uid in existing().teacherIds)
-        || request.auth.uid in existing().studentIds
-        || ('guardianIds' in existing() && request.auth.uid in existing().guardianIds)
         || (
           exists(/databases/$(database)/documents/classes/$(existing().classId))
+          && request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.teacherIds
+        )
+        || (
+          isVisibleNow(existing())
+          && isAssignedToStudent(existing())
           && (
-            request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
-            || request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.teacherIds
+            request.auth.uid in existing().studentIds
+            || ('guardianIds' in existing() && request.auth.uid in existing().guardianIds)
+            || (
+              exists(/databases/$(database)/documents/classes/$(existing().classId))
+              && request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
+            )
           )
         )
       );

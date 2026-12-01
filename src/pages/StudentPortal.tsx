@@ -42,6 +42,8 @@ import {
   Menu,
   Flame,
   BarChart3,
+  Presentation,
+  Headphones,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
@@ -360,8 +362,11 @@ export const StudentPortal: React.FC = () => {
   const [publishedStudioLessons, setPublishedStudioLessons] = useState<ContentLessonDoc[]>([]);
   const [classLessonsDocs, setClassLessonsDocs] = useState<ClassLessonDoc[]>([]);
   const [recentlyUpdatedLessonKeys, setRecentlyUpdatedLessonKeys] = useState<Record<string, number>>({});
+  const [liveLessonUpdateToast, setLiveLessonUpdateToast] = useState<string | null>(null);
   const initialClassLessonsSnapRef = useRef(true);
-  const initialStudioLessonsSnapRef = useRef(true);
+  const initialClassLessonsByClassSnapRef = useRef<Record<string, boolean>>({});
+  const initialStudioLessonsSnapRef = useRef<Record<string, boolean>>({});
+  const initialLessonItemsSnapRef = useRef<Record<string, boolean>>({});
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [activeStudioLessonContext, setActiveStudioLessonContext] = useState<{
     lesson: ContentLessonDoc;
@@ -894,13 +899,29 @@ export const StudentPortal: React.FC = () => {
       );
     }
 
-    // 2. Class lessonItems: single-field queries (no composite index needed!)
+    const notifyLiveLessonUpdate = (keys: string[], label?: string) => {
+      const now = Date.now();
+      const map: Record<string, number> = {};
+      keys.filter(Boolean).forEach((k) => {
+        map[k] = now;
+      });
+      if (Object.keys(map).length > 0) {
+        setRecentlyUpdatedLessonKeys((prev) => ({ ...prev, ...map }));
+      }
+      setLiveLessonUpdateToast(
+        label
+          ? `${t('student.updatedJustNow') || 'Updated just now'}: ${label}`
+          : t('student.lessonUpdatedToast') || 'Your teacher updated lesson materials just now.'
+      );
+    };
+
+    // 2. Class lessonItems: equality queries matching strict firestore.rules (no composite index needed!)
     if (!isGuardian) {
       let liByUser: LessonItem[] = [];
-      let liByClass: LessonItem[] = [];
+      const liByClassMap = new Map<string, LessonItem[]>();
       const syncClassLessonItems = () => {
         const byId = new Map<string, LessonItem>();
-        for (const li of [...liByUser, ...liByClass]) {
+        for (const li of [...liByUser, ...Array.from(liByClassMap.values()).flat()]) {
           if (li.published !== false) {
             byId.set(li.id, li);
           }
@@ -912,6 +933,23 @@ export const StudentPortal: React.FC = () => {
         onSnapshot(
           query(collection(db, 'lessonItems'), where('studentIds', 'array-contains', uidToMatch)),
           (snap) => {
+            if (initialLessonItemsSnapRef.current['byUser']) {
+              const keys: string[] = [];
+              let lastTitle = '';
+              snap.docChanges().forEach((chg) => {
+                if (chg.type === 'added' || chg.type === 'modified') {
+                  const data = chg.doc.data() as LessonItem;
+                  if (data.published !== false) {
+                    keys.push(data.id);
+                    if (data.lessonCode) keys.push(data.lessonCode);
+                    if (data.sessionId) keys.push(data.sessionId);
+                    lastTitle = data.title;
+                  }
+                }
+              });
+              if (keys.length > 0) notifyLiveLessonUpdate(keys, lastTitle);
+            }
+            initialLessonItemsSnapRef.current['byUser'] = true;
             liByUser = snap.docs.map((d) => d.data() as LessonItem);
             syncClassLessonItems();
           },
@@ -919,12 +957,32 @@ export const StudentPortal: React.FC = () => {
         )
       );
 
-      if (classSlice.length > 0) {
+      for (const cid of classSlice) {
         unsubs.push(
           onSnapshot(
-            query(collection(db, 'lessonItems'), where('classId', 'in', classSlice)),
+            query(
+              collection(db, 'lessonItems'),
+              where('classId', '==', cid),
+              where('published', '==', true)
+            ),
             (snap) => {
-              liByClass = snap.docs.map((d) => d.data() as LessonItem);
+              const keyRef = `cls_${cid}`;
+              if (initialLessonItemsSnapRef.current[keyRef]) {
+                const keys: string[] = [];
+                let lastTitle = '';
+                snap.docChanges().forEach((chg) => {
+                  if (chg.type === 'added' || chg.type === 'modified') {
+                    const data = chg.doc.data() as LessonItem;
+                    keys.push(data.id);
+                    if (data.lessonCode) keys.push(data.lessonCode);
+                    if (data.sessionId) keys.push(data.sessionId);
+                    lastTitle = data.title;
+                  }
+                });
+                if (keys.length > 0) notifyLiveLessonUpdate(keys, lastTitle);
+              }
+              initialLessonItemsSnapRef.current[keyRef] = true;
+              liByClassMap.set(cid, snap.docs.map((d) => d.data() as LessonItem));
               syncClassLessonItems();
             },
             () => undefined
@@ -934,6 +992,7 @@ export const StudentPortal: React.FC = () => {
     }
 
     // 3. Level-scoped units, levelLessonItems, quizzes, contentTree, and assessments
+    // Use per-level equality filters + published/status filters so firestore.rules NEVER rejects list queries and NO composite index is required.
     const levelSlice = myLevelIds.slice(0, 10);
     if (levelSlice.length > 0 && !isGuardian) {
       unsubs.push(
@@ -949,82 +1008,137 @@ export const StudentPortal: React.FC = () => {
         )
       );
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'lessonItems'), where('levelId', 'in', levelSlice)),
-          (snap) =>
-            setLevelLessonItems(
-              snap.docs
-                .map((d) => d.data() as LessonItem)
-                .filter((li) => li.published !== false && li.scope !== 'class')
-            ),
-          () => undefined
-        )
-      );
+      const levelItemsMap = new Map<string, LessonItem[]>();
+      const syncLevelItems = () => {
+        const byId = new Map<string, LessonItem>();
+        Array.from(levelItemsMap.values())
+          .flat()
+          .forEach((li) => {
+            if (li.published !== false && li.scope !== 'class') byId.set(li.id, li);
+          });
+        setLevelLessonItems(Array.from(byId.values()));
+      };
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'quizzes'), where('levelId', 'in', levelSlice)),
-          (snap) =>
-            setQuizzes(
-              snap.docs
-                .map((d) => d.data() as Quiz)
-                .filter((q) => q.published !== false && q.status !== 'Draft')
-            ),
-          () => undefined
-        )
-      );
+      const levelQuizzesMap = new Map<string, Quiz[]>();
+      const syncLevelQuizzes = () => {
+        const byId = new Map<string, Quiz>();
+        Array.from(levelQuizzesMap.values())
+          .flat()
+          .forEach((q) => {
+            if (q.published !== false && q.status !== 'Draft') byId.set(q.id, q);
+          });
+        setQuizzes(Array.from(byId.values()));
+      };
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'contentTree'), where('levelId', 'in', levelSlice)),
-          (snap) => {
-            if (!initialStudioLessonsSnapRef.current) {
-              const updatedKeys: Record<string, number> = {};
-              const now = Date.now();
-              snap.docChanges().forEach((chg) => {
-                if (chg.type === 'modified' || chg.type === 'added') {
-                  const data = chg.doc.data() as ContentLessonDoc;
-                  updatedKeys[data.id] = now;
-                  if (data.lessonCode) updatedKeys[data.lessonCode] = now;
-                }
-              });
-              if (Object.keys(updatedKeys).length > 0) {
-                setRecentlyUpdatedLessonKeys((prev) => ({ ...prev, ...updatedKeys }));
+      const levelStudioMap = new Map<string, ContentLessonDoc[]>();
+      const syncLevelStudio = () => {
+        const byId = new Map<string, ContentLessonDoc>();
+        Array.from(levelStudioMap.values())
+          .flat()
+          .forEach((l) => {
+            if (l.status === 'published') byId.set(l.id, l);
+          });
+        setPublishedStudioLessons(Array.from(byId.values()));
+      };
+
+      const levelAssessMap = new Map<string, StudioAssessment[]>();
+      const syncLevelAssess = () => {
+        const byId = new Map<string, StudioAssessment>();
+        Array.from(levelAssessMap.values())
+          .flat()
+          .forEach((a) => {
+            if (a.status === 'published') byId.set(a.id, a);
+          });
+        setPublishedStudioAssessments(Array.from(byId.values()));
+      };
+
+      for (const lvl of levelSlice) {
+        unsubs.push(
+          onSnapshot(
+            query(
+              collection(db, 'lessonItems'),
+              where('levelId', '==', lvl),
+              where('published', '==', true)
+            ),
+            (snap) => {
+              levelItemsMap.set(lvl, snap.docs.map((d) => d.data() as LessonItem));
+              syncLevelItems();
+            },
+            () => undefined
+          )
+        );
+
+        unsubs.push(
+          onSnapshot(
+            query(
+              collection(db, 'quizzes'),
+              where('levelId', '==', lvl),
+              where('published', '==', true)
+            ),
+            (snap) => {
+              levelQuizzesMap.set(lvl, snap.docs.map((d) => d.data() as Quiz));
+              syncLevelQuizzes();
+            },
+            () => undefined
+          )
+        );
+
+        unsubs.push(
+          onSnapshot(
+            query(
+              collection(db, 'contentTree'),
+              where('levelId', '==', lvl),
+              where('status', '==', 'published')
+            ),
+            (snap) => {
+              if (initialStudioLessonsSnapRef.current[lvl]) {
+                const keys: string[] = [];
+                let lastTitle = '';
+                snap.docChanges().forEach((chg) => {
+                  if (chg.type === 'modified' || chg.type === 'added') {
+                    const data = chg.doc.data() as ContentLessonDoc;
+                    keys.push(data.id);
+                    if (data.lessonCode) keys.push(data.lessonCode);
+                    lastTitle = data.title;
+                  }
+                });
+                if (keys.length > 0) notifyLiveLessonUpdate(keys, lastTitle);
               }
-            }
-            initialStudioLessonsSnapRef.current = false;
-            setPublishedStudioLessons(
-              snap.docs
-                .map((d) => normalizeLessonRecord(d.data() as ContentLessonDoc).item)
-                .filter((l) => l.status === 'published')
-            );
-          },
-          () => undefined
-        )
-      );
+              initialStudioLessonsSnapRef.current[lvl] = true;
+              levelStudioMap.set(
+                lvl,
+                snap.docs.map((d) => normalizeLessonRecord(d.data() as ContentLessonDoc).item)
+              );
+              syncLevelStudio();
+            },
+            () => undefined
+          )
+        );
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'assessments'), where('levelId', 'in', levelSlice)),
-          (snap) =>
-            setPublishedStudioAssessments(
-              snap.docs
-                .map((d) => d.data() as StudioAssessment)
-                .filter((a) => a.status === 'published')
+        unsubs.push(
+          onSnapshot(
+            query(
+              collection(db, 'assessments'),
+              where('levelId', '==', lvl),
+              where('status', '==', 'published')
             ),
-          () => undefined
-        )
-      );
+            (snap) => {
+              levelAssessMap.set(lvl, snap.docs.map((d) => d.data() as StudioAssessment));
+              syncLevelAssess();
+            },
+            () => undefined
+          )
+        );
+      }
     }
 
     // 4. Live Class Lessons (`classLessons` collection): instant sync when Owner/Teacher prepares or edits a class lesson!
     if (!isGuardian) {
       let clByStudent: ClassLessonDoc[] = [];
-      let clByClass: ClassLessonDoc[] = [];
+      const clByClassMap = new Map<string, ClassLessonDoc[]>();
       const syncClassLessons = () => {
         const byId = new Map<string, ClassLessonDoc>();
-        for (const cl of [...clByStudent, ...clByClass]) {
+        for (const cl of [...clByStudent, ...Array.from(clByClassMap.values()).flat()]) {
           byId.set(cl.id, cl);
         }
         setClassLessonsDocs(Array.from(byId.values()));
@@ -1035,19 +1149,18 @@ export const StudentPortal: React.FC = () => {
           query(collection(db, 'classLessons'), where('studentIds', 'array-contains', uidToMatch)),
           (snap) => {
             if (!initialClassLessonsSnapRef.current) {
-              const updatedKeys: Record<string, number> = {};
-              const now = Date.now();
+              const keys: string[] = [];
+              let lastTitle = '';
               snap.docChanges().forEach((chg) => {
                 if (chg.type === 'modified' || chg.type === 'added') {
                   const data = chg.doc.data() as ClassLessonDoc;
-                  updatedKeys[data.id] = now;
-                  if (data.sessionId) updatedKeys[data.sessionId] = now;
-                  if (data.lessonCode) updatedKeys[data.lessonCode] = now;
+                  keys.push(data.id);
+                  if (data.sessionId) keys.push(data.sessionId);
+                  if (data.lessonCode) keys.push(data.lessonCode);
+                  lastTitle = data.title;
                 }
               });
-              if (Object.keys(updatedKeys).length > 0) {
-                setRecentlyUpdatedLessonKeys((prev) => ({ ...prev, ...updatedKeys }));
-              }
+              if (keys.length > 0) notifyLiveLessonUpdate(keys, lastTitle);
             }
             initialClassLessonsSnapRef.current = false;
             clByStudent = snap.docs.map((d) => d.data() as ClassLessonDoc);
@@ -1057,12 +1170,27 @@ export const StudentPortal: React.FC = () => {
         )
       );
 
-      if (classSlice.length > 0) {
+      for (const cid of classSlice) {
         unsubs.push(
           onSnapshot(
-            query(collection(db, 'classLessons'), where('classId', 'in', classSlice)),
+            query(collection(db, 'classLessons'), where('classId', '==', cid)),
             (snap) => {
-              clByClass = snap.docs.map((d) => d.data() as ClassLessonDoc);
+              if (initialClassLessonsByClassSnapRef.current[cid]) {
+                const keys: string[] = [];
+                let lastTitle = '';
+                snap.docChanges().forEach((chg) => {
+                  if (chg.type === 'modified' || chg.type === 'added') {
+                    const data = chg.doc.data() as ClassLessonDoc;
+                    keys.push(data.id);
+                    if (data.sessionId) keys.push(data.sessionId);
+                    if (data.lessonCode) keys.push(data.lessonCode);
+                    lastTitle = data.title;
+                  }
+                });
+                if (keys.length > 0) notifyLiveLessonUpdate(keys, lastTitle);
+              }
+              initialClassLessonsByClassSnapRef.current[cid] = true;
+              clByClassMap.set(cid, snap.docs.map((d) => d.data() as ClassLessonDoc));
               syncClassLessons();
             },
             () => undefined
@@ -2557,6 +2685,34 @@ export const StudentPortal: React.FC = () => {
           </div>
         )}
 
+        {liveLessonUpdateToast && (
+          <div className="hq-card p-3.5 bg-[#FFF2EC] dark:bg-[#2A1D21] border border-[#8A1F31]/40 flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span>{liveLessonUpdateToast}</span>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('lessons');
+                  setLiveLessonUpdateToast(null);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white text-xs font-semibold cursor-pointer"
+              >
+                {t('student.openLessons') || 'View lessons'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setLiveLessonUpdateToast(null)}
+                className="text-xs underline cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+
         {joinBanner && (
           <div className="hq-card p-4 bg-[#2E8B57]/12 border-[#2E8B57] flex items-center justify-between gap-3 text-sm font-semibold text-[#1E633D] dark:text-[#7BE0A8]">
             <div className="flex items-center gap-2">
@@ -2845,6 +3001,209 @@ export const StudentPortal: React.FC = () => {
               </div>
             </div>
 
+            {/* Today's / Next Lesson Materials Card (with embedded Google Slides + audio + PDFs + practice + homework) */}
+            {(() => {
+              const focusSession =
+                nextSession ||
+                [...sessions]
+                  .filter((s) => s.status !== 'Cancelled')
+                  .sort((a, b) => `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`))[0] ||
+                null;
+              if (!focusSession) return null;
+
+              const focusCohort = classes.find((c) => c.id === focusSession.classId);
+              const focusClassLesson =
+                classLessonsDocs.find(
+                  (cl) =>
+                    cl.classId === focusSession.classId &&
+                    (cl.sessionId === focusSession.id ||
+                      (focusSession.lessonCode &&
+                        cl.lessonCode &&
+                        cl.lessonCode.toUpperCase() === focusSession.lessonCode.toUpperCase()))
+                ) || null;
+              const focusMaster =
+                (focusSession.studioLessonId
+                  ? publishedStudioLessons.find((l) => l.id === focusSession.studioLessonId)
+                  : undefined) ||
+                (focusSession.lessonCode
+                  ? publishedStudioLessons.find(
+                      (l) =>
+                        l.lessonCode?.toUpperCase() === focusSession.lessonCode?.toUpperCase() ||
+                        l.id === sanitizeId(`studio_${focusSession.lessonCode}`)
+                    )
+                  : undefined) ||
+                null;
+              const focusItems = lessonItems.filter((li) => {
+                if (li.published === false) return false;
+                if (
+                  li.assignedStudentIds &&
+                  li.assignedStudentIds.length > 0 &&
+                  !li.assignedStudentIds.includes(targetStudentId)
+                ) {
+                  return false;
+                }
+                if (li.sessionId && li.sessionId === focusSession.id) return true;
+                if (focusSession.lessonCode && li.lessonCode && li.lessonCode.toUpperCase() === focusSession.lessonCode.toUpperCase()) return true;
+                if (li.classId === focusSession.classId && Number(li.unitNumber || 1) === Number(focusSession.unitNumber || 1)) return true;
+                return false;
+              });
+
+              const baseFocusBlocks: LessonBlock[] =
+                focusClassLesson && focusClassLesson.isCustomised
+                  ? [...(focusClassLesson.blocks || [])]
+                  : focusMaster && focusMaster.blocks.length > 0
+                    ? [...focusMaster.blocks]
+                    : focusClassLesson && focusClassLesson.blocks.length > 0
+                      ? [...focusClassLesson.blocks]
+                      : [];
+
+              const mergedFocusBlocks: LessonBlock[] = [...baseFocusBlocks];
+              const seenUrls = new Set(
+                mergedFocusBlocks.map((b) => (b.url || '').trim().toLowerCase()).filter(Boolean)
+              );
+              const seenSourceIds = new Set(
+                mergedFocusBlocks.map((b) => b.sourceItemId).filter(Boolean)
+              );
+
+              focusItems.forEach((li, idx) => {
+                const nUrl = (li.url || '').trim().toLowerCase();
+                if (seenSourceIds.has(li.id) || (nUrl && seenUrls.has(nUrl))) return;
+                if (nUrl) seenUrls.add(nUrl);
+                const mappedType: LessonBlock['type'] =
+                  li.type === 'Slides'
+                    ? 'slides'
+                    : li.type === 'Video'
+                      ? 'video'
+                      : li.type === 'PDF-worksheet'
+                        ? 'file'
+                        : li.type === 'Practice website'
+                          ? 'practice_website'
+                          : li.type === 'Homework'
+                            ? 'assignment'
+                            : 'quiz';
+                mergedFocusBlocks.push({
+                  id: `home_li_${li.id}_${idx}`,
+                  type: mappedType,
+                  title: li.title,
+                  url: li.url,
+                  caption: li.instructions || undefined,
+                  text: li.instructions || undefined,
+                  dueDateIso: li.dueDate || focusSession.date,
+                  visibilityWindow: 'always',
+                  assignTo: 'all_students',
+                });
+              });
+
+              const homeVisibleMediaBlocks = mergedFocusBlocks.filter((b) => {
+                if (b.type === 'teacher_note' || b.type === 'divider') return false;
+                const ev = evaluateBlockVisibilityForStudent({
+                  block: b,
+                  session: focusSession,
+                  studentUid: targetStudentId,
+                  studentTimeZone: userTimeZone,
+                });
+                return ev.visibleNow && ['slides', 'video', 'audio', 'file', 'pdf', 'practice_website', 'practice_embed', 'quiz', 'quiz_embed', 'assignment'].includes(b.type);
+              });
+
+              if (homeVisibleMediaBlocks.length === 0) return null;
+
+              const homeLessonDoc: ContentLessonDoc = normalizeLessonRecord<ContentLessonDoc>({
+                id: focusClassLesson?.id || focusMaster?.id || sanitizeId(`home_${focusSession.id}`),
+                nodeType: 'lesson',
+                levelId: focusSession.levelId || activeLevelId,
+                courseId: focusMaster?.courseId || '',
+                unitNumber: focusSession.unitNumber || focusClassLesson?.unitNumber || 1,
+                lessonCode: focusClassLesson?.lessonCode || focusMaster?.lessonCode || focusSession.lessonCode || '',
+                title: focusClassLesson?.title || focusMaster?.title || focusSession.lessonTitle || focusSession.topic,
+                summary: focusClassLesson?.summary || focusMaster?.summary || '',
+                skill: focusClassLesson?.skill || focusMaster?.skill || 'Mixed',
+                order: 1,
+                status: 'published',
+                blocks: homeVisibleMediaBlocks,
+                visibilityScope: 'chosen_classes',
+                assignedClassIds: [focusSession.classId],
+                assignedStudentIds: focusSession.studentIds || [],
+                points: 0,
+                attemptsAllowed: 0,
+                completionRequirement: 'view',
+                tags: [],
+                authorUid: focusClassLesson?.updatedByUid || focusMaster?.authorUid || '',
+                authorName: focusClassLesson?.updatedByName || focusMaster?.authorName || 'Teacher Hein',
+                teacherIds: focusSession.teacherIds || [],
+                createdAt: focusSession.date,
+                updatedAt: focusClassLesson?.updatedAt || focusMaster?.updatedAt || focusSession.date,
+              }).record;
+
+              const isTodaySession = focusSession.date === todayMmt;
+              const isRecentlyUpdatedFocus = Boolean(
+                (focusClassLesson &&
+                  recentlyUpdatedLessonKeys[focusClassLesson.id] &&
+                  Date.now() - recentlyUpdatedLessonKeys[focusClassLesson.id] < 5 * 60 * 1000) ||
+                  (recentlyUpdatedLessonKeys[focusSession.id] &&
+                    Date.now() - recentlyUpdatedLessonKeys[focusSession.id] < 5 * 60 * 1000) ||
+                  (focusSession.lessonCode &&
+                    recentlyUpdatedLessonKeys[focusSession.lessonCode] &&
+                    Date.now() - recentlyUpdatedLessonKeys[focusSession.lessonCode] < 5 * 60 * 1000)
+              );
+
+              return (
+                <div className="hq-card p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
+                          <Presentation className="w-3.5 h-3.5" />
+                          {isTodaySession
+                            ? t('student.todaysLessonMaterials') || "Today's lesson materials"
+                            : t('student.nextLessonMaterials') || "Today's / next lesson materials"}
+                        </span>
+                        {isRecentlyUpdatedFocus && (
+                          <span className="px-2 py-0.5 rounded-md bg-[#EEF7F1] text-[#1E633D] text-[11px] font-semibold">
+                            {t('student.updatedJustNow') || 'Updated just now'}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="text-lg font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] mt-0.5">
+                        {focusSession.sessionNumber ? `Session #${focusSession.sessionNumber} · ` : ''}
+                        {homeLessonDoc.title}
+                      </h3>
+                      <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                        {focusCohort?.name || focusSession.className} · {focusSession.date} ({focusSession.startTimeMmt})
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveStudioLessonContext({
+                          lesson: homeLessonDoc,
+                          session: focusSession,
+                          classCohort: focusCohort,
+                        });
+                        setActiveStudioLesson(homeLessonDoc);
+                      }}
+                      className="hq-btn-secondary text-xs cursor-pointer"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      {t('student.openFullLesson') || 'Open full lesson'}
+                    </button>
+                  </div>
+
+                  <LessonBlockStudentView
+                    lesson={homeLessonDoc}
+                    quizzes={levelLockedQuizzes}
+                    studentName={displayName}
+                    studentUid={targetStudentId}
+                    studentTimeZone={userTimeZone}
+                    session={focusSession}
+                    classNameLabel={focusCohort?.name || focusSession.className}
+                    allowedDomains={generalSettings.allowedPracticeDomains}
+                    existingSubmissions={submissions}
+                    onLaunchQuiz={(qz) => setActiveQuiz(qz)}
+                  />
+                </div>
+              );
+            })()}
+
             {/* KPI Summary Row */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="hq-card p-5">
@@ -3115,14 +3474,36 @@ export const StudentPortal: React.FC = () => {
                 : undefined) ||
               null;
 
-            // Find matching lessonItems for this session/lessonCode/unit
+            // Find matching lessonItems for this session/lessonCode/unit (enforce published & assignedStudentIds)
             const matchingItems = lessonItems.filter((li) => {
-              if (sess.lessonCode && li.lessonCode === sess.lessonCode) return true;
-              if (li.classId === sess.classId && li.unitNumber === (sess.unitNumber || 1)) return true;
+              if (li.published === false) return false;
+              if (
+                li.assignedStudentIds &&
+                li.assignedStudentIds.length > 0 &&
+                !li.assignedStudentIds.includes(targetStudentId)
+              ) {
+                return false;
+              }
+              if (li.sessionId && li.sessionId === sess.id) return true;
+              if (
+                sess.lessonCode &&
+                li.lessonCode &&
+                li.lessonCode.toUpperCase() === sess.lessonCode.toUpperCase()
+              ) {
+                return true;
+              }
+              if (
+                li.classId === sess.classId &&
+                !li.sessionId &&
+                (!li.lessonCode || !sess.lessonCode) &&
+                Number(li.unitNumber || 1) === Number(sess.unitNumber || 1)
+              ) {
+                return true;
+              }
               return false;
             });
 
-            // Synthesize fallback blocks if neither classLesson nor masterLesson has blocks yet
+            // Synthesize blocks from session notes, matching lessonItems, and matched practice set
             const synthesizedBlocks: LessonBlock[] = [];
             const matchedPracticeQuiz =
               (sess.practiceSetId &&
@@ -3138,27 +3519,40 @@ export const StudentPortal: React.FC = () => {
                 )) ||
               null;
 
-            if (sess.lessonNotes) {
+            if (sess.lessonNotes && sess.lessonNotes.trim()) {
               synthesizedBlocks.push({
                 id: `blk_notes_${sess.id}`,
-                type: 'heading',
-                title: 'Lesson Focus & Warm-up',
-                text: sess.lessonNotes,
+                type: 'text',
+                title: 'Lesson Notes',
+                text: sess.lessonNotes.trim(),
                 visibilityWindow: 'always',
-                assignTo: 'all',
+                assignTo: 'all_students',
+                sourceItemId: `sess_note_${sess.id}`,
               });
             }
 
             matchingItems.forEach((li, idx) => {
+              // If releaseDate is in the future, show a clean scheduled lock window
+              const releaseMs = li.releaseDate
+                ? Date.parse(
+                    /^\d{4}-\d{2}-\d{2}$/.test(li.releaseDate.trim())
+                      ? `${li.releaseDate.trim()}T00:00:00+06:30`
+                      : li.releaseDate.trim()
+                  )
+                : NaN;
+              const isFutureRelease = Number.isFinite(releaseMs) && releaseMs > Date.now();
+              const visWindow: LessonBlock['visibilityWindow'] = isFutureRelease ? 'after_class' : 'always';
+
               if (li.type === 'Slides') {
                 synthesizedBlocks.push({
                   id: `blk_li_sl_${li.id}_${idx}`,
                   type: 'slides',
                   title: li.title,
                   url: li.url,
-                  text: li.instructions || '',
-                  visibilityWindow: 'always',
-                  assignTo: 'all',
+                  caption: li.instructions || '',
+                  visibilityWindow: visWindow,
+                  assignTo: 'all_students',
+                  sourceItemId: li.id,
                 });
               } else if (li.type === 'Video') {
                 synthesizedBlocks.push({
@@ -3166,40 +3560,55 @@ export const StudentPortal: React.FC = () => {
                   type: 'video',
                   title: li.title,
                   url: li.url,
-                  text: li.instructions || '',
-                  visibilityWindow: 'always',
-                  assignTo: 'all',
+                  caption: li.instructions || '',
+                  visibilityWindow: visWindow,
+                  assignTo: 'all_students',
+                  sourceItemId: li.id,
                 });
               } else if (li.type === 'PDF-worksheet') {
                 synthesizedBlocks.push({
                   id: `blk_li_pdf_${li.id}_${idx}`,
-                  type: 'pdf',
+                  type: 'file',
                   title: li.title,
                   url: li.url,
-                  text: li.instructions || '',
-                  visibilityWindow: 'always',
-                  assignTo: 'all',
+                  caption: li.instructions || '',
+                  visibilityWindow: visWindow,
+                  assignTo: 'all_students',
+                  sourceItemId: li.id,
                 });
               } else if (li.type === 'Practice website') {
                 synthesizedBlocks.push({
                   id: `blk_li_pw_${li.id}_${idx}`,
-                  type: 'practice_embed',
+                  type: 'practice_website',
                   title: li.title,
                   url: li.url,
-                  text: li.instructions || '',
-                  visibilityWindow: 'always',
-                  assignTo: 'all',
+                  caption: li.instructions || '',
+                  visibilityWindow: visWindow,
+                  assignTo: 'all_students',
+                  sourceItemId: li.id,
                 });
               } else if (li.type === 'Homework') {
                 synthesizedBlocks.push({
                   id: `blk_li_hw_${li.id}_${idx}`,
                   type: 'assignment',
                   title: li.title,
-                  prompt: li.instructions || li.title,
+                  text: li.instructions || li.title,
                   dueDateIso: li.dueDate || sess.date,
-                  maxPoints: 20,
-                  visibilityWindow: 'after_class',
-                  assignTo: 'all',
+                  points: 20,
+                  visibilityWindow: visWindow,
+                  assignTo: 'all_students',
+                  sourceItemId: li.id,
+                });
+              } else if (li.type === 'Quiz' || li.type === 'Progress test') {
+                synthesizedBlocks.push({
+                  id: `blk_li_qz_${li.id}_${idx}`,
+                  type: 'quiz',
+                  title: li.title,
+                  quizId: li.practiceSetId || undefined,
+                  url: li.url || undefined,
+                  visibilityWindow: visWindow,
+                  assignTo: 'all_students',
+                  sourceItemId: li.id,
                 });
               }
             });
@@ -3207,7 +3616,7 @@ export const StudentPortal: React.FC = () => {
             if (matchedPracticeQuiz) {
               synthesizedBlocks.push({
                 id: `blk_prac_${sess.id}`,
-                type: 'quiz_embed',
+                type: 'quiz',
                 title: `Practice Set · ${matchedPracticeQuiz.title}`,
                 quizId: matchedPracticeQuiz.id,
                 text: `Complete the ${matchedPracticeQuiz.questions.length}-question interactive practice set for this lesson.`,
@@ -3218,7 +3627,7 @@ export const StudentPortal: React.FC = () => {
                         sess.practiceReleaseMode === 'follow_schedule'
                       ? 'during_class'
                       : 'always',
-                assignTo: 'all',
+                assignTo: 'all_students',
               });
             }
 
@@ -3240,13 +3649,44 @@ export const StudentPortal: React.FC = () => {
                 selectedCohort?.lessonMode === 'customised_per_class' ||
                 selectedCohort?.lessonMode === 'teacher_prepared_only');
 
-            const chosenBlocks: LessonBlock[] = useCustom && classLesson
-              ? classLesson.blocks
-              : masterLesson && masterLesson.blocks.length > 0
-                ? masterLesson.blocks
-                : classLesson && classLesson.blocks.length > 0
-                  ? classLesson.blocks
-                  : synthesizedBlocks;
+            const primaryBlocks: LessonBlock[] =
+              useCustom && classLesson
+                ? [...(classLesson.blocks || [])]
+                : masterLesson && masterLesson.blocks.length > 0
+                  ? [...masterLesson.blocks]
+                  : classLesson && classLesson.blocks.length > 0
+                    ? [...classLesson.blocks]
+                    : [];
+
+            // Always merge any non-duplicate blocks from legacy lessonItems / session.lessonNotes / matchedPracticeQuiz
+            // so nothing set up earlier is ever silently hidden behind a master/class lesson!
+            const chosenBlocks: LessonBlock[] = [...primaryBlocks];
+            const existingSourceIds = new Set(
+              chosenBlocks.map((b) => b.sourceItemId).filter(Boolean)
+            );
+            const existingUrls = new Set(
+              chosenBlocks.map((b) => (b.url || '').trim().toLowerCase()).filter(Boolean)
+            );
+            const existingQuizIds = new Set(
+              chosenBlocks.map((b) => b.quizId).filter(Boolean)
+            );
+            const existingTitleTypes = new Set(
+              chosenBlocks.map((b) => `${b.type}::${(b.title || '').trim().toLowerCase()}`)
+            );
+
+            synthesizedBlocks.forEach((sb) => {
+              const normUrl = (sb.url || '').trim().toLowerCase();
+              const titleTypeKey = `${sb.type}::${(sb.title || '').trim().toLowerCase()}`;
+              if (sb.sourceItemId && existingSourceIds.has(sb.sourceItemId)) return;
+              if (normUrl && existingUrls.has(normUrl)) return;
+              if (sb.quizId && existingQuizIds.has(sb.quizId)) return;
+              if (!normUrl && !sb.quizId && existingTitleTypes.has(titleTypeKey)) return;
+              if (sb.sourceItemId) existingSourceIds.add(sb.sourceItemId);
+              if (normUrl) existingUrls.add(normUrl);
+              if (sb.quizId) existingQuizIds.add(sb.quizId);
+              existingTitleTypes.add(titleTypeKey);
+              chosenBlocks.push(sb);
+            });
 
             const effectiveDoc: ContentLessonDoc = normalizeLessonRecord<ContentLessonDoc>({
               id:
