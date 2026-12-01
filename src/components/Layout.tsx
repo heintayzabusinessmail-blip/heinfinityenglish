@@ -486,6 +486,80 @@ export const Layout: React.FC<{
 
   const userInitial = (effectiveProfile?.displayName || 'H').charAt(0).toUpperCase();
 
+  const resolveNotificationTarget = (n: AppNotification): {
+    url: string;
+    actionLabel: string;
+  } => {
+    const rawPath = (n.linkPath || '').trim();
+    const isHomeworkNotif =
+      rawPath.startsWith('/app/homework') ||
+      rawPath.startsWith('/app/quizzes') ||
+      /^(Homework reminder|New homework|Homework marked|Feedback ready)/i.test(n.title);
+
+    if (isHomeworkNotif) {
+      const qIndex = rawPath.indexOf('?');
+      const params = new URLSearchParams(qIndex >= 0 ? rawPath.slice(qIndex + 1) : '');
+      if (!params.get('hwTitle')) {
+        let titleHint = '';
+        if (/^(Homework reminder|New homework):\s*/i.test(n.title)) {
+          titleHint = n.title.replace(/^(Homework reminder|New homework):\s*/i, '').trim();
+        } else {
+          const quoteMatch = (n.body || '').match(/"([^"]+)"/);
+          if (quoteMatch && quoteMatch[1]) {
+            titleHint = quoteMatch[1].trim();
+          } else if (/^Homework marked:/i.test(n.title) && n.body) {
+            const receivedIdx = n.body.indexOf(' received ');
+            if (receivedIdx > 0) {
+              titleHint = n.body.slice(0, receivedIdx).trim();
+            }
+          }
+        }
+        if (titleHint) {
+          params.set('hwTitle', titleHint);
+        }
+      }
+      params.set('n', n.id);
+      return {
+        url: `/app/homework?${params.toString()}`,
+        actionLabel: 'Open homework →',
+      };
+    }
+
+    const isLessonNotif =
+      n.type === 'lesson_updated' ||
+      /^(New materials|Lesson updated)/i.test(n.title) ||
+      rawPath.includes('tab=lessons');
+
+    if (isLessonNotif) {
+      const qIndex = rawPath.indexOf('?');
+      const params = new URLSearchParams(qIndex >= 0 ? rawPath.slice(qIndex + 1) : '');
+      if (!params.get('tab')) params.set('tab', 'lessons');
+      params.set('n', n.id);
+      return {
+        url: `/app?${params.toString()}`,
+        actionLabel: 'Open lessons →',
+      };
+    }
+
+    if (rawPath) {
+      const sep = rawPath.includes('?') ? '&' : '?';
+      return {
+        url: `${rawPath}${sep}n=${encodeURIComponent(n.id)}`,
+        actionLabel: 'Open →',
+      };
+    }
+
+    const fallback = location.pathname.startsWith('/teach')
+      ? '/teach'
+      : location.pathname.startsWith('/admin')
+        ? '/admin'
+        : '/app';
+    return {
+      url: fallback,
+      actionLabel: 'Open →',
+    };
+  };
+
   // Notification Bell Popover (shared between desktop sidebar shell & mobile/public bars)
   const renderBellPopover = () => (
     <div className="relative">
@@ -532,35 +606,43 @@ export const Layout: React.FC<{
                 {t('notifications.empty')}
               </div>
             ) : (
-              notifications.slice(0, 12).map((n) => (
-                <button
-                  key={n.id}
-                  type="button"
-                  onClick={() => {
-                    handleMarkRead(n);
-                    setBellOpen(false);
-                    if (n.linkPath) navigate(n.linkPath);
-                  }}
-                  className={`w-full text-left px-4 py-3 hover:bg-[#FAF5F4] dark:hover:bg-[#262023] transition-colors cursor-pointer ${
-                    !n.read ? 'bg-[#F9ECEE]/55 dark:bg-[#E0596F]/10' : ''
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] leading-snug">
-                      {n.title}
-                    </span>
-                    {!n.read && (
-                      <span className="w-2 h-2 rounded-full bg-[#8A1F31] dark:bg-[#E0596F] shrink-0 mt-1" />
-                    )}
-                  </div>
-                  <p className="text-xs text-[#6E6468] dark:text-[#B4A9AD] mt-1 line-clamp-2">
-                    {n.body}
-                  </p>
-                  <div className="text-[11px] text-[#9A8F93] mt-1">
-                    {n.createdAt.slice(0, 10)} · {n.type.replace('_', ' ')}
-                  </div>
-                </button>
-              ))
+              notifications.slice(0, 12).map((n) => {
+                const target = resolveNotificationTarget(n);
+                return (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => {
+                      handleMarkRead(n);
+                      setBellOpen(false);
+                      navigate(target.url);
+                    }}
+                    className={`w-full text-left px-4 py-3 hover:bg-[#FAF5F4] dark:hover:bg-[#262023] transition-colors cursor-pointer group ${
+                      !n.read ? 'bg-[#F9ECEE]/55 dark:bg-[#E0596F]/10' : ''
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] leading-snug group-hover:text-[#8A1F31] dark:group-hover:text-[#E0596F] transition-colors">
+                        {n.title}
+                      </span>
+                      {!n.read && (
+                        <span className="w-2 h-2 rounded-full bg-[#8A1F31] dark:bg-[#E0596F] shrink-0 mt-1" />
+                      )}
+                    </div>
+                    <p className="text-xs text-[#6E6468] dark:text-[#B4A9AD] mt-1 line-clamp-2">
+                      {n.body}
+                    </p>
+                    <div className="flex items-center justify-between gap-2 mt-1.5">
+                      <span className="text-[11px] text-[#9A8F93]">
+                        {n.createdAt.slice(0, 10)} · {n.type.replace('_', ' ')}
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#8A1F31] dark:text-[#E0596F] group-hover:underline">
+                        {target.actionLabel}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
             )}
           </div>
         </div>

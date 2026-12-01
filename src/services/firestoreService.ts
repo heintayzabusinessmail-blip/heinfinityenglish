@@ -2457,7 +2457,9 @@ export async function gradeSubmission(params: {
     type: 'grade_posted',
     title: `${submission.homeworkId ? 'Homework' : submission.assessmentType} marked: ${scorePct}%`,
     body: `${submission.title} received ${safeScore}/${safeMax} (${scorePct}%). ${cleanFeedback.slice(0, 220)}`,
-    linkPath: submission.homeworkId ? '/app/homework' : '/app?tab=results',
+    linkPath: submission.homeworkId
+      ? `/app/homework?homeworkId=${encodeURIComponent(submission.homeworkId)}`
+      : '/app?tab=results',
     read: false,
     createdAt: now,
   };
@@ -8769,8 +8771,50 @@ export async function saveHomeworkAssignment(params: {
     : null;
 
   const cleanAssigned = Array.isArray(homework.assignedStudentIds)
-    ? homework.assignedStudentIds.filter(Boolean).slice(0, 80)
+    ? homework.assignedStudentIds.filter(Boolean).map((s) => sanitizeId(s)).slice(0, 80)
     : [];
+
+  // Merge cohort.studentIds with active enrollments for this class so no enrolled student is ever missed
+  const studentIdSet = new Set<string>(
+    (cohort.studentIds || []).filter(Boolean).map((s) => sanitizeId(s))
+  );
+  const guardianIdSet = new Set<string>(
+    (cohort.guardianIds || []).filter(Boolean).map((g) => sanitizeId(g))
+  );
+  cleanAssigned.forEach((s) => studentIdSet.add(s));
+
+  try {
+    const enrSnap = await getDocs(
+      query(collection(db, 'enrollments'), where('classId', '==', sanitizeId(cohort.id)))
+    );
+    enrSnap.docs.forEach((d) => {
+      const e = d.data() as Enrollment;
+      if (e.status !== 'Dropped' && e.studentId) {
+        studentIdSet.add(sanitizeId(e.studentId));
+        if (e.guardianUid) guardianIdSet.add(sanitizeId(e.guardianUid));
+      }
+    });
+    // Also check latest class doc in Firestore in case cohort prop in memory was slightly stale
+    const clsSnap = await getDoc(doc(db, 'classes', sanitizeId(cohort.id)));
+    if (clsSnap.exists()) {
+      const clsData = clsSnap.data() as ClassCohort;
+      (clsData.studentIds || []).filter(Boolean).forEach((s) => studentIdSet.add(sanitizeId(s)));
+      (clsData.guardianIds || []).filter(Boolean).forEach((g) => guardianIdSet.add(sanitizeId(g)));
+      // Backfill class doc if enrollment had extra studentIds not yet in classes.studentIds
+      if (studentIdSet.size > (clsData.studentIds || []).length) {
+        await updateDoc(doc(db, 'classes', sanitizeId(cohort.id)), {
+          studentIds: Array.from(studentIdSet).slice(0, 80),
+          guardianIds: Array.from(guardianIdSet).slice(0, 80),
+        }).catch(() => undefined);
+      }
+    }
+  } catch {
+    // Non-fatal fallback to cohort.studentIds
+  }
+
+  const allClassStudentIds = Array.from(studentIdSet).slice(0, 80);
+  const allClassGuardianIds = Array.from(guardianIdSet).slice(0, 80);
+  const targetStudentIds = cleanAssigned.length > 0 ? cleanAssigned : allClassStudentIds;
 
   const payload: HomeworkAssignment = {
     id,
@@ -8807,14 +8851,9 @@ export async function saveHomeworkAssignment(params: {
     ...(homework.rubricId ? { rubricId: sanitizeId(homework.rubricId) } : {}),
     status: homework.status === 'published' ? 'published' : 'draft',
     teacherIds: Array.from(new Set([...(cohort.teacherIds || []), actor.uid])).slice(0, 10),
-    studentIds:
-      homework.status === 'published'
-        ? (cleanAssigned.length > 0 ? cleanAssigned : (cohort.studentIds || []).slice(0, 80))
-        : [],
+    studentIds: homework.status === 'published' ? targetStudentIds : [],
     guardianIds:
-      homework.status === 'published' && cleanAssigned.length === 0
-        ? (cohort.guardianIds || []).slice(0, 80)
-        : [],
+      homework.status === 'published' && cleanAssigned.length === 0 ? allClassGuardianIds : [],
     assignedStudentIds: cleanAssigned,
     createdBy: sanitizeId(homework.createdBy || actor.uid),
     createdByName: (homework.createdByName || actor.displayName || actor.email || 'Teacher').slice(0, 120),
@@ -8826,9 +8865,8 @@ export async function saveHomeworkAssignment(params: {
     await setDoc(doc(db, 'homework', id), stripUndefinedDeep(payload));
 
     if (notifyStudents && payload.status === 'published') {
-      const recipients =
-        cleanAssigned.length > 0 ? cleanAssigned : (cohort.studentIds || []).slice(0, 80);
-      const isReleasedNow = !visibleFromTs || visibleFromTs.toMillis() <= Date.now();
+      const recipients = targetStudentIds;
+      const isReleasedNow = !visibleFromTs || visibleFromTs.toMillis() <= Date.now() + 60_000;
       if (isReleasedNow && recipients.length > 0) {
         const batch = writeBatch(db);
         for (const stuUid of recipients) {
@@ -8839,7 +8877,7 @@ export async function saveHomeworkAssignment(params: {
             type: 'announcement',
             title: `New homework: ${payload.title}`.slice(0, 180),
             body: `${cohort.name}${payload.lessonCode ? ` · ${payload.lessonCode}` : ''} — Open Homework to read "What to do" and submit before the deadline.`.slice(0, 800),
-            linkPath: '/app/homework',
+            linkPath: `/app/homework?homeworkId=${encodeURIComponent(id)}`,
             read: false,
             createdAt: now,
           });
@@ -8869,12 +8907,26 @@ export async function sendHomeworkReminder(params: {
   studentName: string;
 }): Promise<void> {
   const { homework, studentUid } = params;
+  const cleanStuUid = sanitizeId(studentUid);
+  const cleanHwId = sanitizeId(homework.id);
+
+  // Self-heal homework.studentIds in Firestore so the reminded student is guaranteed to see the homework immediately
+  if (cleanHwId && cleanStuUid && !(homework.studentIds || []).includes(cleanStuUid)) {
+    const mergedStudentIds = Array.from(
+      new Set([...(homework.studentIds || []), cleanStuUid])
+    ).slice(0, 80);
+    await updateDoc(doc(db, 'homework', cleanHwId), {
+      studentIds: mergedStudentIds,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => undefined);
+  }
+
   await createNotification({
-    recipientUid: sanitizeId(studentUid),
+    recipientUid: cleanStuUid,
     type: 'announcement',
     title: `Homework reminder: ${homework.title}`.slice(0, 180),
     body: `Please complete and submit "${homework.title}" for ${homework.className} before the deadline.`.slice(0, 800),
-    linkPath: '/app/homework',
+    linkPath: `/app/homework?homeworkId=${encodeURIComponent(homework.id)}`,
   });
 }
 

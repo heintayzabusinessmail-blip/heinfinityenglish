@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -53,6 +54,7 @@ interface StudentHomeworkWorkspaceProps {
   guardianUid?: string;
   isGuardian?: boolean;
   classes: ClassCohort[];
+  enrolledClassIds?: string[];
   homeworkList: HomeworkAssignment[];
   submissions: Submission[];
   quizzes: Quiz[];
@@ -133,6 +135,7 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
   studentId,
   isGuardian = false,
   classes,
+  enrolledClassIds: enrolledClassIdsProp = [],
   homeworkList,
   submissions,
   quizzes,
@@ -146,6 +149,7 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
   onMarkFeedbackRead,
 }) => {
   const { t } = useTranslation();
+  const location = useLocation();
 
   const [howToOpen, setHowToOpen] = useState<boolean>(() => {
     try {
@@ -170,6 +174,7 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
   const [activeFilter, setActiveFilter] = useState<HomeworkGroupKey>('all');
   const [selectedHomeworkId, setSelectedHomeworkId] = useState<string | null>(null);
   const [fullscreenEmbed, setFullscreenEmbed] = useState<{ title: string; url: string } | null>(null);
+  const lastHandledSearchRef = useRef<string>('');
 
   // Submission composer state
   const [answerText, setAnswerText] = useState('');
@@ -195,17 +200,30 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
     return m;
   }, [classes]);
 
-  const enrolledClassIds = useMemo(() => new Set(classes.map((c) => c.id)), [classes]);
+  const allEnrolledClassIds = useMemo(() => {
+    const set = new Set<string>();
+    classes.forEach((c) => {
+      if (c.id) set.add(c.id);
+    });
+    (enrolledClassIdsProp || []).forEach((cid) => {
+      if (cid) set.add(cid);
+    });
+    return set;
+  }, [classes, enrolledClassIdsProp]);
 
-  // Strictly student's own class, published, released now, and assigned to them
+  // Strictly student's own class/assigned homework, published, and released now
   const visibleHomework = useMemo(() => {
     const nowMs = Date.now();
     return homeworkList
       .filter((hw) => {
         if (hw.status !== 'published') return false;
-        if (!enrolledClassIds.has(hw.classId)) return false;
+        const isInStudentIds = Array.isArray(hw.studentIds) && hw.studentIds.includes(studentId);
+        const isInAssignedIds =
+          Array.isArray(hw.assignedStudentIds) && hw.assignedStudentIds.includes(studentId);
+        const isInClass = allEnrolledClassIds.has(hw.classId) || allEnrolledClassIds.size === 0;
+        if (!isInClass && !isInStudentIds && !isInAssignedIds) return false;
         const vfMs = getVisibleFromMs(hw);
-        if (vfMs !== null && vfMs > nowMs) return false;
+        if (vfMs !== null && vfMs > nowMs + 60_000) return false;
         if (
           Array.isArray(hw.assignedStudentIds) &&
           hw.assignedStudentIds.length > 0 &&
@@ -216,7 +234,43 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
         return true;
       })
       .sort((a, b) => (a.dueAt || '').localeCompare(b.dueAt || ''));
-  }, [homeworkList, enrolledClassIds, studentId]);
+  }, [homeworkList, allEnrolledClassIds, studentId]);
+
+  // Deep-link support when clicking a homework notification ("New homework", "Homework reminder", "Homework marked")
+  useEffect(() => {
+    if (visibleHomework.length === 0) return;
+    const params = new URLSearchParams(location.search);
+    const hwIdParam = (params.get('homeworkId') || '').trim();
+    const hwTitleParam = (params.get('hwTitle') || '').trim().toLowerCase();
+    const notifParam = (params.get('n') || '').trim();
+    if (!hwIdParam && !hwTitleParam && !notifParam) return;
+
+    const searchKey = `${hwIdParam}|${hwTitleParam}|${notifParam}|${visibleHomework.length}`;
+    if (lastHandledSearchRef.current === searchKey) return;
+
+    let matched: HomeworkAssignment | undefined;
+    if (hwIdParam) {
+      matched = visibleHomework.find((hw) => hw.id === hwIdParam);
+    }
+    if (!matched && hwTitleParam) {
+      matched =
+        visibleHomework.find((hw) => hw.title.trim().toLowerCase() === hwTitleParam) ||
+        visibleHomework.find(
+          (hw) =>
+            hwTitleParam.includes(hw.title.trim().toLowerCase()) ||
+            hw.title.trim().toLowerCase().includes(hwTitleParam)
+        );
+    }
+    if (!matched && visibleHomework.length === 1) {
+      matched = visibleHomework[0];
+    }
+
+    if (matched) {
+      lastHandledSearchRef.current = searchKey;
+      setSelectedHomeworkId(matched.id);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [location.search, visibleHomework]);
 
   const submissionByHomeworkId = useMemo(() => {
     const m = new Map<string, Submission>();
@@ -424,8 +478,28 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedHomework || isGuardian) return;
-    const cohort = classById.get(selectedHomework.classId);
-    if (!cohort) return;
+    const cohort: ClassCohort = classById.get(selectedHomework.classId) || {
+      id: selectedHomework.classId,
+      name: selectedHomework.className || 'Class',
+      levelId: selectedHomework.levelId,
+      courseId: selectedHomework.levelId,
+      teacherIds: selectedHomework.teacherIds || [],
+      studentIds: selectedHomework.studentIds || [studentId],
+      guardianIds: selectedHomework.guardianIds || [],
+      type: 'group',
+      capacity: 15,
+      enrolledCount: 1,
+      waitlistEnabled: false,
+      scheduleDays: [],
+      scheduleTimeMmt: '19:00',
+      durationMinutes: 60,
+      startDate: '',
+      endDate: '',
+      joinCode: '',
+      joinCodeActive: true,
+      status: 'Active',
+      published: true,
+    };
 
     const trimmedText = answerText.trim();
     const trimmedLink = answerLink.trim();

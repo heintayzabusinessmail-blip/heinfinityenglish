@@ -259,15 +259,33 @@ export const StudentPortal: React.FC = () => {
       tabParam === 'quizzes'
     ) {
       setActiveTab('work');
-      navigate('/app/homework', { replace: true });
+      const nextParams = new URLSearchParams(location.search);
+      nextParams.delete('tab');
+      const qs = nextParams.toString();
+      navigate(qs ? `/app/homework?${qs}` : '/app/homework', { replace: true });
       return;
     }
     if (location.pathname.startsWith('/app/homework')) {
       if (activeTab !== 'work') setActiveTab('work');
-    } else if (location.pathname.startsWith('/app/practice')) {
+    } else if (location.pathname.startsWith('/app/practice') || tabParam === 'practice') {
       if (activeTab !== 'practice') setActiveTab('practice');
     } else if (location.pathname.startsWith('/app/results') || tabParam === 'results') {
       if (activeTab !== 'results') setActiveTab('results');
+    } else if (
+      tabParam &&
+      [
+        'overview',
+        'lessons',
+        'schedule',
+        'attendance',
+        'reports',
+        'billing',
+        'messages',
+        'profile',
+        'howto',
+      ].includes(tabParam)
+    ) {
+      if (activeTab !== tabParam) setActiveTab(tabParam as StudentTab);
     } else if (
       activeTab === 'practice' ||
       activeTab === 'results' ||
@@ -293,7 +311,7 @@ export const StudentPortal: React.FC = () => {
         location.pathname.startsWith('/app/results') ||
         location.pathname.startsWith('/app/homework'))
     ) {
-      navigate('/app');
+      navigate(tab === 'overview' ? '/app' : `/app?tab=${tab}`);
     }
   };
 
@@ -603,17 +621,6 @@ export const StudentPortal: React.FC = () => {
         query(collection(db, 'submissions'), where(fieldFilter, '==', uidToMatch)),
         (snap) => setSubmissions(snap.docs.map((d) => d.data() as Submission)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(
-          collection(db, 'homework'),
-          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
-        ),
-        (snap) => setHomeworkList(snap.docs.map((d) => d.data() as HomeworkAssignment)),
-        () => undefined
       )
     );
 
@@ -1239,6 +1246,68 @@ export const StudentPortal: React.FC = () => {
               initialClassLessonsByClassSnapRef.current[cid] = true;
               clByClassMap.set(cid, snap.docs.map((d) => d.data() as ClassLessonDoc));
               syncClassLessons();
+            },
+            () => undefined
+          )
+        );
+      }
+    }
+
+    // 5. Live Homework (`homework` collection): merge studentIds/guardianIds, assignedStudentIds, AND enrolled classId queries!
+    let hwByUser: HomeworkAssignment[] = [];
+    let hwByAssigned: HomeworkAssignment[] = [];
+    const hwByClassMap = new Map<string, HomeworkAssignment[]>();
+    const syncHomework = () => {
+      const byId = new Map<string, HomeworkAssignment>();
+      for (const hw of [
+        ...hwByUser,
+        ...hwByAssigned,
+        ...Array.from(hwByClassMap.values()).flat(),
+      ]) {
+        if (hw && hw.id && hw.status === 'published') {
+          byId.set(hw.id, hw);
+        }
+      }
+      setHomeworkList(Array.from(byId.values()));
+    };
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'homework'),
+          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
+        ),
+        (snap) => {
+          hwByUser = snap.docs.map((d) => d.data() as HomeworkAssignment);
+          syncHomework();
+        },
+        () => undefined
+      )
+    );
+
+    if (!isGuardian) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'homework'), where('assignedStudentIds', 'array-contains', uidToMatch)),
+          (snap) => {
+            hwByAssigned = snap.docs.map((d) => d.data() as HomeworkAssignment);
+            syncHomework();
+          },
+          () => undefined
+        )
+      );
+
+      for (const cid of classSlice) {
+        unsubs.push(
+          onSnapshot(
+            query(
+              collection(db, 'homework'),
+              where('classId', '==', cid),
+              where('status', '==', 'published')
+            ),
+            (snap) => {
+              hwByClassMap.set(cid, snap.docs.map((d) => d.data() as HomeworkAssignment));
+              syncHomework();
             },
             () => undefined
           )
@@ -2753,7 +2822,7 @@ export const StudentPortal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setActiveTab('lessons');
+                  selectStudentTab('lessons');
                   setLiveLessonUpdateToast(null);
                 }}
                 className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white text-xs font-semibold cursor-pointer"
@@ -4307,6 +4376,7 @@ export const StudentPortal: React.FC = () => {
             guardianUid={linkedStudent?.guardianUid || effectiveProfile?.guardianUid || ''}
             isGuardian={isGuardian}
             classes={classes}
+            enrolledClassIds={enrolledClassIds}
             homeworkList={homeworkList}
             submissions={submissions}
             quizzes={levelLockedQuizzes}

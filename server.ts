@@ -1131,8 +1131,30 @@ async function startServer() {
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    // In Vite 8 middlewareMode with hmr: false, /@vite/client still defaults hmrPort to 24678
+    // and throws an unhandled rejection when the WebSocket fails to open. Keep all real Vite
+    // client exports (updateStyle, removeStyle, createHotContext, injectQuery, ErrorOverlay)
+    // while disabling the top-level WebSocket auto-connect.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patchedCode = result.code.replace(
+          /transport\.connect\([^\n;]*\);/g,
+          '/* HMR WebSocket disabled */'
+        );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.status(200).send(patchedCode);
+      } catch (err) {
+        next(err);
+      }
     });
     app.use(vite.middlewares);
   } else {

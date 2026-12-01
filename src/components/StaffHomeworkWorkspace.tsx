@@ -272,6 +272,31 @@ export const StaffHomeworkWorkspace: React.FC<StaffHomeworkWorkspaceProps> = ({
     return scopedHomework[0] || null;
   }, [scopedHomework, selectedHomeworkId]);
 
+  const syncedHomeworkIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    for (const hw of scopedHomework) {
+      if (hw.status !== 'published') continue;
+      if (syncedHomeworkIdsRef.current.has(hw.id)) continue;
+      const cohort = classById.get(hw.classId);
+      if (!cohort) continue;
+      const hasSpecificAssigned =
+        Array.isArray(hw.assignedStudentIds) && hw.assignedStudentIds.length > 0;
+      const expectedUids = hasSpecificAssigned
+        ? hw.assignedStudentIds || []
+        : cohort.studentIds || [];
+      const currentSet = new Set(hw.studentIds || []);
+      const missing = expectedUids.some((uid) => uid && !currentSet.has(uid));
+      if (missing) {
+        syncedHomeworkIdsRef.current.add(hw.id);
+        onSaveHomework({
+          homework: hw,
+          cohort,
+          notifyStudents: false,
+        }).catch(() => undefined);
+      }
+    }
+  }, [scopedHomework, classById, onSaveHomework]);
+
   const formCohort = classById.get(formClassId);
   const formSessions = useMemo(
     () =>

@@ -3405,10 +3405,7 @@ service cloud.firestore {
           && (
             request.auth.uid in existing().studentIds
             || ('guardianIds' in existing() && request.auth.uid in existing().guardianIds)
-            || (
-              exists(/databases/$(database)/documents/classes/$(existing().classId))
-              && request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
-            )
+            || request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
           )
         )
       );
@@ -3417,13 +3414,7 @@ service cloud.firestore {
         || (isTeacher() && request.auth.uid in resource.data.teacherIds)
         || request.auth.uid in resource.data.studentIds
         || ('guardianIds' in resource.data && request.auth.uid in resource.data.guardianIds)
-        || (
-          exists(/databases/$(database)/documents/classes/$(resource.data.classId))
-          && (
-            request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
-            || request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.teacherIds
-          )
-        )
+        || request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
       );
       allow create, update: if isOwner() || (isValidId(classLessonId) && isVerified() && isValidClassLesson(incoming()) && (
         isOwnerOrAdmin()
@@ -3431,10 +3422,7 @@ service cloud.firestore {
           isTeacher()
           && (
             request.auth.uid in incoming().teacherIds
-            || (
-              exists(/databases/$(database)/documents/classes/$(incoming().classId))
-              && request.auth.uid in get(/databases/$(database)/documents/classes/$(incoming().classId)).data.teacherIds
-            )
+            || request.auth.uid in get(/databases/$(database)/documents/classes/$(incoming().classId)).data.teacherIds
           )
         )
       ));
@@ -3510,27 +3498,16 @@ service cloud.firestore {
     match /homework/{homeworkId} {
       allow get: if isValidId(homeworkId) && isVerified() && (
         isOwnerOrAdmin()
-        || (
-          isTeacher()
-          && (
-            request.auth.uid in existing().teacherIds
-            || (
-              exists(/databases/$(database)/documents/classes/$(existing().classId))
-              && request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.teacherIds
-            )
-          )
-        )
+        || (isTeacher() && request.auth.uid in existing().teacherIds)
         || (
           existing().status == 'published'
           && isVisibleNow(existing())
           && isAssignedToStudent(existing())
           && (
             request.auth.uid in existing().studentIds
+            || ('assignedStudentIds' in existing() && request.auth.uid in existing().assignedStudentIds)
             || ('guardianIds' in existing() && request.auth.uid in existing().guardianIds)
-            || (
-              exists(/databases/$(database)/documents/classes/$(existing().classId))
-              && request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
-            )
+            || request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
           )
         )
       );
@@ -3538,20 +3515,16 @@ service cloud.firestore {
         isOwnerOrAdmin()
         || (isTeacher() && request.auth.uid in resource.data.teacherIds)
         || request.auth.uid in resource.data.studentIds
+        || ('assignedStudentIds' in resource.data && request.auth.uid in resource.data.assignedStudentIds)
         || ('guardianIds' in resource.data && request.auth.uid in resource.data.guardianIds)
+        || (
+          resource.data.status == 'published'
+          && request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
+        )
       );
       allow create, update: if isOwner() || (isValidId(homeworkId) && isVerified() && isValidHomework(incoming()) && (
         isOwnerOrAdmin()
-        || (
-          isTeacher()
-          && (
-            request.auth.uid in incoming().teacherIds
-            || (
-              exists(/databases/$(database)/documents/classes/$(incoming().classId))
-              && request.auth.uid in get(/databases/$(database)/documents/classes/$(incoming().classId)).data.teacherIds
-            )
-          )
-        )
+        || (isTeacher() && request.auth.uid in incoming().teacherIds)
       ));
       allow delete: if isValidId(homeworkId) && (
         isOwnerOrAdmin()
