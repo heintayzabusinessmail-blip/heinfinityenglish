@@ -8866,8 +8866,7 @@ export async function saveHomeworkAssignment(params: {
 
     if (notifyStudents && payload.status === 'published') {
       const recipients = targetStudentIds;
-      const isReleasedNow = !visibleFromTs || visibleFromTs.toMillis() <= Date.now() + 60_000;
-      if (isReleasedNow && recipients.length > 0) {
+      if (recipients.length > 0) {
         const batch = writeBatch(db);
         for (const stuUid of recipients) {
           const notifId = makeId('notif');

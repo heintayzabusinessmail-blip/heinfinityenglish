@@ -3494,14 +3494,13 @@ service cloud.firestore {
         && isValidString(data.updatedAt, 1, 40);
     }
 
-    // /homework/{homeworkId} — Dedicated Homework assignments; students read only published, released, class/self-assigned homework
+    // /homework/{homeworkId} — Dedicated Homework assignments; students read class/self-assigned homework
     match /homework/{homeworkId} {
       allow get: if isValidId(homeworkId) && isVerified() && (
         isOwnerOrAdmin()
         || (isTeacher() && request.auth.uid in existing().teacherIds)
         || (
           existing().status == 'published'
-          && isVisibleNow(existing())
           && isAssignedToStudent(existing())
           && (
             request.auth.uid in existing().studentIds
@@ -3517,10 +3516,7 @@ service cloud.firestore {
         || request.auth.uid in resource.data.studentIds
         || ('assignedStudentIds' in resource.data && request.auth.uid in resource.data.assignedStudentIds)
         || ('guardianIds' in resource.data && request.auth.uid in resource.data.guardianIds)
-        || (
-          resource.data.status == 'published'
-          && request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
-        )
+        || request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
       );
       allow create, update: if isOwner() || (isValidId(homeworkId) && isVerified() && isValidHomework(incoming()) && (
         isOwnerOrAdmin()

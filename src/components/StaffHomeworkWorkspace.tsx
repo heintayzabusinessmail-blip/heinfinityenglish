@@ -274,6 +274,7 @@ export const StaffHomeworkWorkspace: React.FC<StaffHomeworkWorkspaceProps> = ({
 
   const syncedHomeworkIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
+    const nowMs = Date.now();
     for (const hw of scopedHomework) {
       if (hw.status !== 'published') continue;
       if (syncedHomeworkIdsRef.current.has(hw.id)) continue;
@@ -286,10 +287,16 @@ export const StaffHomeworkWorkspace: React.FC<StaffHomeworkWorkspaceProps> = ({
         : cohort.studentIds || [];
       const currentSet = new Set(hw.studentIds || []);
       const missing = expectedUids.some((uid) => uid && !currentSet.has(uid));
-      if (missing) {
+      const futureVisibleMs = hw.visibleFromIso ? Date.parse(hw.visibleFromIso) : NaN;
+      const hasFutureVisibleFrom =
+        (!Number.isNaN(futureVisibleMs) && futureVisibleMs > nowMs) || Boolean(hw.visibleFrom);
+      if (missing || hasFutureVisibleFrom) {
         syncedHomeworkIdsRef.current.add(hw.id);
         onSaveHomework({
-          homework: hw,
+          homework: {
+            ...hw,
+            visibleFromIso: undefined,
+          },
           cohort,
           notifyStudents: false,
         }).catch(() => undefined);

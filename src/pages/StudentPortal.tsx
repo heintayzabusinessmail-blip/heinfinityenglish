@@ -1300,11 +1300,7 @@ export const StudentPortal: React.FC = () => {
       for (const cid of classSlice) {
         unsubs.push(
           onSnapshot(
-            query(
-              collection(db, 'homework'),
-              where('classId', '==', cid),
-              where('status', '==', 'published')
-            ),
+            query(collection(db, 'homework'), where('classId', '==', cid)),
             (snap) => {
               hwByClassMap.set(cid, snap.docs.map((d) => d.data() as HomeworkAssignment));
               syncHomework();
@@ -4377,7 +4373,117 @@ export const StudentPortal: React.FC = () => {
             isGuardian={isGuardian}
             classes={classes}
             enrolledClassIds={enrolledClassIds}
-            homeworkList={homeworkList}
+            homeworkList={(() => {
+              const byId = new Map<string, HomeworkAssignment>();
+              for (const hw of homeworkList) {
+                if (hw && hw.id) byId.set(hw.id, hw);
+              }
+              const existingTitles = new Set(
+                Array.from(byId.values()).map((h) => `${h.classId}::${h.title.trim().toLowerCase()}`)
+              );
+              const defaultDue = new Date(Date.now() + 7 * 86_400_000).toISOString();
+              for (const cl of classLessonsDocs) {
+                for (const blk of cl.blocks || []) {
+                  if (blk.type !== 'assignment' && blk.stageLabel !== 'Homework') continue;
+                  if (blk.visibilityWindow === 'hidden') continue;
+                  const title = (blk.title || `${cl.lessonCode} Homework`).trim();
+                  const dedupKey = `${cl.classId}::${title.toLowerCase()}`;
+                  if (existingTitles.has(dedupKey)) continue;
+                  const synthId = `hw_cl_${cl.id}_${blk.id}`;
+                  if (byId.has(synthId)) continue;
+                  existingTitles.add(dedupKey);
+                  byId.set(synthId, {
+                    id: synthId,
+                    classId: cl.classId,
+                    className: cl.className,
+                    levelId: cl.levelId,
+                    sessionId: cl.sessionId,
+                    lessonCode: cl.lessonCode,
+                    lessonTitle: cl.title,
+                    title,
+                    instructions:
+                      blk.body ||
+                      blk.text ||
+                      blk.prompt ||
+                      `Complete the homework for ${cl.lessonCode}: ${cl.title}.`,
+                    taskType: 'writing',
+                    submissionTypes: ['text', 'file', 'link'],
+                    attachments: blk.url
+                      ? [
+                          {
+                            id: `att_${blk.id}`,
+                            title,
+                            kind: 'link',
+                            url: blk.url,
+                          },
+                        ]
+                      : [],
+                    dueAt: blk.dueDateIso || defaultDue,
+                    visibleFrom: null,
+                    allowResubmit: true,
+                    maxScore: blk.maxPoints || 20,
+                    rubricType: 'writing',
+                    status: 'published',
+                    teacherIds: cl.teacherIds || [],
+                    studentIds: cl.studentIds || [targetStudentId],
+                    guardianIds: cl.guardianIds || [],
+                    assignedStudentIds: blk.assignedStudentIds || [],
+                    createdBy: cl.updatedByUid || 'teacher',
+                    createdByName: cl.updatedByName || 'Teacher',
+                    createdAt: cl.createdAt || new Date().toISOString(),
+                    updatedAt: cl.updatedAt || new Date().toISOString(),
+                  });
+                }
+              }
+              for (const li of classLessonItems) {
+                if (li.type !== 'Homework' || li.published === false || !li.classId) continue;
+                const title = (li.title || 'Class Homework').trim();
+                const dedupKey = `${li.classId}::${title.toLowerCase()}`;
+                if (existingTitles.has(dedupKey)) continue;
+                const synthId = `hw_li_${li.id}`;
+                if (byId.has(synthId)) continue;
+                existingTitles.add(dedupKey);
+                const cls = classes.find((c) => c.id === li.classId);
+                byId.set(synthId, {
+                  id: synthId,
+                  classId: li.classId,
+                  className: cls?.name || 'Class',
+                  levelId: li.levelId,
+                  sessionId: li.sessionId,
+                  lessonCode: li.lessonCode,
+                  title,
+                  instructions:
+                    li.instructions || `Complete and submit "${title}".`,
+                  taskType: 'writing',
+                  submissionTypes: ['text', 'file', 'link'],
+                  attachments: li.url
+                    ? [
+                        {
+                          id: `att_${li.id}`,
+                          title,
+                          kind: 'link',
+                          url: li.url,
+                        },
+                      ]
+                    : [],
+                  dueAt: li.dueDate || defaultDue,
+                  visibleFrom: null,
+                  allowResubmit: true,
+                  maxScore: 20,
+                  rubricType: 'writing',
+                  status: 'published',
+                  teacherIds: li.teacherIds || cls?.teacherIds || [],
+                  studentIds: li.studentIds || cls?.studentIds || [targetStudentId],
+                  guardianIds: cls?.guardianIds || [],
+                  assignedStudentIds: li.assignedStudentIds || [],
+                  createdBy: li.createdBy || 'teacher',
+                  createdByName: 'Teacher',
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                });
+              }
+              return Array.from(byId.values());
+            })()}
             submissions={submissions}
             quizzes={levelLockedQuizzes}
             quizAttempts={quizAttempts}
