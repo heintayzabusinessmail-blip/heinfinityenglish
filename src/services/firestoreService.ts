@@ -12,7 +12,8 @@ import {
   Timestamp,
   serverTimestamp,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase/config';
+import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
+import { db, storage, handleFirestoreError, OperationType } from '../firebase/config';
 import {
   computeSessionUtcRange,
   DEFAULT_SCHOOL_TIMEZONE,
@@ -42,6 +43,8 @@ import {
   FinanceSettings,
   GeneralSettings,
   Grade,
+  HomeworkAssignment,
+  HomeworkSubmissionMethod,
   Invoice,
   InvoiceStatus,
   JoinCode,
@@ -2267,6 +2270,7 @@ export async function createSubmission(
   const now = new Date().toISOString();
   const payload: Submission = {
     id,
+    ...(sub.homeworkId ? { homeworkId: sanitizeId(sub.homeworkId) } : {}),
     studentId: sanitizeId(sub.studentId),
     studentName: sub.studentName.slice(0, 120),
     guardianUid: sub.guardianUid || '',
@@ -2279,6 +2283,10 @@ export async function createSubmission(
     contentText: (sub.contentText || '').trim().slice(0, 10000),
     wordCount: Math.max(0, Number(sub.wordCount) || 0),
     linkUrl: (sub.linkUrl || '').trim().slice(0, 250000),
+    ...(sub.attachmentUrl ? { attachmentUrl: sub.attachmentUrl.trim().slice(0, 2000) } : {}),
+    ...(sub.attachmentName ? { attachmentName: sub.attachmentName.trim().slice(0, 200) } : {}),
+    ...(sub.attachmentMime ? { attachmentMime: sub.attachmentMime.trim().slice(0, 120) } : {}),
+    ...(typeof sub.isLate === 'boolean' ? { isLate: sub.isLate } : {}),
     status: 'Submitted',
     rubricType: sub.rubricType || (sub.assessmentType === 'Speaking' ? 'speaking' : 'writing'),
     maxScore: Math.max(1, Math.min(500, Number(sub.maxScore) || 20)),
@@ -2297,9 +2305,56 @@ export async function createSubmission(
   }
 }
 
+export async function resubmitHomeworkSubmission(params: {
+  submissionId: string;
+  contentText: string;
+  wordCount: number;
+  linkUrl?: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentMime?: string;
+  isLate?: boolean;
+}): Promise<void> {
+  const cleanId = sanitizeId(params.submissionId);
+  const now = new Date().toISOString();
+  const patch: Record<string, unknown> = {
+    contentText: (params.contentText || '').trim().slice(0, 10000),
+    wordCount: Math.max(0, Number(params.wordCount) || 0),
+    linkUrl: (params.linkUrl || '').trim().slice(0, 250000),
+    submittedAt: now,
+    resubmittedAt: now,
+    ...(typeof params.isLate === 'boolean' ? { isLate: params.isLate } : {}),
+  };
+  if (params.attachmentUrl !== undefined) {
+    patch.attachmentUrl = params.attachmentUrl.trim().slice(0, 2000);
+  }
+  if (params.attachmentName !== undefined) {
+    patch.attachmentName = params.attachmentName.trim().slice(0, 200);
+  }
+  if (params.attachmentMime !== undefined) {
+    patch.attachmentMime = params.attachmentMime.trim().slice(0, 120);
+  }
+  try {
+    await updateDoc(doc(db, 'submissions', cleanId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `submissions/${cleanId}`);
+  }
+}
+
+export async function markSubmissionFeedbackRead(submissionId: string): Promise<void> {
+  const cleanId = sanitizeId(submissionId);
+  try {
+    await updateDoc(doc(db, 'submissions', cleanId), {
+      feedbackReadAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `submissions/${cleanId}`);
+  }
+}
+
 /**
- * Teacher approves & publishes a marked submission (with teacher-edited feedback & rubric scores).
- * Automatically writes a corresponding Gradebook entry + AuditLog.
+ * Teacher approves & publishes a marked submission (with teacher-edited feedback, corrections, audio feedback & rubric scores).
+ * Automatically writes a corresponding Gradebook entry + AuditLog + student notification.
  */
 export async function gradeSubmission(params: {
   submission: Submission;
@@ -2307,22 +2362,38 @@ export async function gradeSubmission(params: {
   score: number;
   maxScore: number;
   approvedFeedback: string;
+  corrections?: string;
+  audioFeedbackUrl?: string;
   actor: { uid: string; email: string; role: string };
 }): Promise<{ updatedSubmission: Submission; grade: Grade }> {
-  const { submission, rubricScores, score, maxScore, approvedFeedback, actor } = params;
+  const {
+    submission,
+    rubricScores,
+    score,
+    maxScore,
+    approvedFeedback,
+    corrections,
+    audioFeedbackUrl,
+    actor,
+  } = params;
   const now = new Date().toISOString();
-  const safeMax = Math.max(1, Math.min(100, Number(maxScore) || 20));
+  const safeMax = Math.max(1, Math.min(500, Number(maxScore) || 20));
   const safeScore = Math.max(0, Math.min(safeMax, Number(score) || 0));
   const scorePct = Math.round((safeScore / safeMax) * 100);
   const cleanFeedback = approvedFeedback.trim().slice(0, 4000);
+  const cleanCorrections = (corrections || '').trim().slice(0, 4000);
+  const cleanAudioFeedbackUrl = (audioFeedbackUrl || '').trim().slice(0, 2000);
 
   const updatedSubmission: Submission = {
     ...submission,
     status: 'Graded',
     rubricScores: rubricScores || {},
     score: safeScore,
+    scorePct,
     maxScore: safeMax,
     approvedFeedback: cleanFeedback,
+    ...(cleanCorrections ? { corrections: cleanCorrections } : {}),
+    ...(cleanAudioFeedbackUrl ? { audioFeedbackUrl: cleanAudioFeedbackUrl } : {}),
     markedBy: actor.uid,
     gradedAt: now,
   };
@@ -2360,27 +2431,33 @@ export async function gradeSubmission(params: {
   };
 
   const batch = writeBatch(db);
-  batch.update(doc(db, 'submissions', submission.id), {
-    status: 'Graded',
-    rubricType: submission.rubricType || 'writing',
-    rubricScores: rubricScores || {},
-    score: safeScore,
-    maxScore: safeMax,
-    approvedFeedback: cleanFeedback,
-    markedBy: actor.uid,
-    gradedAt: now,
-  });
+  batch.update(
+    doc(db, 'submissions', submission.id),
+    stripUndefinedDeep({
+      status: 'Graded',
+      rubricType: submission.rubricType || 'writing',
+      rubricScores: rubricScores || {},
+      score: safeScore,
+      scorePct,
+      maxScore: safeMax,
+      approvedFeedback: cleanFeedback,
+      ...(cleanCorrections ? { corrections: cleanCorrections } : {}),
+      ...(cleanAudioFeedbackUrl ? { audioFeedbackUrl: cleanAudioFeedbackUrl } : {}),
+      markedBy: actor.uid,
+      gradedAt: now,
+    })
+  );
   batch.set(doc(db, 'grades', gradeId), grade);
 
-  // Send in-app notification to the student when their Writing/Speaking answer is marked
+  // Send in-app notification to the student when their homework / writing / speaking is marked
   const notifId = makeId('notif');
   const notif: AppNotification = {
     id: notifId,
     recipientUid: sanitizeId(submission.studentId),
     type: 'grade_posted',
-    title: `${submission.assessmentType} marked: ${scorePct}%`,
+    title: `${submission.homeworkId ? 'Homework' : submission.assessmentType} marked: ${scorePct}%`,
     body: `${submission.title} received ${safeScore}/${safeMax} (${scorePct}%). ${cleanFeedback.slice(0, 220)}`,
-    linkPath: '/app?tab=results',
+    linkPath: submission.homeworkId ? '/app/homework' : '/app?tab=results',
     read: false,
     createdAt: now,
   };
@@ -8670,6 +8747,180 @@ export async function auditAndRepairCurriculumMismatches(
     sampleFixes,
   };
 }
+
+// =============================================================================
+// HOMEWORK ASSIGNMENTS (Dedicated Homework-only collection /homework)
+// =============================================================================
+
+export async function saveHomeworkAssignment(params: {
+  homework: Omit<HomeworkAssignment, 'id' | 'createdAt' | 'updatedAt' | 'visibleFrom'> & {
+    id?: string;
+    createdAt?: string;
+  };
+  cohort: ClassCohort;
+  notifyStudents?: boolean;
+  actor: { uid: string; email: string; role: string; displayName?: string };
+}): Promise<HomeworkAssignment> {
+  const { homework, cohort, notifyStudents = true, actor } = params;
+  const id = sanitizeId(homework.id || `hw_${cohort.id}_${Date.now()}`);
+  const now = new Date().toISOString();
+  const visibleFromTs = homework.visibleFromIso
+    ? parseReleaseDateToTimestamp(homework.visibleFromIso)
+    : null;
+
+  const cleanAssigned = Array.isArray(homework.assignedStudentIds)
+    ? homework.assignedStudentIds.filter(Boolean).slice(0, 80)
+    : [];
+
+  const payload: HomeworkAssignment = {
+    id,
+    classId: sanitizeId(cohort.id),
+    className: cohort.name.slice(0, 140),
+    levelId: sanitizeId(cohort.levelId),
+    ...(homework.sessionId ? { sessionId: sanitizeId(homework.sessionId) } : {}),
+    ...(homework.sessionLabel ? { sessionLabel: homework.sessionLabel.slice(0, 140) } : {}),
+    ...(homework.lessonCode ? { lessonCode: homework.lessonCode.slice(0, 64) } : {}),
+    ...(homework.lessonTitle ? { lessonTitle: homework.lessonTitle.slice(0, 180) } : {}),
+    title: homework.title.trim().slice(0, 180),
+    instructions: homework.instructions.trim().slice(0, 6000),
+    ...(homework.wordLimitHint?.trim() ? { wordLimitHint: homework.wordLimitHint.trim().slice(0, 120) } : {}),
+    ...(homework.exampleText?.trim() ? { exampleText: homework.exampleText.trim().slice(0, 2000) } : {}),
+    taskType: homework.taskType,
+    submissionTypes: (
+      homework.submissionTypes?.length ? homework.submissionTypes : (['text'] as HomeworkSubmissionMethod[])
+    ).slice(0, 5),
+    attachments: (homework.attachments || []).slice(0, 15).map((a) => ({
+      id: sanitizeId(a.id || makeId('att')),
+      title: (a.title || 'Material').trim().slice(0, 140),
+      kind: a.kind || 'link',
+      url: (a.url || '').trim().slice(0, 1500),
+    })),
+    ...(homework.linkedQuizId ? { linkedQuizId: sanitizeId(homework.linkedQuizId) } : {}),
+    ...(homework.linkedQuizTitle ? { linkedQuizTitle: homework.linkedQuizTitle.slice(0, 180) } : {}),
+    dueAt: homework.dueAt.trim().slice(0, 40),
+    ...(homework.dueTimeZone ? { dueTimeZone: homework.dueTimeZone.slice(0, 64) } : {}),
+    visibleFrom: visibleFromTs,
+    ...(homework.visibleFromIso ? { visibleFromIso: homework.visibleFromIso.slice(0, 40) } : {}),
+    allowResubmit: Boolean(homework.allowResubmit),
+    maxScore: Math.max(1, Math.min(500, Number(homework.maxScore) || 20)),
+    ...(homework.rubricType ? { rubricType: homework.rubricType } : {}),
+    ...(homework.rubricId ? { rubricId: sanitizeId(homework.rubricId) } : {}),
+    status: homework.status === 'published' ? 'published' : 'draft',
+    teacherIds: Array.from(new Set([...(cohort.teacherIds || []), actor.uid])).slice(0, 10),
+    studentIds:
+      homework.status === 'published'
+        ? (cleanAssigned.length > 0 ? cleanAssigned : (cohort.studentIds || []).slice(0, 80))
+        : [],
+    guardianIds:
+      homework.status === 'published' && cleanAssigned.length === 0
+        ? (cohort.guardianIds || []).slice(0, 80)
+        : [],
+    assignedStudentIds: cleanAssigned,
+    createdBy: sanitizeId(homework.createdBy || actor.uid),
+    createdByName: (homework.createdByName || actor.displayName || actor.email || 'Teacher').slice(0, 120),
+    createdAt: homework.createdAt || now,
+    updatedAt: now,
+  };
+
+  try {
+    await setDoc(doc(db, 'homework', id), stripUndefinedDeep(payload));
+
+    if (notifyStudents && payload.status === 'published') {
+      const recipients =
+        cleanAssigned.length > 0 ? cleanAssigned : (cohort.studentIds || []).slice(0, 80);
+      const isReleasedNow = !visibleFromTs || visibleFromTs.toMillis() <= Date.now();
+      if (isReleasedNow && recipients.length > 0) {
+        const batch = writeBatch(db);
+        for (const stuUid of recipients) {
+          const notifId = makeId('notif');
+          batch.set(doc(db, 'notifications', notifId), {
+            id: notifId,
+            recipientUid: sanitizeId(stuUid),
+            type: 'announcement',
+            title: `New homework: ${payload.title}`.slice(0, 180),
+            body: `${cohort.name}${payload.lessonCode ? ` · ${payload.lessonCode}` : ''} — Open Homework to read "What to do" and submit before the deadline.`.slice(0, 800),
+            linkPath: '/app/homework',
+            read: false,
+            createdAt: now,
+          });
+        }
+        await batch.commit().catch(() => undefined);
+      }
+    }
+
+    return payload;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `homework/${id}`);
+  }
+}
+
+export async function deleteHomeworkAssignment(homeworkId: string): Promise<void> {
+  const cleanId = sanitizeId(homeworkId);
+  try {
+    await deleteDoc(doc(db, 'homework', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `homework/${cleanId}`);
+  }
+}
+
+export async function sendHomeworkReminder(params: {
+  homework: HomeworkAssignment;
+  studentUid: string;
+  studentName: string;
+}): Promise<void> {
+  const { homework, studentUid } = params;
+  await createNotification({
+    recipientUid: sanitizeId(studentUid),
+    type: 'announcement',
+    title: `Homework reminder: ${homework.title}`.slice(0, 180),
+    body: `Please complete and submit "${homework.title}" for ${homework.className} before the deadline.`.slice(0, 800),
+    linkPath: '/app/homework',
+  });
+}
+
+export async function uploadHomeworkFile(params: {
+  scope: 'attachment' | 'submission' | 'feedback';
+  classId: string;
+  homeworkId: string;
+  studentId?: string;
+  file: File;
+  visibleFromMs?: number | null;
+  assignedStudentIds?: string[];
+}): Promise<{ url: string; fileName: string; mimeType: string }> {
+  const cleanClassId = sanitizeId(params.classId);
+  const cleanHwId = sanitizeId(params.homeworkId);
+  const safeName = params.file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 90);
+  const uniqueName = `${Date.now()}_${safeName}`;
+  const path =
+    params.scope === 'attachment'
+      ? `homework/${cleanClassId}/${cleanHwId}/attachments/${uniqueName}`
+      : params.scope === 'feedback'
+        ? `homework/${cleanClassId}/${cleanHwId}/feedback/${sanitizeId(params.studentId || 'student')}/${uniqueName}`
+        : `homework/${cleanClassId}/${cleanHwId}/submissions/${sanitizeId(params.studentId || 'student')}/${uniqueName}`;
+
+  const customMetadata: Record<string, string> = {};
+  if (params.scope === 'attachment') {
+    if (typeof params.visibleFromMs === 'number' && Number.isFinite(params.visibleFromMs)) {
+      customMetadata.visibleFrom = String(Math.floor(params.visibleFromMs));
+    }
+    if (params.assignedStudentIds && params.assignedStudentIds.length > 0) {
+      customMetadata.assignedStudentIds = params.assignedStudentIds.join(',');
+    }
+  }
+
+  const refObj = storageRef(storage, path);
+  await uploadBytes(refObj, params.file, {
+    contentType: params.file.type || 'application/octet-stream',
+    ...(Object.keys(customMetadata).length > 0 ? { customMetadata } : {}),
+  });
+  const url = await getDownloadURL(refObj);
+  return {
+    url,
+    fileName: params.file.name,
+    mimeType: params.file.type || 'application/octet-stream',
+  };
+}
+
 
 
 

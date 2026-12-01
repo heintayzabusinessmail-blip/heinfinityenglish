@@ -72,6 +72,7 @@ import {
   FinanceSettings,
   GeneralSettings,
   Grade,
+  HomeworkAssignment,
   Invoice,
   InvoiceStatus,
   LessonItem,
@@ -206,6 +207,10 @@ import {
   recordStaffPaymentOnInvoice,
   undoVerifiedPayment,
   syncLessonItemToClassLessons,
+  saveHomeworkAssignment,
+  deleteHomeworkAssignment,
+  sendHomeworkReminder,
+  uploadHomeworkFile,
 } from '../services/firestoreService';
 import {
   computeAttendanceRate,
@@ -261,6 +266,7 @@ import { GlobalSearchItem } from '../components/GlobalSearchModal';
 import { ContentStudioWorkspace } from '../components/ContentStudioWorkspace';
 import { StaffResultsWorkspace } from '../components/StaffResultsWorkspace';
 import { MaterialInventorySyncModal } from '../components/MaterialInventorySyncModal';
+import { StaffHomeworkWorkspace } from '../components/StaffHomeworkWorkspace';
 import { fetchAndBuildAttachedB2Bank } from '../utils/b2BankLoader';
 import { buildAutoScheduleForLevel } from '../utils/levelTemplateEngine';
 import { computeOwnerPracticeDashboardMetrics } from '../utils/practiceHub';
@@ -303,6 +309,7 @@ type AdminTab =
   | 'classes'
   | 'enrollments'
   | 'lessons'
+  | 'homework'
   | 'assessment'
   | 'finance'
   | 'manual'
@@ -333,6 +340,7 @@ export const AdminDashboard: React.FC = () => {
   const [activeTab, setActiveTab] = useState<AdminTab>(() => {
     if (location.pathname.startsWith('/admin/content')) return 'content';
     if (location.pathname.startsWith('/admin/results')) return 'results';
+    if (location.pathname.startsWith('/admin/homework')) return 'homework';
     return 'overview';
   });
 
@@ -341,10 +349,13 @@ export const AdminDashboard: React.FC = () => {
       setActiveTab('content');
     } else if (location.pathname.startsWith('/admin/results') && activeTab !== 'results') {
       setActiveTab('results');
+    } else if (location.pathname.startsWith('/admin/homework') && activeTab !== 'homework') {
+      setActiveTab('homework');
     } else if (
       !location.pathname.startsWith('/admin/content') &&
       !location.pathname.startsWith('/admin/results') &&
-      (activeTab === 'content' || activeTab === 'results')
+      !location.pathname.startsWith('/admin/homework') &&
+      (activeTab === 'content' || activeTab === 'results' || activeTab === 'homework')
     ) {
       setActiveTab('overview');
     }
@@ -356,10 +367,15 @@ export const AdminDashboard: React.FC = () => {
       navigate('/admin/content');
     } else if (tab === 'results' && !location.pathname.startsWith('/admin/results')) {
       navigate('/admin/results');
+    } else if (tab === 'homework' && !location.pathname.startsWith('/admin/homework')) {
+      navigate('/admin/homework');
     } else if (
       tab !== 'content' &&
       tab !== 'results' &&
-      (location.pathname.startsWith('/admin/content') || location.pathname.startsWith('/admin/results'))
+      tab !== 'homework' &&
+      (location.pathname.startsWith('/admin/content') ||
+        location.pathname.startsWith('/admin/results') ||
+        location.pathname.startsWith('/admin/homework'))
     ) {
       navigate('/admin');
     }
@@ -386,6 +402,7 @@ export const AdminDashboard: React.FC = () => {
   const [lessonItems, setLessonItems] = useState<LessonItem[]>([]);
   const [unitProgress, setUnitProgress] = useState<UnitProgress[]>([]);
   const [sessions, setSessions] = useState<ClassSession[]>([]);
+  const [homeworkList, setHomeworkList] = useState<HomeworkAssignment[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([]);
   const [deletionRequests, setDeletionRequests] = useState<DeletionRequest[]>([]);
@@ -722,6 +739,7 @@ export const AdminDashboard: React.FC = () => {
     // Part 7 Practice Hub & Results mastery collection
     bind<StudentMasteryDoc>('studentMastery', setStudentMastery);
     bind<ClassLessonDoc>('classLessons', setClassLessonsDocs);
+    bind<HomeworkAssignment>('homework', setHomeworkList);
 
     unsubs.push(
       onSnapshot(
@@ -3472,14 +3490,11 @@ export const AdminDashboard: React.FC = () => {
           onClick: () => selectAdminTab('lessons'),
         },
         {
-          id: 'quizzes',
-          label: t('nav.quizzes'),
+          id: 'homework',
+          label: t('nav.homework', 'Homework'),
           icon: <FileCheck2 className="w-[18px] h-[18px]" />,
-          active: activeTab === 'assessment' && assessmentSubTab === 'quizzes',
-          onClick: () => {
-            setActiveTab('assessment');
-            setAssessmentSubTab('quizzes');
-          },
+          active: activeTab === 'homework',
+          onClick: () => selectAdminTab('homework'),
         },
         {
           id: 'marking',
@@ -3744,11 +3759,16 @@ export const AdminDashboard: React.FC = () => {
             </button>
           ),
         };
+      case 'homework':
+        return {
+          title: t('nav.homework', 'Homework'),
+          summary: t('homework.staffHeaderSummary', 'Set class homework, remind students, and return marked feedback.'),
+        };
       case 'assessment':
         return {
           title:
             assessmentSubTab === 'quizzes'
-              ? t('nav.quizzes')
+              ? t('nav.practice', 'Quizzes')
               : assessmentSubTab === 'marking'
                 ? t('nav.marking')
                 : assessmentSubTab === 'certificates'
@@ -6979,6 +6999,76 @@ export const AdminDashboard: React.FC = () => {
               </div>
             )}
           </div>
+        )}
+
+        {/* DEDICATED HOMEWORK WORKSPACE (/admin/homework) — All classes for Owner/Admin */}
+        {activeTab === 'homework' && effectiveProfile && (
+          <StaffHomeworkWorkspace
+            role={isOwner ? 'owner' : 'admin'}
+            actor={{
+              uid: actor.uid,
+              email: actor.email,
+              role: actor.role,
+              displayName: effectiveProfile.displayName,
+            }}
+            classes={classes}
+            sessions={sessions}
+            classLessons={classLessonsDocs}
+            students={studentsList}
+            quizzes={quizzes}
+            quizAttempts={quizAttempts}
+            homeworkList={homeworkList}
+            submissions={submissions}
+            rubrics={rubrics}
+            commentBank={commentBank}
+            userTimeZone={userTimeZone}
+            schoolTimeZone={schoolTimeZone}
+            onSaveHomework={async ({ homework, cohort, notifyStudents }) => {
+              const saved = await saveHomeworkAssignment({
+                homework,
+                cohort,
+                notifyStudents,
+                actor: {
+                  uid: actor.uid,
+                  email: actor.email,
+                  role: actor.role,
+                  displayName: effectiveProfile.displayName,
+                },
+              });
+              setBanner(`Saved homework "${saved.title}".`);
+              return saved;
+            }}
+            onDeleteHomework={async (hwId) => {
+              await deleteHomeworkAssignment(hwId);
+              setBanner('Homework deleted.');
+            }}
+            onRemindStudent={async ({ homework, studentUid, studentName }) => {
+              await sendHomeworkReminder({ homework, studentUid, studentName });
+              setBanner(`Reminder sent to ${studentName}.`);
+            }}
+            onGradeSubmission={async ({
+              submission,
+              rubricScores,
+              score,
+              maxScore,
+              approvedFeedback,
+              corrections,
+              audioFeedbackUrl,
+            }) => {
+              await gradeSubmission({
+                submission,
+                rubricScores,
+                score,
+                maxScore,
+                approvedFeedback,
+                corrections,
+                audioFeedbackUrl,
+                actor,
+              });
+              setBanner(`Returned marked homework to ${submission.studentName}.`);
+            }}
+            onUploadFile={uploadHomeworkFile}
+          />
         )}
 
         {/* PHASE 2: ASSESSMENT, GRADEBOOK, MARKING QUEUE, QUIZZES, RUBRICS & CERTIFICATES */}

@@ -46,6 +46,13 @@ service firebase.storage {
         && firestore.get(userDocPath()).data.status in ['Active', 'active'];
     }
 
+    function isTeacherInClass(classId) {
+      return isStaff()
+        && firestore.exists(classDocPath(classId))
+        && 'teacherIds' in firestore.get(classDocPath(classId)).data
+        && request.auth.uid in firestore.get(classDocPath(classId)).data.teacherIds;
+    }
+
     function isEnrolledInClass(classId) {
       return isVerified()
         && firestore.exists(classDocPath(classId))
@@ -89,6 +96,7 @@ service firebase.storage {
         && request.resource.size <= 20 * 1024 * 1024
         && (
           request.resource.contentType.matches('audio/.*')
+          || request.resource.contentType == 'video/webm'
           || request.resource.contentType.matches('image/.*')
           || request.resource.contentType == 'application/pdf'
           || request.resource.contentType.matches('application/vnd\\.openxmlformats-officedocument.*')
@@ -148,6 +156,41 @@ service firebase.storage {
       );
       allow create, update: if isStaff() && isValidLessonUpload();
       allow delete: if isStaff();
+    }
+
+    // Homework teacher attachments: homework/{classId}/{homeworkId}/attachments/...
+    match /homework/{classId}/{homeworkId}/attachments/{allPaths=**} {
+      allow read: if isOwnerOrAdmin()
+        || isTeacherInClass(classId)
+        || (
+          isEnrolledInClass(classId)
+          && isStorageMetadataVisibleNow()
+          && isStorageMetadataAssignedToStudent()
+        );
+      allow create, update: if (isOwnerOrAdmin() || isTeacherInClass(classId)) && isValidLessonUpload();
+      allow delete: if isOwnerOrAdmin() || isTeacherInClass(classId);
+    }
+
+    // Homework student submissions (photo/PDF/audio): homework/{classId}/{homeworkId}/submissions/{studentId}/...
+    // Students write & read ONLY their own folder; teachers of that class & Owner/Admin read
+    match /homework/{classId}/{homeworkId}/submissions/{studentId}/{allPaths=**} {
+      allow read: if isOwnerOrAdmin()
+        || isTeacherInClass(classId)
+        || (isVerified() && request.auth.uid == studentId);
+      allow create, update: if isValidLessonUpload() && (
+        isOwnerOrAdmin()
+        || (isVerified() && request.auth.uid == studentId && isEnrolledInClass(classId))
+      );
+      allow delete: if isOwnerOrAdmin();
+    }
+
+    // Homework teacher audio feedback: homework/{classId}/{homeworkId}/feedback/{studentId}/...
+    match /homework/{classId}/{homeworkId}/feedback/{studentId}/{allPaths=**} {
+      allow read: if isOwnerOrAdmin()
+        || isTeacherInClass(classId)
+        || (isVerified() && request.auth.uid == studentId);
+      allow create, update: if (isOwnerOrAdmin() || isTeacherInClass(classId)) && isValidLessonUpload();
+      allow delete: if isOwnerOrAdmin() || isTeacherInClass(classId);
     }
 
     match /{allPaths=**} {

@@ -984,15 +984,18 @@ service cloud.firestore {
           'teacherIds', 'assessmentType', 'title', 'status', 'maxScore', 'submittedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'studentId', 'studentName', 'guardianUid', 'classId', 'className',
+          'id', 'homeworkId', 'studentId', 'studentName', 'guardianUid', 'classId', 'className',
           'levelId', 'teacherIds', 'assessmentType', 'title', 'quizId', 'questionId',
           'unitNumber', 'lessonCode', 'isOptional',
-          'contentText', 'wordCount', 'linkUrl', 'status', 'rubricType', 'rubricScores',
+          'contentText', 'wordCount', 'linkUrl', 'attachmentUrl', 'attachmentName', 'attachmentMime',
+          'status', 'rubricType', 'rubricScores',
           'score', 'scorePct', 'maxScore', 'approvedFeedback', 'teacherFeedback',
+          'corrections', 'audioFeedbackUrl', 'feedbackReadAt', 'resubmittedAt', 'isLate',
           'aiDraftScore', 'aiDraftRubricScores', 'aiDraftFeedback', 'aiDraftHighlights',
           'markedBy', 'gradedBy', 'isDemoPart7', 'submittedAt', 'gradedAt'
         ])
         && isValidId(data.id)
+        && isOptionalString(data, 'homeworkId', 128)
         && isValidId(data.studentId)
         && isValidString(data.studentName, 1, 120)
         && isOptionalString(data, 'guardianUid', 128)
@@ -1010,6 +1013,9 @@ service cloud.firestore {
         && isOptionalString(data, 'contentText', 10000)
         && isOptionalNumber(data, 'wordCount')
         && isOptionalString(data, 'linkUrl', 250000)
+        && isOptionalString(data, 'attachmentUrl', 2000)
+        && isOptionalString(data, 'attachmentName', 200)
+        && isOptionalString(data, 'attachmentMime', 120)
         && data.status in ['Submitted', 'Graded']
         && (!('rubricType' in data) || data.rubricType in ['writing', 'speaking', 'none'])
         && (!('rubricScores' in data) || data.rubricScores is map)
@@ -1018,6 +1024,11 @@ service cloud.firestore {
         && data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 500
         && isOptionalString(data, 'approvedFeedback', 4000)
         && isOptionalString(data, 'teacherFeedback', 4000)
+        && isOptionalString(data, 'corrections', 4000)
+        && isOptionalString(data, 'audioFeedbackUrl', 2000)
+        && isOptionalString(data, 'feedbackReadAt', 40)
+        && isOptionalString(data, 'resubmittedAt', 40)
+        && isOptionalBool(data, 'isLate')
         && isOptionalNumber(data, 'aiDraftScore')
         && (!('aiDraftRubricScores' in data) || data.aiDraftRubricScores is map)
         && isOptionalString(data, 'aiDraftFeedback', 4000)
@@ -2382,7 +2393,11 @@ service cloud.firestore {
           incoming().studentId == request.auth.uid
           && incoming().status == 'Submitted'
           && !('approvedFeedback' in incoming())
+          && !('corrections' in incoming())
+          && !('audioFeedbackUrl' in incoming())
+          && !('feedbackReadAt' in incoming())
           && !('score' in incoming())
+          && !('scorePct' in incoming())
           && !('aiDraftScore' in incoming())
           && !('aiDraftFeedback' in incoming())
           && !('aiDraftRubricScores' in incoming())
@@ -2398,10 +2413,29 @@ service cloud.firestore {
           && incoming().studentId == existing().studentId
           && incoming().classId == existing().classId
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'status', 'rubricType', 'rubricScores', 'score', 'maxScore',
-            'approvedFeedback', 'aiDraftScore', 'aiDraftRubricScores',
+            'status', 'rubricType', 'rubricScores', 'score', 'scorePct', 'maxScore',
+            'approvedFeedback', 'corrections', 'audioFeedbackUrl',
+            'aiDraftScore', 'aiDraftRubricScores',
             'aiDraftFeedback', 'aiDraftHighlights', 'markedBy', 'gradedAt'
           ])
+        )
+        || (
+          existing().studentId == request.auth.uid
+          && existing().status == 'Submitted'
+          && incoming().studentId == existing().studentId
+          && incoming().classId == existing().classId
+          && incoming().status == 'Submitted'
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'contentText', 'wordCount', 'linkUrl', 'attachmentUrl', 'attachmentName',
+            'attachmentMime', 'submittedAt', 'resubmittedAt', 'isLate'
+          ])
+        )
+        || (
+          existing().studentId == request.auth.uid
+          && existing().status == 'Graded'
+          && incoming().studentId == existing().studentId
+          && incoming().classId == existing().classId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['feedbackReadAt'])
         )
       );
       allow delete: if isValidId(submissionId) && isOwner();
@@ -3416,6 +3450,113 @@ service cloud.firestore {
       allow list: if isStaff();
       allow create, update: if isOwner() || (isValidId(noteDocId) && isStaff() && isValidLessonTeacherNote(incoming()));
       allow delete: if isValidId(noteDocId) && isStaff();
+    }
+
+    function isValidHomework(data) {
+      return data.keys().hasAll([
+          'id', 'classId', 'className', 'levelId', 'title', 'instructions',
+          'taskType', 'submissionTypes', 'attachments', 'dueAt', 'allowResubmit',
+          'maxScore', 'status', 'teacherIds', 'studentIds', 'createdBy',
+          'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'classId', 'className', 'levelId', 'sessionId', 'sessionLabel',
+          'lessonCode', 'lessonTitle', 'title', 'instructions', 'wordLimitHint',
+          'exampleText', 'taskType', 'submissionTypes', 'attachments',
+          'linkedQuizId', 'linkedQuizTitle', 'dueAt', 'dueTimeZone',
+          'visibleFrom', 'visibleFromIso', 'allowResubmit', 'maxScore',
+          'rubricType', 'rubricId', 'status', 'teacherIds', 'studentIds',
+          'guardianIds', 'assignedStudentIds', 'createdBy', 'createdByName',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.classId)
+        && isValidString(data.className, 1, 140)
+        && isValidId(data.levelId)
+        && isOptionalString(data, 'sessionId', 128)
+        && isOptionalString(data, 'sessionLabel', 140)
+        && isOptionalString(data, 'lessonCode', 64)
+        && isOptionalString(data, 'lessonTitle', 180)
+        && isValidString(data.title, 1, 180)
+        && isValidString(data.instructions, 1, 6000)
+        && isOptionalString(data, 'wordLimitHint', 120)
+        && isOptionalString(data, 'exampleText', 2000)
+        && data.taskType in ['writing', 'speaking', 'worksheet_pdf', 'link', 'quiz_linked']
+        && data.submissionTypes is list && data.submissionTypes.size() >= 1 && data.submissionTypes.size() <= 5
+        && data.attachments is list && data.attachments.size() <= 15
+        && isOptionalString(data, 'linkedQuizId', 128)
+        && isOptionalString(data, 'linkedQuizTitle', 180)
+        && isValidString(data.dueAt, 1, 40)
+        && isOptionalString(data, 'dueTimeZone', 64)
+        && (!('visibleFrom' in data) || data.visibleFrom == null || data.visibleFrom is timestamp)
+        && isOptionalString(data, 'visibleFromIso', 40)
+        && data.allowResubmit is bool
+        && data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 500
+        && (!('rubricType' in data) || data.rubricType in ['writing', 'speaking', 'none'])
+        && isOptionalString(data, 'rubricId', 128)
+        && data.status in ['draft', 'published']
+        && (data.status == 'published' || (data.studentIds.size() == 0 && (!('guardianIds' in data) || data.guardianIds.size() == 0)))
+        && isBoundedStringList(data.teacherIds, 10)
+        && isBoundedStringList(data.studentIds, 80)
+        && (!('guardianIds' in data) || isBoundedStringList(data.guardianIds, 80))
+        && (!('assignedStudentIds' in data) || isBoundedStringList(data.assignedStudentIds, 80))
+        && isValidId(data.createdBy)
+        && isValidString(data.createdByName, 1, 120)
+        && isValidString(data.createdAt, 1, 40)
+        && isValidString(data.updatedAt, 1, 40);
+    }
+
+    // /homework/{homeworkId} — Dedicated Homework assignments; students read only published, released, class/self-assigned homework
+    match /homework/{homeworkId} {
+      allow get: if isValidId(homeworkId) && isVerified() && (
+        isOwnerOrAdmin()
+        || (
+          isTeacher()
+          && (
+            request.auth.uid in existing().teacherIds
+            || (
+              exists(/databases/$(database)/documents/classes/$(existing().classId))
+              && request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.teacherIds
+            )
+          )
+        )
+        || (
+          existing().status == 'published'
+          && isVisibleNow(existing())
+          && isAssignedToStudent(existing())
+          && (
+            request.auth.uid in existing().studentIds
+            || ('guardianIds' in existing() && request.auth.uid in existing().guardianIds)
+            || (
+              exists(/databases/$(database)/documents/classes/$(existing().classId))
+              && request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
+            )
+          )
+        )
+      );
+      allow list: if isVerified() && (
+        isOwnerOrAdmin()
+        || (isTeacher() && request.auth.uid in resource.data.teacherIds)
+        || request.auth.uid in resource.data.studentIds
+        || ('guardianIds' in resource.data && request.auth.uid in resource.data.guardianIds)
+      );
+      allow create, update: if isOwner() || (isValidId(homeworkId) && isVerified() && isValidHomework(incoming()) && (
+        isOwnerOrAdmin()
+        || (
+          isTeacher()
+          && (
+            request.auth.uid in incoming().teacherIds
+            || (
+              exists(/databases/$(database)/documents/classes/$(incoming().classId))
+              && request.auth.uid in get(/databases/$(database)/documents/classes/$(incoming().classId)).data.teacherIds
+            )
+          )
+        )
+      ));
+      allow delete: if isValidId(homeworkId) && (
+        isOwnerOrAdmin()
+        || (isTeacher() && request.auth.uid in existing().teacherIds)
+      );
     }
   }
 }

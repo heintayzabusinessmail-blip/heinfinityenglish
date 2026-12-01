@@ -62,6 +62,7 @@ import {
   Invoice,
   LessonBlock,
   LessonItem,
+  HomeworkAssignment,
   Level,
   PaymentProof,
   PracticeUnitMessage,
@@ -87,9 +88,11 @@ import {
 import {
   attachStudentScreenshotToExistingPayment,
   createSubmission,
+  markSubmissionFeedbackRead,
   recordPracticeUnitProgress,
   recordStudentJoinAttendance,
   redeemJoinCode,
+  resubmitHomeworkSubmission,
   saveStudentMastery,
   submitDataDeletionRequest,
   submitPaymentProof,
@@ -97,6 +100,7 @@ import {
   toggleStudentLessonCompleted,
   updateOwnProfile,
   updateUserNickname,
+  uploadHomeworkFile,
 } from '../services/firestoreService';
 import {
   computeHonestAttendanceRate,
@@ -167,6 +171,7 @@ import { CommunicationWorkspace } from '../components/CommunicationWorkspace';
 import { GlobalSearchItem } from '../components/GlobalSearchModal';
 import { StudentPracticeHub } from '../components/StudentPracticeHub';
 import { StudentResultsPage } from '../components/StudentResultsPage';
+import { StudentHomeworkWorkspace } from '../components/StudentHomeworkWorkspace';
 import { computeStudentMasteryDoc } from '../utils/practiceHub';
 import {
   CountryTimeZoneSelector,
@@ -228,24 +233,49 @@ export const StudentPortal: React.FC = () => {
     : effectiveProfile?.uid || '';
 
   const [activeTab, setActiveTab] = useState<StudentTab>(() => {
+    const params = new URLSearchParams(location.search);
+    const tabParam = params.get('tab');
     if (location.pathname.startsWith('/app/practice')) return 'practice';
-    if (location.pathname.startsWith('/app/results')) return 'results';
+    if (location.pathname.startsWith('/app/results') || tabParam === 'results') return 'results';
+    if (
+      location.pathname.startsWith('/app/homework') ||
+      location.pathname.startsWith('/app/quizzes') ||
+      tabParam === 'work' ||
+      tabParam === 'homework' ||
+      tabParam === 'quizzes'
+    ) {
+      return 'work';
+    }
     return 'overview';
   });
 
   useEffect(() => {
-    if (location.pathname.startsWith('/app/practice') && activeTab !== 'practice') {
-      setActiveTab('practice');
-    } else if (location.pathname.startsWith('/app/results') && activeTab !== 'results') {
-      setActiveTab('results');
+    const params = new URLSearchParams(location.search);
+    const tabParam = params.get('tab');
+    if (
+      location.pathname.startsWith('/app/quizzes') ||
+      tabParam === 'work' ||
+      tabParam === 'homework' ||
+      tabParam === 'quizzes'
+    ) {
+      setActiveTab('work');
+      navigate('/app/homework', { replace: true });
+      return;
+    }
+    if (location.pathname.startsWith('/app/homework')) {
+      if (activeTab !== 'work') setActiveTab('work');
+    } else if (location.pathname.startsWith('/app/practice')) {
+      if (activeTab !== 'practice') setActiveTab('practice');
+    } else if (location.pathname.startsWith('/app/results') || tabParam === 'results') {
+      if (activeTab !== 'results') setActiveTab('results');
     } else if (
-      !location.pathname.startsWith('/app/practice') &&
-      !location.pathname.startsWith('/app/results') &&
-      (activeTab === 'practice' || activeTab === 'results')
+      activeTab === 'practice' ||
+      activeTab === 'results' ||
+      activeTab === 'work'
     ) {
       setActiveTab('overview');
     }
-  }, [location.pathname]);
+  }, [location.pathname, location.search]);
 
   const selectStudentTab = (tab: StudentTab) => {
     setActiveTab(tab);
@@ -253,10 +283,15 @@ export const StudentPortal: React.FC = () => {
       navigate('/app/practice');
     } else if (tab === 'results' && !location.pathname.startsWith('/app/results')) {
       navigate('/app/results');
+    } else if (tab === 'work' && !location.pathname.startsWith('/app/homework')) {
+      navigate('/app/homework');
     } else if (
       tab !== 'practice' &&
       tab !== 'results' &&
-      (location.pathname.startsWith('/app/practice') || location.pathname.startsWith('/app/results'))
+      tab !== 'work' &&
+      (location.pathname.startsWith('/app/practice') ||
+        location.pathname.startsWith('/app/results') ||
+        location.pathname.startsWith('/app/homework'))
     ) {
       navigate('/app');
     }
@@ -409,7 +444,8 @@ export const StudentPortal: React.FC = () => {
   );
   const [copiedRef, setCopiedRef] = useState(false);
 
-  // Homework / Writing / Speaking submission form state
+  // Dedicated Homework assignments (real data only from /homework)
+  const [homeworkList, setHomeworkList] = useState<HomeworkAssignment[]>([]);
   const [subType, setSubType] = useState<SubmissionAssessmentType>('Writing');
   const [subClassId, setSubClassId] = useState('');
   const [subTitle, setSubTitle] = useState('');
@@ -567,6 +603,17 @@ export const StudentPortal: React.FC = () => {
         query(collection(db, 'submissions'), where(fieldFilter, '==', uidToMatch)),
         (snap) => setSubmissions(snap.docs.map((d) => d.data() as Submission)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'homework'),
+          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
+        ),
+        (snap) => setHomeworkList(snap.docs.map((d) => d.data() as HomeworkAssignment)),
+        () => undefined
       )
     );
 
@@ -2272,6 +2319,17 @@ export const StudentPortal: React.FC = () => {
         },
       });
     }
+    for (const hw of homeworkList) {
+      if (hw.status !== 'published') continue;
+      items.push({
+        id: `s_hw_${hw.id}`,
+        category: 'Lesson',
+        title: hw.title,
+        subtitle: `${hw.className}${hw.lessonCode ? ` · ${hw.lessonCode}` : ''}`,
+        badge: t('nav.homework', 'Homework'),
+        onSelect: () => selectStudentTab('work'),
+      });
+    }
     for (const qz of quizzes) {
       items.push({
         id: `s_qz_${qz.id}`,
@@ -2279,7 +2337,7 @@ export const StudentPortal: React.FC = () => {
         title: qz.title,
         subtitle: `${qz.levelId} · ${qz.questions.length} questions`,
         badge: 'Quiz',
-        onSelect: () => setActiveTab('work'),
+        onSelect: () => selectStudentTab('practice'),
       });
     }
     for (const inv of invoices) {
@@ -2293,7 +2351,7 @@ export const StudentPortal: React.FC = () => {
       });
     }
     return items;
-  }, [classes, lessonItems, quizzes, invoices]);
+  }, [classes, lessonItems, homeworkList, quizzes, invoices]);
 
   const openMobileDrawerRef = useRef<(() => void) | null>(null);
 
@@ -2348,7 +2406,7 @@ export const StudentPortal: React.FC = () => {
         },
         {
           id: 'work',
-          label: t('nav.quizzes'),
+          label: t('nav.homework', 'Homework'),
           icon: <ClipboardList className="w-[18px] h-[18px]" />,
           active: activeTab === 'work',
           onClick: () => selectStudentTab('work'),
@@ -2518,7 +2576,7 @@ export const StudentPortal: React.FC = () => {
         };
       case 'work':
         return {
-          title: t('nav.quizzes'),
+          title: t('nav.homework', 'Homework'),
           summary: t('student.workSub'),
         };
       case 'grades':
@@ -4241,433 +4299,175 @@ export const StudentPortal: React.FC = () => {
           );
         })()}
 
-        {/* TAB 2B: QUIZZES & HOMEWORK (Phase 2 & Part 6A) */}
+        {/* TAB 2B: HOMEWORK ONLY (/app/homework) — Quizzes live strictly in Practice & Quizzes */}
         {activeTab === 'work' && (
-          <div className="space-y-6">
-            {/* Part 6A: Published 4-Skill Assessments & Multi-Section Tests */}
-            {(() => {
-              const stuClassIds = classes.map((c) => c.id);
-              const visibleAssessments = publishedStudioAssessments
-                .filter((a) =>
-                  isContentVisibleToStudent(a, targetStudentId, stuClassIds, myLevelIds)
-                )
-                .sort((a, b) => a.unitNumber - b.unitNumber || (a.order || 0) - (b.order || 0));
+          <StudentHomeworkWorkspace
+            studentId={targetStudentId}
+            studentName={displayName}
+            guardianUid={linkedStudent?.guardianUid || effectiveProfile?.guardianUid || ''}
+            isGuardian={isGuardian}
+            classes={classes}
+            homeworkList={homeworkList}
+            submissions={submissions}
+            quizzes={levelLockedQuizzes}
+            quizAttempts={quizAttempts}
+            userTimeZone={userTimeZone}
+            schoolTimeZone={schoolTimeZone}
+            onGoToPractice={() => selectStudentTab('practice')}
+            onOpenLinkedQuiz={(quizId) => {
+              const found =
+                levelLockedQuizzes.find((q) => q.id === quizId) ||
+                quizzes.find((q) => q.id === quizId);
+              if (found) {
+                if (softLock.locked) {
+                  setPaymentBanner(
+                    'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.'
+                  );
+                  return;
+                }
+                setActiveQuiz(stripQuizKeysForStudent(found));
+              } else {
+                selectStudentTab('practice');
+              }
+            }}
+            onUploadFile={async ({ classId, homeworkId, studentId: sid, file }) => {
+              return uploadHomeworkFile({
+                scope: 'submission',
+                classId,
+                homeworkId,
+                studentId: sid,
+                file,
+              });
+            }}
+            onSubmitHomework={async ({
+              homework,
+              cohort,
+              existingSubmission,
+              contentText,
+              wordCount,
+              linkUrl,
+              attachmentUrl,
+              attachmentName,
+              attachmentMime,
+              isLate,
+            }) => {
+              if (!effectiveProfile) return;
+              if (useLocalDemo) {
+                const now = new Date().toISOString();
+                if (existingSubmission) {
+                  setDemoData((prev) => ({
+                    ...prev,
+                    submissions: prev.submissions.map((s) =>
+                      s.id === existingSubmission.id
+                        ? {
+                            ...s,
+                            contentText,
+                            wordCount,
+                            linkUrl,
+                            attachmentUrl,
+                            attachmentName,
+                            attachmentMime,
+                            isLate,
+                            submittedAt: now,
+                            resubmittedAt: now,
+                          }
+                        : s
+                    ),
+                  }));
+                } else {
+                  const newSub: Submission = {
+                    id: `sub_hw_${Date.now()}`,
+                    homeworkId: homework.id,
+                    studentId: targetStudentId,
+                    studentName: displayName,
+                    guardianUid: linkedStudent?.guardianUid || effectiveProfile.guardianUid || '',
+                    classId: cohort.id,
+                    className: cohort.name,
+                    levelId: cohort.levelId,
+                    teacherIds: cohort.teacherIds || [],
+                    assessmentType:
+                      homework.taskType === 'speaking'
+                        ? 'Speaking'
+                        : homework.taskType === 'writing'
+                          ? 'Writing'
+                          : 'Homework',
+                    title: homework.title,
+                    lessonCode: homework.lessonCode,
+                    contentText,
+                    wordCount,
+                    linkUrl,
+                    attachmentUrl,
+                    attachmentName,
+                    attachmentMime,
+                    isLate,
+                    status: 'Submitted',
+                    rubricType: homework.rubricType || 'none',
+                    maxScore: homework.maxScore || 20,
+                    submittedAt: now,
+                  };
+                  setDemoData((prev) => ({
+                    ...prev,
+                    submissions: [newSub, ...prev.submissions],
+                  }));
+                }
+                return;
+              }
 
-              if (visibleAssessments.length === 0) return null;
-              return (
-                <div className="hq-card p-5 sm:p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
-                        4-Skill Assessments &amp; Progress Tests
-                      </p>
-                      <h2 className="text-xl font-semibold">
-                        Assigned Tests &amp; Skill Tasks ({visibleAssessments.length})
-                      </h2>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    {visibleAssessments.map((asm) => {
-                      const myAttempts = quizAttempts.filter((a) => a.quizId === asm.id);
-                      const bestPct = myAttempts.length
-                        ? Math.max(...myAttempts.map((a) => a.scorePct))
-                        : null;
-                      const attemptsExhausted =
-                        (asm.attemptsAllowed || 0) > 0 && myAttempts.length >= asm.attemptsAllowed;
-                      const prereq = checkPrerequisiteMet(
-                        asm,
-                        targetStudentId,
-                        quizAttempts,
-                        submissions,
-                        viewedStudioLessonIds
-                      );
-                      const closed = isItemClosedForStudent(asm.closeAt);
-
-                      return (
-                        <div
-                          key={asm.id}
-                          className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] p-4 flex flex-col justify-between gap-3"
-                        >
-                          <div className="space-y-1.5">
-                            <div className="text-[11px] font-medium text-[#8A1F31] dark:text-[#FF8FA3]">
-                              {asm.levelId} · Unit {asm.unitNumber} · {asm.sections.length} section
-                              {asm.sections.length !== 1 ? 's' : ''} · {asm.totalPoints} pts
-                              {asm.totalTimerMinutes > 0 ? ` · ${asm.totalTimerMinutes} min` : ''}
-                              {asm.examMode ? ' · Exam Mode' : ''}
-                              {asm.differentiationGroup ? ` · ${asm.differentiationGroup}` : ''}
-                            </div>
-                            <h3 className="font-semibold text-sm sm:text-base">{asm.title}</h3>
-                            {asm.instructions && (
-                              <p className="text-xs text-[#6E6468] dark:text-neutral-400">
-                                {asm.instructions}
-                              </p>
-                            )}
-                            {!prereq.unlocked && prereq.reason && (
-                              <p className="text-xs text-[#9A5B13] font-medium">
-                                Locked: {prereq.reason}
-                              </p>
-                            )}
-                            {(asm.releaseAt || asm.dueAt || asm.closeAt) && !closed && (() => {
-                              const dlOpen = formatDeadlineInTimeZone(
-                                asm.releaseAt,
-                                userTimeZone,
-                                schoolTimeZone
-                              );
-                              const dlDue = formatDeadlineInTimeZone(
-                                asm.dueAt,
-                                userTimeZone,
-                                schoolTimeZone
-                              );
-                              const dlClose = formatDeadlineInTimeZone(
-                                asm.closeAt,
-                                userTimeZone,
-                                schoolTimeZone
-                              );
-                              const parts = [
-                                dlOpen ? `Opens ${dlOpen.localLabel}` : '',
-                                dlDue ? `Due ${dlDue.localLabel}` : '',
-                                dlClose ? `Closes ${dlClose.localLabel}` : '',
-                              ].filter(Boolean);
-                              if (parts.length === 0) return null;
-                              return (
-                                <p className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
-                                  {parts.join(' · ')}
-                                </p>
-                              );
-                            })()}
-                            {closed && (
-                              <p className="text-xs text-[#C4342D] font-medium">
-                                Closed (
-                                {formatDeadlineInTimeZone(
-                                  asm.closeAt,
-                                  userTimeZone,
-                                  schoolTimeZone
-                                )?.localLabel || asm.closeAt?.replace('T', ' ')}
-                                )
-                              </p>
-                            )}
-                            {bestPct !== null && (
-                              <div className="text-xs font-semibold text-[#1E633D] dark:text-[#7BE0A8]">
-                                Best recorded score: {bestPct}%
-                              </div>
-                            )}
-                          </div>
-                          <div>
-                            <button
-                              type="button"
-                              disabled={
-                                softLock.locked ||
-                                isGuardian ||
-                                attemptsExhausted ||
-                                !prereq.unlocked ||
-                                closed
-                              }
-                              onClick={() => setActiveStudioAssessment(asm)}
-                              className="hq-btn-primary text-xs disabled:opacity-50"
-                            >
-                              <Play className="w-3.5 h-3.5" />
-                              {!prereq.unlocked
-                                ? 'Locked'
-                                : closed
-                                  ? 'Closed'
-                                  : attemptsExhausted
-                                    ? 'Attempt limit reached'
-                                    : asm.examMode
-                                      ? 'Start timed test'
-                                      : 'Start assessment'}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* Built-in Auto-Graded Quizzes */}
-            <div className="hq-card p-5 sm:p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
-                    Instant Auto-Marked Quizzes
-                  </p>
-                  <h2 className="text-xl font-semibold">Available Quizzes ({availableQuizzes.length})</h2>
-                </div>
-                <StatusChip label="Feeds Continuous Work" tone="gold" />
-              </div>
-
-              {softLock.locked && (
-                <div className="rounded-xl border border-[#C4342D]/40 bg-[#C4342D]/10 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2 font-bold text-[#9E1F19] dark:text-[#FF948E]">
-                    <Lock className="w-4 h-4 shrink-0" />
-                    <span>
-                      Quizzes are temporarily locked due to an overdue invoice. Your lessons stay open — upload payment proof to unlock quizzes.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('invoices')}
-                    className="hq-btn-primary text-xs"
-                  >
-                    Pay Overdue Invoice
-                  </button>
-                </div>
-              )}
-
-              {availableQuizzes.length === 0 ? (
-                <p className="text-sm text-[#6E6468] dark:text-neutral-400">
-                  No quizzes published for your level yet.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  {availableQuizzes.map((qz) => {
-                    const myAttempts = quizAttempts.filter((a) => a.quizId === qz.id);
-                    const bestPct = myAttempts.length
-                      ? Math.max(...myAttempts.map((a) => a.scorePct))
-                      : null;
-                    return (
-                      <div
-                        key={qz.id}
-                        className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF2EC]/50 dark:bg-[#181417] p-4 flex flex-col justify-between gap-3"
-                      >
-                        <div className="space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <StatusChip label={qz.levelId} tone="crimson" />
-                            <StatusChip label={`Unit ${qz.unitNumber}`} tone="neutral" />
-                            <StatusChip label={`${qz.questions.length} Qs`} tone="gold" />
-                            {bestPct !== null && (
-                              <StatusChip
-                                label={`Best ${bestPct}%`}
-                                tone={bestPct >= 80 ? 'success' : bestPct >= 60 ? 'warning' : 'danger'}
-                              />
-                            )}
-                          </div>
-                          <h3 className="font-semibold text-sm sm:text-base">{qz.title}</h3>
-                          {qz.instructions && (
-                            <p className="text-xs text-[#6E6468] dark:text-neutral-400">
-                              {qz.instructions}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex items-center justify-between pt-2 border-t border-[#EFE5E3] dark:border-[#2E272B]">
-                          <span className="text-xs text-[#6E6468] dark:text-neutral-400">
-                            {myAttempts.length} attempt{myAttempts.length !== 1 ? 's' : ''}
-                          </span>
-                          {!isGuardian &&
-                            (softLock.locked ? (
-                              <button
-                                type="button"
-                                onClick={() => setActiveTab('invoices')}
-                                className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl bg-[#C4342D]/15 text-[#9E1F19] dark:text-[#FF948E] border border-[#C4342D] text-xs font-bold cursor-pointer"
-                              >
-                                <Lock className="w-3.5 h-3.5" />
-                                Locked (Overdue)
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setActiveQuiz(qz)}
-                                className="hq-btn-primary text-xs"
-                              >
-                                {myAttempts.length > 0 ? 'Retake Quiz' : 'Start Quiz'}
-                              </button>
-                            ))}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Submit Writing / Speaking / Homework */}
-            {!isGuardian && (
-              <form onSubmit={handleCreateSubmission} className="hq-card p-5 sm:p-6 space-y-4">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
-                    Teacher Marking Queue
-                  </p>
-                  <h2 className="text-xl font-semibold">
-                    Submit Writing, Speaking, or Homework
-                  </h2>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold mb-1">Task Type</label>
-                    <select
-                      value={subType}
-                      onChange={(e) => setSubType(e.target.value as SubmissionAssessmentType)}
-                      className="hq-input text-xs"
-                    >
-                      <option value="Writing">Writing (20-pt Rubric)</option>
-                      <option value="Speaking">Speaking Voice/Video (20-pt Rubric)</option>
-                      <option value="Weekly Reflection">Weekly Reflection</option>
-                      <option value="Weekly Assignment">Weekly Assignment</option>
-                      <option value="Homework">Homework</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold mb-1">Class</label>
-                    <select
-                      value={subClassId || activeClass?.id || ''}
-                      onChange={(e) => setSubClassId(e.target.value)}
-                      className="hq-input text-xs"
-                    >
-                      {classes.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.levelId} · {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold mb-1">Title / Prompt</label>
-                    <input
-                      type="text"
-                      required
-                      value={subTitle}
-                      onChange={(e) => setSubTitle(e.target.value)}
-                      placeholder={
-                        subType === 'Speaking'
-                          ? 'e.g. Unit 4 Voice Note — My Future Plans'
-                          : 'e.g. Unit 4 Essay — Online Learning'
-                      }
-                      className="hq-input text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-bold flex items-center gap-1.5">
-                      {subType === 'Speaking' ? (
-                        <>
-                          <Mic className="w-3.5 h-3.5 text-[#8A1F31]" />
-                          Speaking Notes / Transcript (Optional)
-                        </>
-                      ) : (
-                        <>
-                          <PenTool className="w-3.5 h-3.5 text-[#8A1F31]" />
-                          Write Your Response Here
-                        </>
-                      )}
-                    </label>
-                    <span className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F] tabular-nums">
-                      {countWords(subText)} words
-                    </span>
-                  </div>
-                  <textarea
-                    rows={5}
-                    value={subText}
-                    onChange={(e) => setSubText(e.target.value)}
-                    placeholder={
-                      subType === 'Speaking'
-                        ? 'Add any speaking notes or questions for Teacher Hein...'
-                        : 'Type your essay, paragraph, or weekly reflection directly here...'
-                    }
-                    className="hq-input text-sm leading-relaxed"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold mb-1">
-                    {subType === 'Speaking'
-                      ? 'Voice Note / Video Link (Google Drive, Vocaroo, Loom, Telegram)'
-                      : 'Or Paste a Google Doc / Drive Link (Optional)'}
-                  </label>
-                  <input
-                    type="url"
-                    value={subLink}
-                    onChange={(e) => setSubLink(e.target.value)}
-                    placeholder="https://drive.google.com/..."
-                    className="hq-input text-xs"
-                  />
-                </div>
-
-                {workStatusMsg && (
-                  <div className="rounded-xl border border-[#2E8B57] bg-[#2E8B57]/12 px-4 py-2.5 text-xs font-bold text-[#1E633D] dark:text-[#7BE0A8]">
-                    {workStatusMsg}
-                  </div>
-                )}
-
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={submittingWork}
-                    className="hq-btn-primary disabled:opacity-50"
-                  >
-                    <Send className="w-4 h-4" />
-                    {submittingWork ? 'Submitting...' : 'Submit to Teacher'}
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {/* My Submissions & Approved Feedback */}
-            <div className="hq-card p-5 sm:p-6 space-y-4">
-              <h2 className="text-lg font-semibold">
-                My Submissions &amp; Teacher Feedback ({submissions.length})
-              </h2>
-              {submissions.length === 0 ? (
-                <p className="text-sm text-[#6E6468] dark:text-neutral-400">
-                  No writing or speaking submissions yet.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {[...submissions]
-                    .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
-                    .map((sub) => (
-                      <div
-                        key={sub.id}
-                        className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] p-4 space-y-2.5 bg-white dark:bg-[#1F1A1D]"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <StatusChip label={sub.assessmentType} tone="crimson" />
-                            <StatusChip label={sub.className} tone="neutral" />
-                            <span className="font-semibold text-sm">{sub.title}</span>
-                          </div>
-                          <StatusChip
-                            label={
-                              sub.status === 'Graded'
-                                ? `Marked: ${sub.score}/${sub.maxScore}`
-                                : 'In Marking Queue'
-                            }
-                            tone={sub.status === 'Graded' ? 'success' : 'warning'}
-                          />
-                        </div>
-                        <p className="text-xs text-[#6E6468] dark:text-neutral-400">
-                          Submitted {formatMyanmarDateTime(sub.submittedAt)}
-                          {sub.wordCount ? ` · ${sub.wordCount} words` : ''}
-                        </p>
-                        {sub.status === 'Graded' && sub.approvedFeedback && (
-                          <div className="rounded-xl border border-[#2E8B57]/50 bg-[#2E8B57]/10 p-3.5 text-xs sm:text-sm space-y-1.5">
-                            <p className="font-semibold text-[#1E633D] dark:text-[#7BE0A8]">
-                              Teacher Approved Feedback:
-                            </p>
-                            <p className="leading-relaxed">{sub.approvedFeedback}</p>
-                            {sub.rubricScores && Object.keys(sub.rubricScores).length > 0 && (
-                              <div className="flex flex-wrap gap-2 pt-1">
-                                {Object.entries(sub.rubricScores).map(([k, v]) => (
-                                  <span
-                                    key={k}
-                                    className="px-2.5 py-0.5 rounded-full bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] text-[11px] font-bold capitalize"
-                                  >
-                                    {k}: {v}/5
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                </div>
-              )}
-            </div>
-          </div>
+              if (existingSubmission) {
+                await resubmitHomeworkSubmission({
+                  submissionId: existingSubmission.id,
+                  contentText,
+                  wordCount,
+                  linkUrl,
+                  attachmentUrl,
+                  attachmentName,
+                  attachmentMime,
+                  isLate,
+                });
+              } else {
+                await createSubmission({
+                  homeworkId: homework.id,
+                  studentId: effectiveProfile.uid,
+                  studentName: effectiveProfile.displayName,
+                  guardianUid: effectiveProfile.guardianUid || '',
+                  classId: cohort.id,
+                  className: cohort.name,
+                  levelId: cohort.levelId,
+                  teacherIds: cohort.teacherIds || [],
+                  assessmentType:
+                    homework.taskType === 'speaking'
+                      ? 'Speaking'
+                      : homework.taskType === 'writing'
+                        ? 'Writing'
+                        : 'Homework',
+                  title: homework.title,
+                  lessonCode: homework.lessonCode,
+                  contentText,
+                  wordCount,
+                  linkUrl,
+                  attachmentUrl,
+                  attachmentName,
+                  attachmentMime,
+                  isLate,
+                  rubricType: homework.rubricType || 'none',
+                  maxScore: homework.maxScore || 20,
+                });
+              }
+            }}
+            onMarkFeedbackRead={async (submissionId) => {
+              if (useLocalDemo) {
+                const now = new Date().toISOString();
+                setDemoData((prev) => ({
+                  ...prev,
+                  submissions: prev.submissions.map((s) =>
+                    s.id === submissionId ? { ...s, feedbackReadAt: now } : s
+                  ),
+                }));
+                return;
+              }
+              await markSubmissionFeedbackRead(submissionId);
+            }}
+          />
         )}
 
         {/* TAB 2C: GRADES, REPORT CARD & CERTIFICATE (Phase 2) */}

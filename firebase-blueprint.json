@@ -1398,6 +1398,51 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "lessonId", "notes", "teacherIds", "updatedByUid", "updatedByName", "updatedAt"]
+    },
+    "HomeworkAssignment": {
+      "title": "HomeworkAssignment",
+      "description": "Teacher-set class homework assignment with instructions, attachments, deadlines, visibleFrom scheduling, and optional assignedStudentIds.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "className": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "levelId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "sessionLabel": { "type": "string", "maxLength": 140 },
+        "lessonCode": { "type": "string", "maxLength": 64 },
+        "lessonTitle": { "type": "string", "maxLength": 180 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "instructions": { "type": "string", "minLength": 1, "maxLength": 6000 },
+        "wordLimitHint": { "type": "string", "maxLength": 120 },
+        "exampleText": { "type": "string", "maxLength": 2000 },
+        "taskType": { "type": "string", "enum": ["writing", "speaking", "worksheet_pdf", "link", "quiz_linked"] },
+        "submissionTypes": { "type": "array" },
+        "attachments": { "type": "array" },
+        "linkedQuizId": { "type": "string", "maxLength": 128 },
+        "linkedQuizTitle": { "type": "string", "maxLength": 180 },
+        "dueAt": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "dueTimeZone": { "type": "string", "maxLength": 64 },
+        "visibleFromIso": { "type": "string", "maxLength": 40 },
+        "allowResubmit": { "type": "boolean" },
+        "maxScore": { "type": "number" },
+        "rubricType": { "type": "string", "enum": ["writing", "speaking", "none"] },
+        "rubricId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "teacherIds": { "type": "array" },
+        "studentIds": { "type": "array" },
+        "guardianIds": { "type": "array" },
+        "assignedStudentIds": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "classId", "className", "levelId", "title", "instructions", "taskType",
+        "submissionTypes", "attachments", "dueAt", "allowResubmit", "maxScore", "status",
+        "teacherIds", "studentIds", "createdBy", "createdByName", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1624,6 +1669,10 @@
     "/lessonTeacherNotes/{noteDocId}": {
       "schema": { "$ref": "#/entities/LessonTeacherNote" },
       "description": "Staff-only teacher notes for master or class lessons. Strictly staff-only; students DENIED."
+    },
+    "/homework/{homeworkId}": {
+      "schema": { "$ref": "#/entities/HomeworkAssignment" },
+      "description": "Teacher-set class homework assignments with clear instructions, attachments, deadlines, visibleFrom scheduling, and optional assignedStudentIds. Students read only published, released homework for their class/themselves; teachers manage their classes' homework; Owner manages all."
     }
   }
 }

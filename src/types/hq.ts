@@ -756,8 +756,62 @@ export type SubmissionAssessmentType =
   | 'Homework'
   | 'Short Answer';
 
+export type HomeworkTaskType =
+  | 'writing'
+  | 'speaking'
+  | 'worksheet_pdf'
+  | 'link'
+  | 'quiz_linked';
+
+export type HomeworkSubmissionMethod = 'text' | 'file' | 'audio' | 'link' | 'quiz';
+
+export interface HomeworkAttachment {
+  id: string;
+  title: string;
+  kind: 'pdf' | 'slides' | 'audio' | 'video' | 'link' | 'file';
+  url: string;
+}
+
+export interface HomeworkAssignment {
+  id: string;
+  classId: string;
+  className: string;
+  levelId: string;
+  sessionId?: string;
+  sessionLabel?: string;
+  lessonCode?: string;
+  lessonTitle?: string;
+  title: string;
+  instructions: string;
+  wordLimitHint?: string;
+  exampleText?: string;
+  taskType: HomeworkTaskType;
+  submissionTypes: HomeworkSubmissionMethod[];
+  attachments: HomeworkAttachment[];
+  linkedQuizId?: string;
+  linkedQuizTitle?: string;
+  dueAt: string;
+  dueTimeZone?: string;
+  visibleFrom?: unknown;
+  visibleFromIso?: string;
+  allowResubmit: boolean;
+  maxScore: number;
+  rubricType?: 'writing' | 'speaking' | 'none';
+  rubricId?: string;
+  status: 'draft' | 'published';
+  teacherIds: string[];
+  studentIds: string[];
+  guardianIds?: string[];
+  assignedStudentIds?: string[];
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Submission {
   id: string;
+  homeworkId?: string;
   studentId: string;
   studentName: string;
   guardianUid?: string;
@@ -777,13 +831,22 @@ export interface Submission {
   content?: string;
   wordCount?: number;
   linkUrl?: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentMime?: string;
   status: 'Submitted' | 'Graded';
   rubricType?: 'writing' | 'speaking' | 'none';
   rubricScores?: Record<string, number>;
   score?: number;
+  scorePct?: number;
   maxScore: number;
   approvedFeedback?: string;
   feedback?: string;
+  corrections?: string;
+  audioFeedbackUrl?: string;
+  feedbackReadAt?: string;
+  resubmittedAt?: string;
+  isLate?: boolean;
   aiDraftScore?: number;
   aiDraftRubricScores?: Record<string, number>;
   aiDraftFeedback?: string;

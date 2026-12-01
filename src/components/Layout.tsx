@@ -128,7 +128,7 @@ function getDefaultHelpForPath(pathname: string): PageHelpConfig {
         },
         {
           heading: 'Mobile friendly',
-          body: 'On your phone, use the bottom bar to switch between Today, Classes, Marking, and Quizzes with one tap.',
+          body: 'On your phone, use the bottom bar to switch between Today, Classes, Marking, and Homework with one tap.',
         },
       ],
     };
@@ -137,15 +137,15 @@ function getDefaultHelpForPath(pathname: string): PageHelpConfig {
     return {
       pageTitle: 'Student Home',
       summary:
-        'Join your live classes, open lessons and quizzes, check your scores, and upload your KBZPay or WavePay payment slip.',
+        'Join your live classes, open lessons, complete homework, practise quizzes, check your scores, and upload your KBZPay or WavePay payment slip.',
       steps: [
         {
           heading: 'Join your live class',
           body: 'Tap "Join live class" on your Home page. Your attendance is marked automatically.',
         },
         {
-          heading: 'Do quizzes and homework',
-          body: 'Open Quizzes & homework to take short quizzes or send your writing and speaking work to your teacher.',
+          heading: 'Do your homework & practice quizzes',
+          body: 'Open Homework to read What to do, submit your work, and read teacher feedback. Visit Practice & Quizzes for auto-marked lesson quizzes.',
         },
         {
           heading: 'Pay fees and get receipts',

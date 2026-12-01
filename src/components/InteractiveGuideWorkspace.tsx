@@ -222,8 +222,52 @@ export const DEFAULT_ROLE_GUIDES: Record<GuidePortalRole, GuideStepConfig[]> = {
       tipMy: 'အတန်းပြီးတိုင်း ၁၀ မိနစ်ခန့် လေ့ကျင့်ပေးခြင်းဖြင့် အင်္ဂလိပ်စာ စွမ်းရည် သိသာစွာ တိုးတက်လာပါမည်။',
     },
     {
-      id: 'stu_step_5',
+      id: 'stu_step_homework',
       order: 5,
+      iconName: 'ClipboardCheck',
+      estimatedMinutes: 1,
+      tabNameEn: 'Homework',
+      tabNameMy: 'အိမ်စာ',
+      titleEn: 'How homework works',
+      titleMy: 'အိမ်စာ လုပ်ဆောင်ပုံနှင့် ပေးပို့ပုံ',
+      descriptionEn:
+        '1) Open the homework. 2) Read What to do. 3) Do the task. 4) Submit before the due time. 5) Read your teacher\'s feedback.',
+      descriptionMy:
+        '၁) အိမ်စာကို ဖွင့်ပါ။ ၂) လုပ်ဆောင်ရန် (What to do) ကို ဖတ်ပါ။ ၃) အိမ်စာကို လုပ်ဆောင်ပါ။ ၄) သတ်မှတ်ချိန်မတိုင်မီ ပေးပို့ပါ။ ၅) ဆရာ့အကြံပြုချက်ကို ဖတ်ရှုပါ။',
+      openButtonLabelEn: 'Open Homework →',
+      openButtonLabelMy: 'အိမ်စာ စာမျက်နှာ ဖွင့်ရန် →',
+      targetTab: 'work',
+      spotlightId: 'student-homework-workspace',
+      spotlightTextEn:
+        'See all homework from your class here (To do, Submitted, Marked, Overdue). Open any task to read What to do and submit your answer, photo, PDF, voice recording, or link.',
+      spotlightTextMy:
+        'သင့်အတန်းမှ အိမ်စာအားလုံးကို ဤနေရာတွင် ကြည့်ရှုနိုင်ပြီး လုပ်ဆောင်ရန်ညွှန်ကြားချက်ကို ဖတ်၍ စာသား၊ ဓာတ်ပုံ၊ PDF၊ အသံဖိုင် သို့မဟုတ် လင့်ခ်ဖြင့် ပေးပို့နိုင်ပါသည်။',
+      miniCards: [
+        {
+          titleEn: '1–2) Open & read What to do',
+          titleMy: '၁–၂) အိမ်စာဖွင့်ပြီး ညွှန်ကြားချက်ဖတ်ပါ',
+          descEn: 'Check the steps, word limit, example answer, attached materials, and due time in your time zone.',
+          descMy: 'လုပ်ဆောင်ရမည့် အဆင့်များ၊ စကားလုံးကန့်သတ်ချက်၊ နမူနာအဖြေ၊ ပူးတွဲဖိုင်များနှင့် နောက်ဆုံးပေးပို့ရမည့်အချိန်ကို စစ်ဆေးပါ။',
+        },
+        {
+          titleEn: '3–4) Do the task & submit on time',
+          titleMy: '၃–၄) လုပ်ဆောင်ပြီး အချိန်မီ ပေးပို့ပါ',
+          descEn: 'Type your answer, upload a photo/PDF/audio, record your voice, or paste a link. Re-submit until due time if allowed.',
+          descMy: 'အဖြေရိုက်ထည့်ခြင်း၊ ဓာတ်ပုံ/PDF/အသံဖိုင် တင်ခြင်း သို့မဟုတ် လင့်ခ်ထည့်ခြင်းဖြင့် ပေးပို့ပါ။ ခွင့်ပြုထားပါက သတ်မှတ်ချိန်မတိုင်မီ ပြန်လည်ပြင်ဆင် ပေးပို့နိုင်ပါသည်။',
+        },
+        {
+          titleEn: '5) Read your teacher\'s feedback',
+          titleMy: '၅) ဆရာ့အကြံပြုချက်ကို ဖတ်ရှုပါ',
+          descEn: 'Open marked homework to see your score, rubric, corrections, and teacher comments, then tap Mark as read.',
+          descMy: 'အမှတ်ခြစ်ပြီးသော အိမ်စာတွင် ရမှတ်၊ ပြင်ဆင်ချက်များနှင့် ဆရာ့မှတ်ချက်ကို ဖတ်ရှုပြီး ဖတ်ပြီးကြောင်း မှတ်သားပါ။',
+        },
+      ],
+      tipEn: 'Looking for auto-marked lesson quizzes? Open Practice & Quizzes from the sidebar.',
+      tipMy: 'အလိုအလျောက် အမှတ်ခြစ်ပေးသော Quiz များကို ရှာနေပါက ဘေးဘားရှိ လေ့ကျင့်ခန်းနှင့် Quiz များ (Practice & Quizzes) သို့ သွားပါ။',
+    },
+    {
+      id: 'stu_step_5',
+      order: 6,
       iconName: 'Award',
       estimatedMinutes: 1,
       tabNameEn: 'Results & feedback',
@@ -267,7 +311,7 @@ export const DEFAULT_ROLE_GUIDES: Record<GuidePortalRole, GuideStepConfig[]> = {
     },
     {
       id: 'stu_step_6',
-      order: 6,
+      order: 7,
       iconName: 'CreditCard',
       estimatedMinutes: 1,
       tabNameEn: 'Fees & receipts',
@@ -488,8 +532,52 @@ export const DEFAULT_ROLE_GUIDES: Record<GuidePortalRole, GuideStepConfig[]> = {
       tipMy: 'ကျောင်းသားများ သင်ယူထားသည်များ မမေ့မီ အတန်းပြီးချင်း လေ့ကျင့်ခန်း တာဝန်ပေးပါ။',
     },
     {
-      id: 'tch_step_5',
+      id: 'tch_step_homework',
       order: 5,
+      iconName: 'ClipboardCheck',
+      estimatedMinutes: 1,
+      tabNameEn: 'Homework',
+      tabNameMy: 'အိမ်စာ',
+      titleEn: 'How to set homework',
+      titleMy: 'အိမ်စာ သတ်မှတ်ခြင်းနှင့် အမှတ်ခြစ်ခြင်း',
+      descriptionEn:
+        '1) Choose class and lesson. 2) Write clear steps. 3) Add materials. 4) Set deadline. 5) Publish. 6) Mark and give feedback.',
+      descriptionMy:
+        '၁) အတန်းနှင့် သင်ခန်းစာ ရွေးပါ။ ၂) ရှင်းလင်းသော အဆင့်များ ရေးပါ။ ၃) သင်ထောက်ကူဖိုင်များ ထည့်ပါ။ ၄) နောက်ဆုံးရက် သတ်မှတ်ပါ။ ၅) ထုတ်ဝေပါ။ ၆) အမှတ်ခြစ်ပြီး မှတ်ချက်ပေးပါ။',
+      openButtonLabelEn: 'Open Homework →',
+      openButtonLabelMy: 'အိမ်စာ စာမျက်နှာ ဖွင့်ရန် →',
+      targetTab: 'homework',
+      spotlightId: 'teacher-homework-workspace',
+      spotlightTextEn:
+        'Create class homework with clear What to do steps, track who submitted, remind students who haven\'t submitted, and return marked feedback.',
+      spotlightTextMy:
+        'အတန်းအိမ်စာများ ဖန်တီးခြင်း၊ ပေးပို့ပြီးသူ/မပေးပို့သေးသူ စစ်ဆေးခြင်း၊ သတိပေးစာပို့ခြင်းနှင့် အမှတ်ခြစ်၍ ပြန်လည်ပေးပို့ခြင်းများကို ဤနေရာတွင် ပြုလုပ်ပါ။',
+      miniCards: [
+        {
+          titleEn: '1–3) Class, clear steps & materials',
+          titleMy: '၁–၃) အတန်း၊ ညွှန်ကြားချက်နှင့် ဖိုင်များ',
+          descEn: 'Choose the class, lesson/session, or specific students, write clear What to do steps, and attach PDFs, slides, audio, or a linked quiz.',
+          descMy: 'အတန်း၊ သင်ခန်းစာ သို့မဟုတ် သီးသန့်ကျောင်းသားများကို ရွေးပြီး လုပ်ဆောင်ရမည့် အဆင့်များနှင့် ပူးတွဲဖိုင်များ ထည့်သွင်းပါ။',
+        },
+        {
+          titleEn: '4–5) Set deadline & publish',
+          titleMy: '၄–၅) နောက်ဆုံးချိန် သတ်မှတ်ပြီး ထုတ်ဝေပါ',
+          descEn: 'Set the due date/time, optional release date, and re-submit rules. Published homework appears live in the Student Portal.',
+          descMy: 'နောက်ဆုံးပေးပို့ရမည့် ရက်စွဲ/အချိန်နှင့် ပြန်လည်ပေးပို့ခွင့်ကို သတ်မှတ်ပြီး ထုတ်ဝေလိုက်ပါက ကျောင်းသားပေါ်တယ်တွင် ချက်ချင်း ပေါ်လာပါမည်။',
+        },
+        {
+          titleEn: '6) Remind, mark & return feedback',
+          titleMy: '၆) သတိပေးပြီး အမှတ်ခြစ် ပြန်ပို့ပါ',
+          descEn: 'Send one-tap reminders to students who haven\'t submitted, then score, add comments or voice feedback, and return to the student.',
+          descMy: 'မပေးပို့သေးသူများထံ သတိပေးစာ ပို့နိုင်ပြီး ပေးပို့လာသော အိမ်စာများကို အမှတ်ပေးကာ စာသား သို့မဟုတ် အသံမှတ်ချက်ဖြင့် ပြန်လည်ပေးပို့ပါ။',
+        },
+      ],
+      tipEn: 'Quizzes stay managed in Content Studio — you can still link any quiz here as a homework task.',
+      tipMy: 'Quiz များကို Content Studio တွင်သာ စီမံခန့်ခွဲပြီး လိုအပ်ပါက ဤနေရာတွင် အိမ်စာအဖြစ် ချိတ်ဆက်ပေးနိုင်ပါသည်။',
+    },
+    {
+      id: 'tch_step_5',
+      order: 6,
       iconName: 'FileCheck',
       estimatedMinutes: 1,
       tabNameEn: 'Marking Queue',
@@ -533,7 +621,7 @@ export const DEFAULT_ROLE_GUIDES: Record<GuidePortalRole, GuideStepConfig[]> = {
     },
     {
       id: 'tch_step_6',
-      order: 6,
+      order: 7,
       iconName: 'Users',
       estimatedMinutes: 1,
       tabNameEn: 'My students',

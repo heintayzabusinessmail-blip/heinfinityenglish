@@ -72,6 +72,7 @@ import {
   LessonTemplateDoc,
   ContentApprovalDoc,
   ImportJobDoc,
+  HomeworkAssignment,
   QuestionBankItem,
   QuizAttempt,
   ReusableRubric,
@@ -117,6 +118,10 @@ import {
   assignLessonOrTopicToSession,
   saveClassLesson,
   syncLessonItemToClassLessons,
+  saveHomeworkAssignment,
+  deleteHomeworkAssignment,
+  sendHomeworkReminder,
+  uploadHomeworkFile,
 } from '../services/firestoreService';
 import {
   computeAttendanceRate,
@@ -165,6 +170,7 @@ import {
 } from '../components/InteractiveGuideWorkspace';
 import { StudentActivityMonitorWorkspace } from '../components/StudentActivityMonitorWorkspace';
 import { MaterialInventorySyncModal } from '../components/MaterialInventorySyncModal';
+import { StaffHomeworkWorkspace } from '../components/StaffHomeworkWorkspace';
 
 type TeacherTab =
   | 'guide'
@@ -176,6 +182,7 @@ type TeacherTab =
   | 'comms'
   | 'marking'
   | 'gradebook'
+  | 'homework'
   | 'quizzes'
   | 'classes'
   | 'lessons'
@@ -203,24 +210,47 @@ export const TeacherPortal: React.FC = () => {
   const { t } = useTranslation();
 
   const [activeTab, setActiveTab] = useState<TeacherTab>(() => {
+    const params = new URLSearchParams(location.search);
+    const tabParam = params.get('tab');
     if (location.pathname.startsWith('/teach/content')) return 'content';
     if (location.pathname.startsWith('/teach/results')) return 'results';
+    if (
+      location.pathname.startsWith('/teach/homework') ||
+      location.pathname.startsWith('/teach/quizzes') ||
+      tabParam === 'homework' ||
+      tabParam === 'quizzes'
+    ) {
+      return 'homework';
+    }
     return 'attendance';
   });
 
   useEffect(() => {
-    if (location.pathname.startsWith('/teach/content') && activeTab !== 'content') {
-      setActiveTab('content');
-    } else if (location.pathname.startsWith('/teach/results') && activeTab !== 'results') {
-      setActiveTab('results');
+    const params = new URLSearchParams(location.search);
+    const tabParam = params.get('tab');
+    if (
+      location.pathname.startsWith('/teach/quizzes') ||
+      tabParam === 'homework' ||
+      tabParam === 'quizzes'
+    ) {
+      setActiveTab('homework');
+      navigate('/teach/homework', { replace: true });
+      return;
+    }
+    if (location.pathname.startsWith('/teach/homework')) {
+      if (activeTab !== 'homework') setActiveTab('homework');
+    } else if (location.pathname.startsWith('/teach/content')) {
+      if (activeTab !== 'content') setActiveTab('content');
+    } else if (location.pathname.startsWith('/teach/results')) {
+      if (activeTab !== 'results') setActiveTab('results');
     } else if (
-      !location.pathname.startsWith('/teach/content') &&
-      !location.pathname.startsWith('/teach/results') &&
-      (activeTab === 'content' || activeTab === 'results')
+      activeTab === 'content' ||
+      activeTab === 'results' ||
+      activeTab === 'homework'
     ) {
       setActiveTab('attendance');
     }
-  }, [location.pathname]);
+  }, [location.pathname, location.search]);
 
   const selectTeacherTab = (tab: TeacherTab) => {
     setActiveTab(tab);
@@ -228,10 +258,15 @@ export const TeacherPortal: React.FC = () => {
       navigate('/teach/content');
     } else if (tab === 'results' && !location.pathname.startsWith('/teach/results')) {
       navigate('/teach/results');
+    } else if (tab === 'homework' && !location.pathname.startsWith('/teach/homework')) {
+      navigate('/teach/homework');
     } else if (
       tab !== 'content' &&
       tab !== 'results' &&
-      (location.pathname.startsWith('/teach/content') || location.pathname.startsWith('/teach/results'))
+      tab !== 'homework' &&
+      (location.pathname.startsWith('/teach/content') ||
+        location.pathname.startsWith('/teach/results') ||
+        location.pathname.startsWith('/teach/homework'))
     ) {
       navigate('/teach');
     }
@@ -258,6 +293,7 @@ export const TeacherPortal: React.FC = () => {
   const [courses, setCourses] = useState<Course[]>([]);
   const [allPublishedQuizzes, setAllPublishedQuizzes] = useState<Quiz[]>([]);
   const [submissions, setSubmissions] = useState<Submission[]>([]);
+  const [homeworkList, setHomeworkList] = useState<HomeworkAssignment[]>([]);
   const [grades, setGrades] = useState<Grade[]>([]);
   const [rubrics, setRubrics] = useState<RubricConfig[]>([]);
   const [reportCards, setReportCards] = useState<ReportCard[]>([]);
@@ -523,6 +559,13 @@ export const TeacherPortal: React.FC = () => {
         query(collection(db, 'submissions'), where('teacherIds', 'array-contains', teacherUid)),
         (snap) => setSubmissions(snap.docs.map((d) => d.data() as Submission)),
         (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
+      )
+    );
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'homework'), where('teacherIds', 'array-contains', teacherUid)),
+        (snap) => setHomeworkList(snap.docs.map((d) => d.data() as HomeworkAssignment)),
+        () => undefined
       )
     );
     unsubs.push(
@@ -1659,11 +1702,11 @@ export const TeacherPortal: React.FC = () => {
           onClick: () => selectTeacherTab('lessons'),
         },
         {
-          id: 'quizzes',
-          label: t('nav.quizzes'),
+          id: 'homework',
+          label: t('nav.homework', 'Homework'),
           icon: <FileCheck2 className="w-[18px] h-[18px]" />,
-          active: activeTab === 'quizzes',
-          onClick: () => selectTeacherTab('quizzes'),
+          active: activeTab === 'homework',
+          onClick: () => selectTeacherTab('homework'),
         },
         {
           id: 'marking',
@@ -1784,10 +1827,15 @@ export const TeacherPortal: React.FC = () => {
           title: t('nav.lessons'),
           summary: t('teacher.lessonNotes'),
         };
+      case 'homework':
+        return {
+          title: t('nav.homework', 'Homework'),
+          summary: t('homework.staffHeaderSummary', 'Set class homework, remind students, and return marked feedback.'),
+        };
       case 'quizzes':
         return {
-          title: t('nav.quizzes'),
-          summary: t('teacher.previewAsStudent'),
+          title: t('nav.homework', 'Homework'),
+          summary: t('homework.staffHeaderSummary', 'Set class homework, remind students, and return marked feedback.'),
         };
       case 'marking':
         return {
@@ -2723,6 +2771,80 @@ export const TeacherPortal: React.FC = () => {
             onSaveGrade={handleTeacherSaveGrade}
             onSaveReportCard={handleTeacherSaveReport}
             onIssueCertificate={handleTeacherIssueCert}
+          />
+        )}
+
+        {/* HOMEWORK ONLY (/teach/homework) — Quizzes stay managed in Content Studio */}
+        {activeTab === 'homework' && effectiveProfile && (
+          <StaffHomeworkWorkspace
+            role={effectiveProfile.role === 'owner' ? 'owner' : 'teacher'}
+            actor={{
+              uid: teacherUid,
+              email: effectiveProfile.email,
+              role: effectiveProfile.role,
+              displayName: effectiveProfile.displayName,
+            }}
+            classes={classes}
+            sessions={sessions}
+            classLessons={classLessonsDocs}
+            students={enrolledStudentProfiles}
+            quizzes={quizzes}
+            quizAttempts={quizAttempts}
+            homeworkList={homeworkList}
+            submissions={submissions}
+            rubrics={rubrics}
+            commentBank={commentBank}
+            userTimeZone={userTimeZone}
+            schoolTimeZone={schoolTimeZone}
+            onSaveHomework={async ({ homework, cohort, notifyStudents }) => {
+              const saved = await saveHomeworkAssignment({
+                homework,
+                cohort,
+                notifyStudents,
+                actor: {
+                  uid: teacherUid,
+                  email: effectiveProfile.email,
+                  role: effectiveProfile.role,
+                  displayName: effectiveProfile.displayName,
+                },
+              });
+              setFeedbackBanner(`Saved homework "${saved.title}".`);
+              return saved;
+            }}
+            onDeleteHomework={async (hwId) => {
+              await deleteHomeworkAssignment(hwId);
+              setFeedbackBanner('Homework deleted.');
+            }}
+            onRemindStudent={async ({ homework, studentUid, studentName }) => {
+              await sendHomeworkReminder({ homework, studentUid, studentName });
+              setFeedbackBanner(`Reminder sent to ${studentName}.`);
+            }}
+            onGradeSubmission={async ({
+              submission,
+              rubricScores,
+              score,
+              maxScore,
+              approvedFeedback,
+              corrections,
+              audioFeedbackUrl,
+            }) => {
+              await gradeSubmission({
+                submission,
+                rubricScores,
+                score,
+                maxScore,
+                approvedFeedback,
+                corrections,
+                audioFeedbackUrl,
+                actor: {
+                  uid: teacherUid,
+                  email: effectiveProfile.email,
+                  role: effectiveProfile.role,
+                },
+              });
+              setFeedbackBanner(`Returned marked homework to ${submission.studentName}.`);
+            }}
+            onUploadFile={uploadHomeworkFile}
           />
         )}
 
