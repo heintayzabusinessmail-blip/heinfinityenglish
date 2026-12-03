@@ -9,7 +9,6 @@ import {
   ChevronUp,
   Clock,
   Eye,
-  FileDown,
   Globe,
   GraduationCap,
   HelpCircle,
@@ -23,7 +22,6 @@ import {
 } from 'lucide-react';
 import { db } from '../firebase/config';
 import { useAuth, PreviewRole } from '../context/AuthContext';
-import { downloadAuditReportPdf } from '../utils/auditReportPdf';
 import { markNotificationRead } from '../services/firestoreService';
 import { AppNotification } from '../types/hq';
 import { TEACHER_HEIN_AVATAR } from '../utils/myanmar';
@@ -1073,17 +1071,6 @@ export const Layout: React.FC<{
               </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              {(canUseRoleSwitcher || effectiveRole === 'owner' || effectiveRole === 'admin' || effectiveRole === 'teacher') && (
-                <button
-                  type="button"
-                  onClick={downloadAuditReportPdf}
-                  title="Download Full 40-Item Audit Report (PDF)"
-                  className="h-9 px-2.5 rounded-xl border border-[#8A1F31]/30 bg-[#F9ECEE] dark:bg-[#E0596F]/15 text-[#8A1F31] dark:text-[#FF8FA3] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <FileDown className="w-3.5 h-3.5" />
-                  <span>Audit PDF</span>
-                </button>
-              )}
               <LanguageSwitch compact />
               {renderOwnerTeacherViewSwitch(true)}
               {searchItems && searchItems.length > 0 && (
@@ -1135,17 +1122,6 @@ export const Layout: React.FC<{
                 {topBarExtra}
               </div>
               <div className="flex items-center gap-2">
-                {(canUseRoleSwitcher || effectiveRole === 'owner' || effectiveRole === 'admin' || effectiveRole === 'teacher') && (
-                  <button
-                    type="button"
-                    onClick={downloadAuditReportPdf}
-                    title="Download Full 40-Item Cross-Check Audit Report (PDF)"
-                    className="h-10 px-3 rounded-xl border border-[#8A1F31]/30 bg-[#F9ECEE] dark:bg-[#E0596F]/15 text-xs font-semibold text-[#8A1F31] dark:text-[#FF8FA3] hover:bg-[#8A1F31] hover:text-white transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <FileDown className="w-4 h-4" />
-                    <span>Audit Report PDF</span>
-                  </button>
-                )}
                 <LanguageSwitch />
                 {effectiveProfile && (
                   <button
