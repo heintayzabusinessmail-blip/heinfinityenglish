@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -39,13 +39,13 @@ import {
   DEFAULT_TESTIMONIALS,
 } from '../data/placementBank';
 import {
-  Course,
   FaqItem,
   GeneralSettings,
   LandingPageConfig,
   Level,
   PublicSiteConfig,
   TestimonialItem,
+  WebsiteCourse,
 } from '../types/hq';
 import {
   checkJoinCodeDetails,
@@ -55,14 +55,21 @@ import {
 } from '../services/firestoreService';
 import {
   formatJoinCodeInput,
-  formatMmk,
   isJoinCodeComplete,
   TEACHER_HEIN_AVATAR,
 } from '../utils/myanmar';
 import {
+  buildWebsiteCourseCtaHref,
+  formatWebsiteCourseFormatLabel,
+  formatWebsiteCoursePrice,
+  formatWebsiteCourseScheduleDisplay,
+  getCachedWebsiteCourses,
+  normalizeLevelLabelToFilterId,
+  setCachedWebsiteCourses,
+} from '../utils/websiteCourses';
+import {
   DEFAULT_SCHOOL_TIMEZONE,
   detectBrowserTimeZone,
-  formatRecurringScheduleInTimeZone,
   getCityLabelForTimeZone,
   normalizeTimeZone,
   suggestCountryFromTimeZone,
@@ -87,24 +94,6 @@ function isLegacyOrInvalidText(val?: string): boolean {
 function cleanPublicText(customVal: string | undefined, fallbackVal: string): string {
   if (!customVal || isLegacyOrInvalidText(customVal)) return fallbackVal;
   return customVal;
-}
-
-function parseScheduleSummaryForConversion(summary?: string): {
-  days: string[];
-  time24: string;
-} | null {
-  if (!summary) return null;
-  const timeMatch = summary.match(/(\d{1,2}):(\d{2})\s*(am|pm)?/i);
-  if (!timeMatch) return null;
-  let hh = parseInt(timeMatch[1], 10);
-  const mm = parseInt(timeMatch[2], 10);
-  const mer = (timeMatch[3] || '').toLowerCase();
-  if (mer === 'pm' && hh < 12) hh += 12;
-  if (mer === 'am' && hh === 12) hh = 0;
-  const time24 = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-  const dayTokens = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  const days = dayTokens.filter((d) => new RegExp(`\\b${d}`, 'i').test(summary));
-  return { days: days.length > 0 ? days : ['Mon', 'Wed'], time24 };
 }
 
 function mergeLandingConfig(partial?: Partial<LandingPageConfig>): LandingPageConfig {
@@ -229,9 +218,11 @@ export const LandingPage: React.FC = () => {
   const [joinCodeError, setJoinCodeError] = useState<string | null>(null);
   const [joiningNow, setJoiningNow] = useState(false);
 
-  // Public Firestore content (editable in Settings > Website)
+  // Public Firestore content (editable in Owner › Website › Courses & Settings)
   const [levels, setLevels] = useState<Level[]>([]);
-  const [courses, setCourses] = useState<Course[]>([]);
+  const [websiteCourses, setWebsiteCourses] = useState<WebsiteCourse[]>(() =>
+    getCachedWebsiteCourses().filter((c) => c.visible && c.status === 'published')
+  );
   const [landing, setLanding] = useState<LandingPageConfig>(DEFAULT_LANDING_CONFIG);
   const [testimonials, setTestimonials] = useState<TestimonialItem[]>(DEFAULT_TESTIMONIALS);
   const [faqs, setFaqs] = useState<FaqItem[]>(DEFAULT_FAQS);
@@ -287,17 +278,56 @@ export const LandingPage: React.FC = () => {
     setHeroImgSrc(customUrl || TEACHER_HEIN_AVATAR);
   }, [landing.heroPhotoUrl]);
 
-  // Load published catalogue + Settings > Website config from Firestore
+  // Live subscription to public Owner-editable Website Courses (works signed-out; updates within seconds without refresh)
+  useEffect(() => {
+    const LIVE_SEEN_KEY = 'heinfinity_website_courses_live_v1';
+    const q = query(
+      collection(db, 'websiteCourses'),
+      where('visible', '==', true),
+      where('status', '==', 'published')
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const liveCourses = snap.docs
+          .map((d) => d.data() as WebsiteCourse)
+          .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
+        if (liveCourses.length > 0) {
+          setWebsiteCourses(liveCourses);
+          setCachedWebsiteCourses(liveCourses);
+          try {
+            localStorage.setItem(LIVE_SEEN_KEY, '1');
+          } catch {
+            // ignore storage errors
+          }
+        } else {
+          let previouslySeeded = false;
+          try {
+            previouslySeeded = localStorage.getItem(LIVE_SEEN_KEY) === '1';
+          } catch {
+            previouslySeeded = false;
+          }
+          if (previouslySeeded) {
+            setWebsiteCourses([]);
+          }
+        }
+      },
+      (err) => {
+        console.error('[LandingPage] Failed to load websiteCourses from Firestore:', err);
+        const cached = getCachedWebsiteCourses().filter(
+          (c) => c.visible && c.status === 'published'
+        );
+        setWebsiteCourses(cached);
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  // Load published levels + Settings > Website config from Firestore
   useEffect(() => {
     let active = true;
     async function loadPublicSite() {
       const demo = buildDemoDataset();
-      const filterPublicCourses = (list: Course[]) =>
-        list.filter(
-          (c) =>
-            c.courseType !== 'IELTS / Exam Prep' &&
-            !/\bielts\b/i.test(`${c.title} ${c.description}`)
-        );
       const sanitizePublicLevels = (list: Level[]) =>
         list.map((lvl) => ({
           ...lvl,
@@ -308,9 +338,8 @@ export const LandingPage: React.FC = () => {
         }));
 
       try {
-        const [lvlSnap, crsSnap, pubSnap, genSnap] = await Promise.all([
+        const [lvlSnap, pubSnap, genSnap] = await Promise.all([
           getDocs(query(collection(db, 'levels'), where('published', '==', true))).catch(() => null),
-          getDocs(query(collection(db, 'courses'), where('published', '==', true))).catch(() => null),
           getDoc(doc(db, 'settings', 'public')),
           getDoc(doc(db, 'settings', 'general')).catch(() => null),
         ]);
@@ -319,15 +348,10 @@ export const LandingPage: React.FC = () => {
         const loadedLevels = lvlSnap
           ? lvlSnap.docs.map((d) => d.data() as Level).sort((a, b) => a.order - b.order)
           : [];
-        const loadedCourses = crsSnap ? crsSnap.docs.map((d) => d.data() as Course) : [];
 
         setLevels(
           sanitizePublicLevels(loadedLevels.length > 0 ? loadedLevels : demo.levels)
         );
-        const publicCourses = filterPublicCourses(
-          loadedCourses.length > 0 ? loadedCourses : demo.courses
-        );
-        setCourses(publicCourses.length > 0 ? publicCourses : filterPublicCourses(demo.courses));
 
         if (genSnap && genSnap.exists()) {
           const genData = genSnap.data() as Partial<GeneralSettings>;
@@ -365,7 +389,6 @@ export const LandingPage: React.FC = () => {
       } catch {
         if (!active) return;
         setLevels(sanitizePublicLevels(demo.levels));
-        setCourses(filterPublicCourses(demo.courses));
       }
     }
     loadPublicSite();
@@ -493,12 +516,14 @@ export const LandingPage: React.FC = () => {
   };
 
   const filteredCourses = useMemo(
-    () => (selectedLevel === 'ALL' ? courses : courses.filter((c) => c.levelId === selectedLevel)),
-    [courses, selectedLevel]
+    () =>
+      selectedLevel === 'ALL'
+        ? websiteCourses
+        : websiteCourses.filter(
+            (c) => normalizeLevelLabelToFilterId(c.levelLabel) === selectedLevel
+          ),
+    [websiteCourses, selectedLevel]
   );
-
-  const sameAsSchoolTz =
-    normalizeTimeZone(visitorLocation.timeZone) === normalizeTimeZone(schoolTimeZone);
 
   const scrollToSignIn = () => {
     setSignInPanelOpen(true);
@@ -1080,17 +1105,28 @@ export const LandingPage: React.FC = () => {
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {filteredCourses.map((course) => {
-              const lvl = levels.find((l) => l.id === course.levelId);
-              const parsedSchedule = parseScheduleSummaryForConversion(course.scheduleSummary);
-              const convertedSchedule = parsedSchedule
-                ? formatRecurringScheduleInTimeZone({
-                    scheduleDays: parsedSchedule.days,
-                    scheduleTimeMmt: parsedSchedule.time24,
-                    sourceTimeZone: schoolTimeZone,
-                    targetTimeZone: visitorLocation.timeZone,
-                    schoolTimeZone,
-                  })
-                : null;
+              const lang: 'en' | 'my' = language === 'my' ? 'my' : 'en';
+              const displayTitle =
+                lang === 'my' && course.titleMy?.trim() ? course.titleMy.trim() : course.title;
+              const displayDescription =
+                lang === 'my' && course.descriptionMy?.trim()
+                  ? course.descriptionMy.trim()
+                  : course.description;
+              const displayBadge =
+                lang === 'my' && course.badgeTextMy?.trim()
+                  ? course.badgeTextMy.trim()
+                  : (course.badgeText || '').trim();
+              const displayButtonText =
+                lang === 'my' && course.buttonTextMy?.trim()
+                  ? course.buttonTextMy.trim()
+                  : course.buttonText?.trim() || t('landing.joinCourse');
+              const schedule = formatWebsiteCourseScheduleDisplay(
+                course,
+                visitorLocation.timeZone,
+                schoolTimeZone
+              );
+              const { priceLabel, noteLabel } = formatWebsiteCoursePrice(course, lang);
+              const { href: ctaHref, isExternal: ctaIsExternal } = buildWebsiteCourseCtaHref(course);
 
               return (
                 <article
@@ -1098,26 +1134,35 @@ export const LandingPage: React.FC = () => {
                   className="hq-card p-6 flex flex-col justify-between gap-5"
                 >
                   <div className="space-y-3">
-                    <div className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F]">
-                      <span>{lvl?.code || course.levelId}</span>
-                      <span aria-hidden="true" className="mx-1.5 text-[#B4A7AB]">
-                        ·
-                      </span>
-                      <span className="text-[#5C5256] dark:text-[#B9AEB2]">{course.courseType}</span>
-                      <span aria-hidden="true" className="mx-1.5 text-[#B4A7AB]">
-                        ·
-                      </span>
-                      <span className="text-[#5C5256] dark:text-[#B9AEB2] tabular-nums">
-                        {course.durationWeeks} weeks
-                      </span>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F]">
+                        <span>{course.levelLabel}</span>
+                        <span aria-hidden="true" className="mx-1.5 text-[#B4A7AB]">
+                          ·
+                        </span>
+                        <span className="text-[#5C5256] dark:text-[#B9AEB2]">
+                          {formatWebsiteCourseFormatLabel(course.format, lang)}
+                        </span>
+                        <span aria-hidden="true" className="mx-1.5 text-[#B4A7AB]">
+                          ·
+                        </span>
+                        <span className="text-[#5C5256] dark:text-[#B9AEB2] tabular-nums">
+                          {course.durationWeeks} {t('websiteCourses.weeksUnit')}
+                        </span>
+                      </div>
+                      {displayBadge && (
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-[#8A1F31]/10 text-[#8A1F31] dark:bg-[#E0596F]/15 dark:text-[#F4A6B4]">
+                          {displayBadge}
+                        </span>
+                      )}
                     </div>
 
                     <h3 className="font-heading text-lg font-semibold leading-snug text-[#1F1A1C] dark:text-[#F4EDEF]">
-                      {course.title}
+                      {displayTitle}
                     </h3>
 
                     <p className="text-sm text-[#5C5256] dark:text-[#B9AEB2] leading-relaxed">
-                      {course.description}
+                      {displayDescription}
                     </p>
                   </div>
 
@@ -1125,31 +1170,45 @@ export const LandingPage: React.FC = () => {
                     <div className="space-y-0.5">
                       <div className="inline-flex items-center gap-1.5 font-medium text-[#1F1A1C] dark:text-[#F4EDEF]">
                         <Clock className="w-3.5 h-3.5 text-[#8A1F31] dark:text-[#E0596F] shrink-0" />
-                        <span>
-                          {convertedSchedule
-                            ? convertedSchedule.localSummary
-                            : course.scheduleSummary || 'Myanmar Time (MMT)'}
-                        </span>
+                        <span>{schedule.primaryLine}</span>
                       </div>
-                      {convertedSchedule && !sameAsSchoolTz && (
+                      {schedule.secondaryLine && (
                         <div className="text-[11px] text-[#6E6468] dark:text-[#A89CA0] pl-5">
-                          {convertedSchedule.schoolSummary}
-                          {convertedSchedule.dayShifted ? ' · Day differs locally' : ''}
+                          {schedule.secondaryLine}
                         </div>
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-base font-semibold text-[#8A1F31] dark:text-[#E0596F] tabular-nums font-mono">
-                        {formatMmk(course.priceMmk)}
-                      </span>
-                      <Link
-                        to={`/enroll?course=${encodeURIComponent(course.id)}`}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] hover:text-[#8A1F31] dark:hover:text-[#E0596F] transition-colors"
-                      >
-                        {t('landing.joinCourse')}
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </Link>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <div className="flex flex-col">
+                        <span className="text-base font-semibold text-[#8A1F31] dark:text-[#E0596F] tabular-nums font-mono">
+                          {priceLabel}
+                        </span>
+                        {noteLabel && (
+                          <span className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
+                            {noteLabel}
+                          </span>
+                        )}
+                      </div>
+                      {ctaIsExternal ? (
+                        <a
+                          href={ctaHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] hover:text-[#8A1F31] dark:hover:text-[#E0596F] transition-colors"
+                        >
+                          {displayButtonText}
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        </a>
+                      ) : (
+                        <Link
+                          to={ctaHref}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] hover:text-[#8A1F31] dark:hover:text-[#E0596F] transition-colors"
+                        >
+                          {displayButtonText}
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </Link>
+                      )}
                     </div>
                   </div>
                 </article>

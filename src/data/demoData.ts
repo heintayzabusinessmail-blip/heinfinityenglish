@@ -53,7 +53,9 @@ import {
   UserProfile,
   VersionSnapshot,
   WaitlistEntry,
+  WebsiteCourse,
 } from '../types/hq';
+import { DEFAULT_WEBSITE_COURSES } from '../utils/websiteCourses';
 import { getDefaultRubricForLevel } from '../utils/assessment';
 import {
   BUILT_IN_LESSON_TEMPLATES,
@@ -128,6 +130,8 @@ export interface DemoDataset {
   approvals: ContentApprovalDoc[];
   // Part 7 Practice Hub & Results
   studentMastery: StudentMasteryDoc[];
+  // Part 10 Owner-Editable Website Courses
+  websiteCourses: WebsiteCourse[];
 }
 
 export function buildDemoDataset(ownerUid = 'demo_owner_hein'): DemoDataset {
@@ -5332,6 +5336,7 @@ export function buildDemoDataset(ownerUid = 'demo_owner_hein'): DemoDataset {
     importJobs,
     approvals,
     studentMastery,
+    websiteCourses: DEFAULT_WEBSITE_COURSES.map((c) => ({ ...c })),
   };
 }
 

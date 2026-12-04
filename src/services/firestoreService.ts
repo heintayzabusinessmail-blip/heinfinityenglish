@@ -100,7 +100,19 @@ import {
   UserGuideProgress,
   ClassLessonDoc,
   LessonTeacherNoteDoc,
+  WebsiteCourse,
+  WebsiteCourseCurrency,
+  WebsiteCourseCtaTargetType,
+  WebsiteCourseFormat,
+  WebsiteCourseLevelLabel,
+  WebsiteCourseStatus,
 } from '../types/hq';
+import {
+  DEFAULT_WEBSITE_COURSES,
+  WEBSITE_COURSE_CURRENCIES,
+  WEBSITE_COURSE_FORMATS,
+  WEBSITE_COURSE_LEVEL_LABELS,
+} from '../utils/websiteCourses';
 import {
   generateNextInvoiceNumber,
   generateNextReceiptNumber,
@@ -9067,3 +9079,254 @@ export async function runOneTimeHghHomeworkMigration(actor?: {
 
   return { alreadyMigrated: false, repairedCount, hghDocAfter };
 }
+
+// ==========================================
+// Part 10: Owner-Editable Website Courses (/websiteCourses)
+// ==========================================
+
+let websiteCoursesSeedPromise: Promise<WebsiteCourse[]> | null = null;
+
+export function sanitizeWebsiteCourse(raw: WebsiteCourse): WebsiteCourse {
+  const nowIso = new Date().toISOString();
+  const id = sanitizeId(raw.id || `wc_${Date.now()}`).slice(0, 128);
+  const levelLabel: WebsiteCourseLevelLabel = WEBSITE_COURSE_LEVEL_LABELS.includes(raw.levelLabel)
+    ? raw.levelLabel
+    : 'B1';
+  const format: WebsiteCourseFormat = WEBSITE_COURSE_FORMATS.includes(raw.format)
+    ? raw.format
+    : 'Group';
+  const currency: WebsiteCourseCurrency = WEBSITE_COURSE_CURRENCIES.includes(raw.currency)
+    ? raw.currency
+    : 'MMK';
+  const ctaTargetType: WebsiteCourseCtaTargetType = ['enroll_form', 'join_code', 'external_link'].includes(
+    raw.ctaTargetType
+  )
+    ? raw.ctaTargetType
+    : 'enroll_form';
+  const status: WebsiteCourseStatus = raw.status === 'draft' ? 'draft' : 'published';
+  const isFree = Boolean(raw.isFree) || format === 'Free community';
+  const priceAmount = isFree
+    ? 0
+    : Math.max(0, Math.min(100000000, Math.round(Number(raw.priceAmount) || 0)));
+  const durationWeeks = Math.max(1, Math.min(104, Math.round(Number(raw.durationWeeks) || 12)));
+  const displayOrder = Math.max(0, Math.min(1000, Math.round(Number(raw.displayOrder) || 1)));
+  const allowedDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const filteredDays = Array.isArray(raw.scheduleDays)
+    ? raw.scheduleDays.filter((d) => allowedDays.includes(d)).slice(0, 7)
+    : [];
+
+  return {
+    id,
+    title: (raw.title || 'English Course').trim().slice(0, 160),
+    titleMy: (raw.titleMy || '').trim().slice(0, 200),
+    description: (raw.description || 'Live online English course with Heinfinity English.').trim().slice(0, 600),
+    descriptionMy: (raw.descriptionMy || '').trim().slice(0, 800),
+    levelLabel,
+    format,
+    durationWeeks,
+    badgeText: (raw.badgeText || '').trim().slice(0, 60),
+    badgeTextMy: (raw.badgeTextMy || '').trim().slice(0, 80),
+    scheduleDays: filteredDays,
+    startTimeMmt: (/^\d{2}:\d{2}$/.test((raw.startTimeMmt || '').trim())
+      ? raw.startTimeMmt.trim()
+      : '19:30'
+    ).slice(0, 10),
+    schoolTimeZone: (raw.schoolTimeZone || DEFAULT_SCHOOL_TIMEZONE).trim().slice(0, 64),
+    flexibleSchedule: Boolean(raw.flexibleSchedule),
+    priceAmount,
+    currency,
+    isFree,
+    priceNote: (raw.priceNote || '').trim().slice(0, 80),
+    priceNoteMy: (raw.priceNoteMy || '').trim().slice(0, 100),
+    buttonText: ((raw.buttonText || '').trim() || 'Join this course').slice(0, 80),
+    buttonTextMy: (raw.buttonTextMy || '').trim().slice(0, 100),
+    ctaTargetType,
+    ctaJoinCode: (raw.ctaJoinCode || '').trim().toUpperCase().slice(0, 32),
+    ctaExternalUrl: (raw.ctaExternalUrl || '').trim().slice(0, 500),
+    linkedClassId: (raw.linkedClassId || '').trim().slice(0, 128),
+    visible: Boolean(raw.visible),
+    status,
+    displayOrder,
+    createdAt: (raw.createdAt || nowIso).slice(0, 40),
+    updatedAt: nowIso.slice(0, 40),
+  };
+}
+
+export async function ensureWebsiteCoursesSeeded(actor?: {
+  uid: string;
+  email: string;
+}): Promise<WebsiteCourse[]> {
+  if (websiteCoursesSeedPromise) return websiteCoursesSeedPromise;
+
+  websiteCoursesSeedPromise = (async () => {
+    try {
+      const snap = await getDocs(collection(db, 'websiteCourses'));
+      if (!snap.empty) {
+        return snap.docs
+          .map((d) => d.data() as WebsiteCourse)
+          .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
+      }
+
+      const batch = writeBatch(db);
+      const seeded: WebsiteCourse[] = [];
+      for (const item of DEFAULT_WEBSITE_COURSES) {
+        const sanitized = sanitizeWebsiteCourse(item);
+        seeded.push(sanitized);
+        batch.set(doc(db, 'websiteCourses', sanitized.id), sanitized);
+      }
+      await batch.commit();
+
+      if (actor) {
+        await writeAuditLog(
+          { uid: actor.uid, email: actor.email, role: 'owner' },
+          'WEBSITE_COURSES_INITIAL_SEED',
+          'websiteCourses',
+          'initial_6_cards',
+          'Empty collection',
+          'Seeded 6 starting website courses'
+        ).catch(() => undefined);
+      }
+
+      return seeded;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'websiteCourses/initialSeed');
+      throw error;
+    } finally {
+      websiteCoursesSeedPromise = null;
+    }
+  })();
+
+  return websiteCoursesSeedPromise;
+}
+
+export async function saveWebsiteCourse(params: {
+  course: WebsiteCourse;
+  alsoUpdateClassPrice?: boolean;
+  actor?: { uid: string; email: string };
+}): Promise<WebsiteCourse> {
+  const sanitized = sanitizeWebsiteCourse(params.course);
+  try {
+    await setDoc(doc(db, 'websiteCourses', sanitized.id), sanitized);
+
+    // Only update linked class price when the Owner explicitly ticks "Also update class price"
+    if (params.alsoUpdateClassPrice && sanitized.linkedClassId) {
+      const classRef = doc(db, 'classes', sanitized.linkedClassId);
+      const classSnap = await getDoc(classRef);
+      if (classSnap.exists()) {
+        const nextPriceMmk = sanitized.isFree ? 0 : sanitized.priceAmount;
+        await updateDoc(classRef, {
+          priceMmk: nextPriceMmk,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    if (params.actor) {
+      await writeAuditLog(
+        { uid: params.actor.uid, email: params.actor.email, role: 'owner' },
+        'WEBSITE_COURSE_SAVED',
+        'websiteCourses',
+        sanitized.id,
+        sanitized.title,
+        `${sanitized.status} · visible=${sanitized.visible} · ${sanitized.priceAmount} ${sanitized.currency}`
+      ).catch(() => undefined);
+    }
+
+    return sanitized;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `websiteCourses/${sanitized.id}`);
+    throw error;
+  }
+}
+
+export async function deleteWebsiteCourse(
+  courseId: string,
+  actor?: { uid: string; email: string }
+): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'websiteCourses', courseId));
+    if (actor) {
+      await writeAuditLog(
+        { uid: actor.uid, email: actor.email, role: 'owner' },
+        'WEBSITE_COURSE_DELETED',
+        'websiteCourses',
+        courseId,
+        courseId,
+        'Deleted website course card'
+      ).catch(() => undefined);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `websiteCourses/${courseId}`);
+    throw error;
+  }
+}
+
+export async function reorderWebsiteCourses(
+  orderedCourses: WebsiteCourse[],
+  actor?: { uid: string; email: string }
+): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    const nowIso = new Date().toISOString();
+    orderedCourses.forEach((c, idx) => {
+      const sanitized = sanitizeWebsiteCourse({
+        ...c,
+        displayOrder: idx + 1,
+        updatedAt: nowIso,
+      });
+      batch.set(doc(db, 'websiteCourses', sanitized.id), sanitized);
+    });
+    await batch.commit();
+    if (actor) {
+      await writeAuditLog(
+        { uid: actor.uid, email: actor.email, role: 'owner' },
+        'WEBSITE_COURSES_REORDERED',
+        'websiteCourses',
+        'reorder',
+        'Reordered website course cards',
+        orderedCourses.map((c, i) => `${i + 1}:${c.id}`).join(', ')
+      ).catch(() => undefined);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'websiteCourses/reorder');
+    throw error;
+  }
+}
+
+export async function resetWebsiteCoursesToDefault(actor?: {
+  uid: string;
+  email: string;
+}): Promise<WebsiteCourse[]> {
+  try {
+    const existingSnap = await getDocs(collection(db, 'websiteCourses'));
+    const batch = writeBatch(db);
+    const defaultIds = new Set(DEFAULT_WEBSITE_COURSES.map((c) => c.id));
+    existingSnap.docs.forEach((d) => {
+      if (!defaultIds.has(d.id)) {
+        batch.delete(d.ref);
+      }
+    });
+    const resetList: WebsiteCourse[] = [];
+    for (const def of DEFAULT_WEBSITE_COURSES) {
+      const sanitized = sanitizeWebsiteCourse(def);
+      resetList.push(sanitized);
+      batch.set(doc(db, 'websiteCourses', sanitized.id), sanitized);
+    }
+    await batch.commit();
+    if (actor) {
+      await writeAuditLog(
+        { uid: actor.uid, email: actor.email, role: 'owner' },
+        'WEBSITE_COURSES_RESET_DEFAULT',
+        'websiteCourses',
+        'reset_all',
+        'Reset to 6 default website courses',
+        'Restored default 6 course cards'
+      ).catch(() => undefined);
+    }
+    return resetList;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'websiteCourses/resetDefault');
+    throw error;
+  }
+}
+

@@ -117,6 +117,7 @@ import {
   TrashItem,
   VersionedEntityType,
   VersionSnapshot,
+  WebsiteCourse,
 } from '../types/hq';
 import {
   adminEnrollStudent,
@@ -211,6 +212,11 @@ import {
   deleteHomeworkAssignment,
   sendHomeworkReminder,
   uploadHomeworkFile,
+  ensureWebsiteCoursesSeeded,
+  saveWebsiteCourse,
+  deleteWebsiteCourse,
+  reorderWebsiteCourses,
+  resetWebsiteCoursesToDefault,
 } from '../services/firestoreService';
 import {
   computeAttendanceRate,
@@ -295,6 +301,8 @@ import {
   SpotlightTooltipBanner,
 } from '../components/InteractiveGuideWorkspace';
 import { StudentActivityMonitorWorkspace } from '../components/StudentActivityMonitorWorkspace';
+import { WebsiteCoursesWorkspace } from '../components/WebsiteCoursesWorkspace';
+import { DEFAULT_WEBSITE_COURSES } from '../utils/websiteCourses';
 
 type AdminTab =
   | 'guide'
@@ -315,6 +323,7 @@ type AdminTab =
   | 'manual'
   | 'users'
   | 'security'
+  | 'website_courses'
   | 'settings';
 
 type AssessmentSubTab = 'gradebook' | 'marking' | 'quizzes' | 'rubrics' | 'certificates';
@@ -341,6 +350,7 @@ export const AdminDashboard: React.FC = () => {
     if (location.pathname.startsWith('/admin/content')) return 'content';
     if (location.pathname.startsWith('/admin/results')) return 'results';
     if (location.pathname.startsWith('/admin/homework')) return 'homework';
+    if (location.pathname.startsWith('/admin/website/courses')) return 'website_courses';
     return 'overview';
   });
 
@@ -352,10 +362,19 @@ export const AdminDashboard: React.FC = () => {
     } else if (location.pathname.startsWith('/admin/homework') && activeTab !== 'homework') {
       setActiveTab('homework');
     } else if (
+      location.pathname.startsWith('/admin/website/courses') &&
+      activeTab !== 'website_courses'
+    ) {
+      setActiveTab('website_courses');
+    } else if (
       !location.pathname.startsWith('/admin/content') &&
       !location.pathname.startsWith('/admin/results') &&
       !location.pathname.startsWith('/admin/homework') &&
-      (activeTab === 'content' || activeTab === 'results' || activeTab === 'homework')
+      !location.pathname.startsWith('/admin/website/courses') &&
+      (activeTab === 'content' ||
+        activeTab === 'results' ||
+        activeTab === 'homework' ||
+        activeTab === 'website_courses')
     ) {
       setActiveTab('overview');
     }
@@ -370,12 +389,19 @@ export const AdminDashboard: React.FC = () => {
     } else if (tab === 'homework' && !location.pathname.startsWith('/admin/homework')) {
       navigate('/admin/homework');
     } else if (
+      tab === 'website_courses' &&
+      !location.pathname.startsWith('/admin/website/courses')
+    ) {
+      navigate('/admin/website/courses');
+    } else if (
       tab !== 'content' &&
       tab !== 'results' &&
       tab !== 'homework' &&
+      tab !== 'website_courses' &&
       (location.pathname.startsWith('/admin/content') ||
         location.pathname.startsWith('/admin/results') ||
-        location.pathname.startsWith('/admin/homework'))
+        location.pathname.startsWith('/admin/homework') ||
+        location.pathname.startsWith('/admin/website/courses'))
     ) {
       navigate('/admin');
     }
@@ -395,6 +421,7 @@ export const AdminDashboard: React.FC = () => {
   const [roleInvites, setRoleInvites] = useState<RoleInvite[]>([]);
   const [levels, setLevels] = useState<Level[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
+  const [websiteCourses, setWebsiteCourses] = useState<WebsiteCourse[]>([]);
   const [classes, setClasses] = useState<ClassCohort[]>([]);
   const [enrollments, setEnrollments] = useState<Enrollment[]>([]);
   const [waitlist, setWaitlist] = useState<WaitlistEntry[]>([]);
@@ -646,6 +673,11 @@ export const AdminDashboard: React.FC = () => {
     setImportJobs(demoData.importJobs || []);
     setApprovals(demoData.approvals || []);
     setStudentMastery(demoData.studentMastery || []);
+    setWebsiteCourses(
+      demoData.websiteCourses && demoData.websiteCourses.length > 0
+        ? demoData.websiteCourses
+        : DEFAULT_WEBSITE_COURSES
+    );
   }, [effectiveProfile, useLocalDemo, demoData]);
 
   // Subscribe to all live Firestore collections when authenticated
@@ -740,6 +772,13 @@ export const AdminDashboard: React.FC = () => {
     bind<StudentMasteryDoc>('studentMastery', setStudentMastery);
     bind<ClassLessonDoc>('classLessons', setClassLessonsDocs);
     bind<HomeworkAssignment>('homework', setHomeworkList);
+    if (isOwner) {
+      bind<WebsiteCourse>('websiteCourses', (items) =>
+        setWebsiteCourses(
+          [...items].sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999))
+        )
+      );
+    }
 
     unsubs.push(
       onSnapshot(
@@ -792,6 +831,19 @@ export const AdminDashboard: React.FC = () => {
   const [addingStudentClassId, setAddingStudentClassId] = useState<string | null>(null);
   const [selectedAddStudentUid, setSelectedAddStudentUid] = useState<string>('');
   const [addingStudentToClass, setAddingStudentToClass] = useState(false);
+
+  // Automatic one-time initial seed of Website Courses (only if collection is empty, never overwrites edits)
+  const websiteCoursesSeededRef = React.useRef(false);
+  useEffect(() => {
+    if (useLocalDemo || !isOwner || !effectiveProfile?.uid || websiteCoursesSeededRef.current) {
+      return;
+    }
+    websiteCoursesSeededRef.current = true;
+    void ensureWebsiteCoursesSeeded({
+      uid: effectiveProfile.uid,
+      email: effectiveProfile.email || '',
+    }).catch(() => undefined);
+  }, [useLocalDemo, isOwner, effectiveProfile?.uid, effectiveProfile?.email]);
 
   // Automatic one-time repair of enrolments/rosters, future attendance cleanup, and 3-month schedule fix for Private class with Henary
   const autoMaintenanceRanRef = React.useRef(false);
@@ -3613,6 +3665,22 @@ export const AdminDashboard: React.FC = () => {
           : []),
       ],
     },
+    ...(isOwner
+      ? [
+          {
+            title: t('nav.website'),
+            items: [
+              {
+                id: 'website-courses',
+                label: t('nav.courses'),
+                icon: <Globe className="w-[18px] h-[18px]" />,
+                active: activeTab === 'website_courses',
+                onClick: () => selectAdminTab('website_courses'),
+              },
+            ],
+          },
+        ]
+      : []),
     {
       title: t('nav.settings'),
       items: [
@@ -3621,7 +3689,7 @@ export const AdminDashboard: React.FC = () => {
           label: t('nav.courses'),
           icon: <Layers className="w-[18px] h-[18px]" />,
           active: activeTab === 'academics',
-          onClick: () => setActiveTab('academics'),
+          onClick: () => selectAdminTab('academics'),
         },
         ...(isOwner
           ? [
@@ -3630,7 +3698,7 @@ export const AdminDashboard: React.FC = () => {
                 label: t('nav.settings'),
                 icon: <Settings className="w-[18px] h-[18px]" />,
                 active: activeTab === 'settings',
-                onClick: () => setActiveTab('settings'),
+                onClick: () => selectAdminTab('settings'),
               },
             ]
           : []),
@@ -3639,7 +3707,7 @@ export const AdminDashboard: React.FC = () => {
           label: 'Audit log & Security',
           icon: <Shield className="w-[18px] h-[18px]" />,
           active: activeTab === 'security',
-          onClick: () => setActiveTab('security'),
+          onClick: () => selectAdminTab('security'),
         },
         {
           id: 'manual',
@@ -3647,7 +3715,7 @@ export const AdminDashboard: React.FC = () => {
           icon: <SlidersHorizontal className="w-[18px] h-[18px]" />,
           active: activeTab === 'manual',
           badge: trash.length,
-          onClick: () => setActiveTab('manual'),
+          onClick: () => selectAdminTab('manual'),
         },
       ],
     },
@@ -3841,6 +3909,11 @@ export const AdminDashboard: React.FC = () => {
           title: t('nav.howToUse', 'How to use'),
           summary: '6 Easy Steps to Use Heinfinity English (Owner / Admin Guide)',
         };
+      case 'website_courses':
+        return {
+          title: t('nav.websiteCourses'),
+          summary: t('websiteCourses.editorKicker'),
+        };
       case 'student_monitor':
         return {
           title: t('nav.studentActivity', 'Student Activity Monitor (Live)'),
@@ -3856,7 +3929,11 @@ export const AdminDashboard: React.FC = () => {
       pageHeader={adminPageHeader}
       notificationBanner={adminNotificationBanner}
       searchItems={adminSearchItems}
-      fullWidth={activeTab === 'content' || activeTab === 'student_monitor'}
+      fullWidth={
+        activeTab === 'content' ||
+        activeTab === 'student_monitor' ||
+        activeTab === 'website_courses'
+      }
       onOpenGuide={() => selectAdminTab('guide')}
       topBarExtra={
         <AdminTimeZoneSwitcher
@@ -7426,6 +7503,94 @@ export const AdminDashboard: React.FC = () => {
             onDemoAddMessage={(msg) =>
               setDemoData((prev) => ({ ...prev, messages: [...prev.messages, msg] }))
             }
+            onToast={showToast}
+          />
+        )}
+
+        {/* OWNER-ONLY: WEBSITE › COURSES (LIVE LANDING PAGE COURSE CARDS EDITOR) */}
+        {activeTab === 'website_courses' && isOwner && (
+          <WebsiteCoursesWorkspace
+            websiteCourses={websiteCourses}
+            classes={classes}
+            schoolTimeZone={schoolTimeZone}
+            onSaveCourse={async ({ course, alsoUpdateClassPrice }) => {
+              if (useLocalDemo) {
+                const saved: WebsiteCourse = {
+                  ...course,
+                  updatedAt: new Date().toISOString(),
+                };
+                setDemoData((prev) => ({
+                  ...prev,
+                  websiteCourses: [
+                    saved,
+                    ...(prev.websiteCourses || DEFAULT_WEBSITE_COURSES).filter(
+                      (c) => c.id !== saved.id
+                    ),
+                  ].sort((a, b) => a.displayOrder - b.displayOrder),
+                  classes:
+                    alsoUpdateClassPrice && saved.linkedClassId
+                      ? prev.classes.map((cls) =>
+                          cls.id === saved.linkedClassId
+                            ? { ...cls, priceMmk: saved.isFree ? 0 : saved.priceAmount }
+                            : cls
+                        )
+                      : prev.classes,
+                }));
+                return saved;
+              }
+              return saveWebsiteCourse({
+                course,
+                alsoUpdateClassPrice,
+                actor: {
+                  uid: actor.uid,
+                  email: actor.email,
+                },
+              });
+            }}
+            onDeleteCourse={async (courseId) => {
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  websiteCourses: (prev.websiteCourses || DEFAULT_WEBSITE_COURSES).filter(
+                    (c) => c.id !== courseId
+                  ),
+                }));
+                return;
+              }
+              await deleteWebsiteCourse(courseId, {
+                uid: actor.uid,
+                email: actor.email,
+              });
+            }}
+            onReorderCourses={async (ordered) => {
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  websiteCourses: ordered.map((c, idx) => ({
+                    ...c,
+                    displayOrder: idx + 1,
+                  })),
+                }));
+                return;
+              }
+              await reorderWebsiteCourses(ordered, {
+                uid: actor.uid,
+                email: actor.email,
+              });
+            }}
+            onResetToDefault={async () => {
+              if (useLocalDemo) {
+                setDemoData((prev) => ({
+                  ...prev,
+                  websiteCourses: DEFAULT_WEBSITE_COURSES,
+                }));
+                return DEFAULT_WEBSITE_COURSES;
+              }
+              return resetWebsiteCoursesToDefault({
+                uid: actor.uid,
+                email: actor.email,
+              });
+            }}
             onToast={showToast}
           />
         )}

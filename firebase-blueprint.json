@@ -1443,6 +1443,49 @@
         "submissionTypes", "attachments", "dueAt", "allowResubmit", "maxScore", "status",
         "teacherIds", "studentIds", "createdBy", "createdByName", "createdAt", "updatedAt"
       ]
+    },
+    "WebsiteCourse": {
+      "title": "WebsiteCourse",
+      "description": "Owner-editable landing page course card with English and Myanmar copy, world-time schedule, multi-currency pricing, CTA link, and visibility order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "titleMy": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "descriptionMy": { "type": "string", "maxLength": 800 },
+        "levelLabel": { "type": "string", "enum": ["A1", "A2", "B1", "B1+", "B2", "C1"] },
+        "format": { "type": "string", "enum": ["Group", "1-on-1", "Free community"] },
+        "durationWeeks": { "type": "number" },
+        "badgeText": { "type": "string", "maxLength": 60 },
+        "badgeTextMy": { "type": "string", "maxLength": 80 },
+        "scheduleDays": { "type": "array" },
+        "startTimeMmt": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "schoolTimeZone": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "flexibleSchedule": { "type": "boolean" },
+        "priceAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["MMK", "THB", "USD", "SGD", "IDR"] },
+        "isFree": { "type": "boolean" },
+        "priceNote": { "type": "string", "maxLength": 80 },
+        "priceNoteMy": { "type": "string", "maxLength": 100 },
+        "buttonText": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "buttonTextMy": { "type": "string", "maxLength": 100 },
+        "ctaTargetType": { "type": "string", "enum": ["enroll_form", "join_code", "external_link"] },
+        "ctaJoinCode": { "type": "string", "maxLength": 32 },
+        "ctaExternalUrl": { "type": "string", "maxLength": 500 },
+        "linkedClassId": { "type": "string", "maxLength": 128 },
+        "visible": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["published", "draft"] },
+        "displayOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "title", "description", "levelLabel", "format", "durationWeeks",
+        "scheduleDays", "startTimeMmt", "schoolTimeZone", "flexibleSchedule",
+        "priceAmount", "currency", "isFree", "buttonText", "ctaTargetType",
+        "visible", "status", "displayOrder", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1673,6 +1716,10 @@
     "/homework/{homeworkId}": {
       "schema": { "$ref": "#/entities/HomeworkAssignment" },
       "description": "Teacher-set class homework assignments with clear instructions, attachments, deadlines, visibleFrom scheduling, and optional assignedStudentIds. Students read only published, released homework for their class/themselves; teachers manage their classes' homework; Owner manages all."
+    },
+    "/websiteCourses/{courseId}": {
+      "schema": { "$ref": "#/entities/WebsiteCourse" },
+      "description": "Owner-editable public landing page course cards. Anyone (including signed-out visitors) can read documents where visible == true and status == 'published'; only Owner/Admin can read drafts/hidden cards and create/update/delete."
     }
   }
 }

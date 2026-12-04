@@ -2134,3 +2134,47 @@ export interface StudentActivityEvent {
   createdAtIso: string;
 }
 
+// ==========================================
+// Part 10: Owner-Editable Website Courses (/websiteCourses)
+// ==========================================
+
+export type WebsiteCourseLevelLabel = 'A1' | 'A2' | 'B1' | 'B1+' | 'B2' | 'C1';
+export type WebsiteCourseFormat = 'Group' | '1-on-1' | 'Free community';
+export type WebsiteCourseCurrency = 'MMK' | 'THB' | 'USD' | 'SGD' | 'IDR';
+export type WebsiteCourseCtaTargetType = 'enroll_form' | 'join_code' | 'external_link';
+export type WebsiteCourseStatus = 'published' | 'draft';
+
+export interface WebsiteCourse {
+  id: string;
+  title: string;
+  titleMy?: string;
+  description: string;
+  descriptionMy?: string;
+  levelLabel: WebsiteCourseLevelLabel;
+  format: WebsiteCourseFormat;
+  durationWeeks: number;
+  badgeText?: string;
+  badgeTextMy?: string;
+  scheduleDays: string[];
+  startTimeMmt: string; // HH:mm in schoolTimeZone (Asia/Yangon)
+  schoolTimeZone: string; // 'Asia/Yangon'
+  flexibleSchedule: boolean;
+  priceAmount: number;
+  currency: WebsiteCourseCurrency;
+  isFree: boolean;
+  priceNote?: string;
+  priceNoteMy?: string;
+  buttonText: string;
+  buttonTextMy?: string;
+  ctaTargetType: WebsiteCourseCtaTargetType;
+  ctaJoinCode?: string;
+  ctaExternalUrl?: string;
+  linkedClassId?: string;
+  visible: boolean;
+  status: WebsiteCourseStatus;
+  displayOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+

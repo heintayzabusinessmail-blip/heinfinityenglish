@@ -5,11 +5,15 @@ import { collection, doc, getDoc, getDocs, query, where } from 'firebase/firesto
 import { ArrowLeft, CheckCircle2, FileText, GraduationCap, X } from 'lucide-react';
 import { db } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
-import { buildDemoDataset } from '../data/demoData';
 import { DEFAULT_PRIVACY_POLICY, DEFAULT_TERMS_OF_SERVICE } from '../data/placementBank';
 import { submitPublicLead } from '../services/firestoreService';
-import { Course, LeadSource, PublicSiteConfig } from '../types/hq';
-import { formatMmk } from '../utils/myanmar';
+import { LeadSource, PublicSiteConfig, WebsiteCourse } from '../types/hq';
+import {
+  formatWebsiteCoursePrice,
+  getCachedWebsiteCourses,
+  normalizeLevelLabelToFilterId,
+  setCachedWebsiteCourses,
+} from '../utils/websiteCourses';
 import {
   detectBrowserTimeZone,
   getCityLabelForTimeZone,
@@ -22,14 +26,18 @@ import {
 } from '../components/WorldTimeComponents';
 
 export const PublicEnrollPage: React.FC = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang: 'en' | 'my' = i18n.language?.startsWith('my') ? 'my' : 'en';
   const { isDemoSandbox, setDemoData } = useAuth();
   const [searchParams] = useSearchParams();
   const presetLevel = searchParams.get('level') || '';
   const presetCourseId = searchParams.get('course') || '';
+  const presetClassId = searchParams.get('classId') || '';
   const presetName = searchParams.get('name') || '';
 
-  const [courses, setCourses] = useState<Course[]>([]);
+  const [courses, setCourses] = useState<WebsiteCourse[]>(() =>
+    getCachedWebsiteCourses().filter((c) => c.visible && c.status === 'published')
+  );
   const [privacyPolicy, setPrivacyPolicy] = useState(DEFAULT_PRIVACY_POLICY);
   const [termsOfService, setTermsOfService] = useState(DEFAULT_TERMS_OF_SERVICE);
   const [legalModal, setLegalModal] = useState<'privacy' | 'terms' | null>(null);
@@ -62,26 +70,34 @@ export const PublicEnrollPage: React.FC = () => {
   useEffect(() => {
     let active = true;
     async function loadPublic() {
-      const demo = buildDemoDataset();
       try {
         const [crsSnap, pubSnap] = await Promise.all([
-          getDocs(query(collection(db, 'courses'), where('published', '==', true))),
+          getDocs(
+            query(
+              collection(db, 'websiteCourses'),
+              where('visible', '==', true),
+              where('status', '==', 'published')
+            )
+          ),
           getDoc(doc(db, 'settings', 'public')),
         ]);
         if (!active) return;
-        const filterPublicCourses = (list: Course[]) =>
-          list.filter(
-            (c) =>
-              c.courseType !== 'IELTS / Exam Prep' &&
-              !/\bielts\b/i.test(c.title || '') &&
-              !/\bielts\b/i.test(c.description || '')
-          );
-        const loadedCourses = filterPublicCourses(crsSnap.docs.map((d) => d.data() as Course));
-        const finalCourses = loadedCourses.length > 0 ? loadedCourses : filterPublicCourses(demo.courses);
+        const loadedCourses = crsSnap.docs
+          .map((d) => d.data() as WebsiteCourse)
+          .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
+        if (loadedCourses.length > 0) {
+          setCachedWebsiteCourses(loadedCourses);
+        }
+        const finalCourses =
+          loadedCourses.length > 0
+            ? loadedCourses
+            : getCachedWebsiteCourses().filter((c) => c.visible && c.status === 'published');
         setCourses(finalCourses);
         if (!presetCourseId) {
           const match = presetLevel
-            ? finalCourses.find((c) => c.levelId === presetLevel)
+            ? finalCourses.find(
+                (c) => normalizeLevelLabelToFilterId(c.levelLabel) === presetLevel
+              )
             : finalCourses[0];
           if (match) setChosenCourseId(match.id);
         }
@@ -90,13 +106,11 @@ export const PublicEnrollPage: React.FC = () => {
           if (cfg.privacyPolicy) setPrivacyPolicy(cfg.privacyPolicy);
           if (cfg.termsOfService) setTermsOfService(cfg.termsOfService);
         }
-      } catch {
+      } catch (err) {
+        console.error('[PublicEnrollPage] Failed to load websiteCourses:', err);
         if (!active) return;
-        const fallbackCourses = demo.courses.filter(
-          (c) =>
-            c.courseType !== 'IELTS / Exam Prep' &&
-            !/\bielts\b/i.test(c.title || '') &&
-            !/\bielts\b/i.test(c.description || '')
+        const fallbackCourses = getCachedWebsiteCourses().filter(
+          (c) => c.visible && c.status === 'published'
         );
         setCourses(fallbackCourses);
         if (!presetCourseId && fallbackCourses[0]) setChosenCourseId(fallbackCourses[0].id);
@@ -114,6 +128,7 @@ export const PublicEnrollPage: React.FC = () => {
     e.preventDefault();
     if (!agreedToTerms || !fullName.trim() || !phoneTelegram.trim()) return;
     setSubmitting(true);
+    const linkedClassId = selectedCourse?.linkedClassId || presetClassId || '';
     const payload = {
       fullName: fullName.trim(),
       email: email.trim(),
@@ -129,7 +144,10 @@ export const PublicEnrollPage: React.FC = () => {
       referredByCode: referredByCode.trim().toUpperCase() || undefined,
       chosenCourseId: selectedCourse?.id,
       chosenCourseTitle: selectedCourse?.title,
-      recommendedLevel: selectedCourse?.levelId,
+      recommendedLevel: selectedCourse
+        ? normalizeLevelLabelToFilterId(selectedCourse.levelLabel)
+        : undefined,
+      notes: linkedClassId ? `Linked class ID: ${linkedClassId}` : undefined,
       stage: 'New inquiry' as const,
       agreedToTerms: true,
     };
@@ -273,11 +291,16 @@ export const PublicEnrollPage: React.FC = () => {
                 onChange={(e) => setChosenCourseId(e.target.value)}
                 className="hq-input"
               >
-                {courses.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    [{c.levelId}] {c.title} — {formatMmk(c.priceMmk)}
-                  </option>
-                ))}
+                {courses.map((c) => {
+                  const titleText = lang === 'my' && c.titleMy?.trim() ? c.titleMy.trim() : c.title;
+                  const { priceLabel, noteLabel } = formatWebsiteCoursePrice(c, lang);
+                  return (
+                    <option key={c.id} value={c.id}>
+                      [{c.levelLabel}] {titleText} — {priceLabel}
+                      {noteLabel ? ` (${noteLabel})` : ''}
+                    </option>
+                  );
+                })}
               </select>
             </div>
 
