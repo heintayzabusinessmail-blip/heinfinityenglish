@@ -173,6 +173,7 @@ import {
 } from '../components/InteractiveGuideWorkspace';
 import { StudentActivityMonitorWorkspace } from '../components/StudentActivityMonitorWorkspace';
 import { MaterialInventorySyncModal } from '../components/MaterialInventorySyncModal';
+import { CheckAllClassesModal } from '../components/CheckAllClassesModal';
 import { StaffHomeworkWorkspace } from '../components/StaffHomeworkWorkspace';
 
 type TeacherTab =
@@ -345,6 +346,8 @@ export const TeacherPortal: React.FC = () => {
   } | null>(null);
   const [scheduleModalCohort, setScheduleModalCohort] = useState<ClassCohort | null>(null);
   const [scheduleModalOpenEmpowerPreview, setScheduleModalOpenEmpowerPreview] = useState(false);
+  const [checkAllClassesModalOpen, setCheckAllClassesModalOpen] = useState(false);
+  const [checkAllClassesInitialId, setCheckAllClassesInitialId] = useState<string | undefined>(undefined);
   const [monitorClassFilter, setMonitorClassFilter] = useState<string>('ALL');
   const [localGuideProgress, setLocalGuideProgress] = useState<UserGuideProgress | undefined>(
     effectiveProfile?.guideProgress
@@ -2925,17 +2928,30 @@ export const TeacherPortal: React.FC = () => {
               <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
                 {t('materials.oneSourceBannerDesc')}
               </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setInventoryInitialClassId('ALL');
-                  setInventoryModalOpen(true);
-                }}
-                className="hq-btn-secondary text-xs min-h-[36px]"
-              >
-                <FolderSync className="w-3.5 h-3.5 text-[#8A1F31]" />
-                {t('materials.openInventoryBtn')}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCheckAllClassesInitialId(undefined);
+                    setCheckAllClassesModalOpen(true);
+                  }}
+                  className="hq-btn-secondary text-xs min-h-[36px] border-[#8A1F31]/30 text-[#8A1F31] dark:text-amber-300"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#8A1F31]" />
+                  <span>{t('classAudit.checkAllClassesBtn', 'Check all classes')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInventoryInitialClassId('ALL');
+                    setInventoryModalOpen(true);
+                  }}
+                  className="hq-btn-secondary text-xs min-h-[36px]"
+                >
+                  <FolderSync className="w-3.5 h-3.5 text-[#8A1F31]" />
+                  {t('materials.openInventoryBtn')}
+                </button>
+              </div>
             </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {classes.map((cls) => {
@@ -3855,6 +3871,26 @@ export const TeacherPortal: React.FC = () => {
         users={enrolledStudentProfiles}
         actor={teacherActor}
         initialClassId={inventoryInitialClassId}
+        onToast={(msg: string) => setFeedbackBanner(msg)}
+      />
+
+      <CheckAllClassesModal
+        open={checkAllClassesModalOpen}
+        onClose={() => setCheckAllClassesModalOpen(false)}
+        classes={classes}
+        sessions={sessions}
+        attendance={attendance}
+        homework={homeworkList}
+        lessonItems={lessonItems}
+        classLessons={classLessonsDocs}
+        contentLessons={contentLessons}
+        users={enrolledStudentProfiles}
+        actor={{
+          uid: teacherUid,
+          email: effectiveProfile?.email || '',
+          role: (effectiveRole || 'teacher') as 'teacher' | 'admin' | 'owner',
+        }}
+        initialClassId={checkAllClassesInitialId}
         onToast={(msg: string) => setFeedbackBanner(msg)}
       />
     </Layout>

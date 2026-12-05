@@ -272,6 +272,7 @@ import { GlobalSearchItem } from '../components/GlobalSearchModal';
 import { ContentStudioWorkspace } from '../components/ContentStudioWorkspace';
 import { StaffResultsWorkspace } from '../components/StaffResultsWorkspace';
 import { MaterialInventorySyncModal } from '../components/MaterialInventorySyncModal';
+import { CheckAllClassesModal } from '../components/CheckAllClassesModal';
 import { StaffHomeworkWorkspace } from '../components/StaffHomeworkWorkspace';
 import { fetchAndBuildAttachedB2Bank } from '../utils/b2BankLoader';
 import { buildAutoScheduleForLevel } from '../utils/levelTemplateEngine';
@@ -530,6 +531,8 @@ export const AdminDashboard: React.FC = () => {
   const [liTargetSessionId, setLiTargetSessionId] = useState('');
   const [inventoryModalOpen, setInventoryModalOpen] = useState(false);
   const [inventoryInitialClassId, setInventoryInitialClassId] = useState('ALL');
+  const [checkAllClassesModalOpen, setCheckAllClassesModalOpen] = useState(false);
+  const [checkAllClassesInitialId, setCheckAllClassesInitialId] = useState<string | undefined>(undefined);
 
   // Course creation state
   const [crsLevelId, setCrsLevelId] = useState('B2');
@@ -5458,6 +5461,18 @@ export const AdminDashboard: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
+                    setCheckAllClassesInitialId(undefined);
+                    setCheckAllClassesModalOpen(true);
+                  }}
+                  className="hq-btn-secondary px-4 min-h-[46px] text-sm border-[#8A1F31]/30 text-[#8A1F31] dark:text-amber-300"
+                  title="Scan all classes for duplicate sessions, Empower order mismatches, missing lessons, and wrong future Done flags"
+                >
+                  <ShieldCheck className="w-4 h-4 text-[#8A1F31]" />
+                  <span>{t('classAudit.checkAllClassesBtn', 'Check all classes')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     setInventoryInitialClassId('ALL');
                     setInventoryModalOpen(true);
                   }}
@@ -5757,6 +5772,18 @@ export const AdminDashboard: React.FC = () => {
                           >
                             <Sparkles className="w-3.5 h-3.5 text-[#8A1F31]" />
                             <span>Re-order sessions to Empower order</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCheckAllClassesInitialId(cohort.id);
+                              setCheckAllClassesModalOpen(true);
+                            }}
+                            className="hq-btn-ghost text-xs px-3 min-h-[40px] border-[#8A1F31]/30 text-[#8A1F31]"
+                            title="Check duplicate sessions, Empower order mismatches, and wrong future Done flags across classes"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>{t('classAudit.checkAllClassesBtn', 'Check all classes')}</span>
                           </button>
                           <button
                             type="button"
@@ -8012,6 +8039,22 @@ export const AdminDashboard: React.FC = () => {
         users={users}
         actor={actor}
         initialClassId={inventoryInitialClassId}
+        onToast={showToast}
+      />
+
+      <CheckAllClassesModal
+        open={checkAllClassesModalOpen}
+        onClose={() => setCheckAllClassesModalOpen(false)}
+        classes={classes}
+        sessions={sessions}
+        attendance={attendance}
+        homework={homeworkList}
+        lessonItems={lessonItems}
+        classLessons={classLessonsDocs}
+        contentLessons={contentLessons}
+        users={users}
+        actor={actor}
+        initialClassId={checkAllClassesInitialId}
         onToast={showToast}
       />
 

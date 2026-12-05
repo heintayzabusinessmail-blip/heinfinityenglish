@@ -54,6 +54,8 @@ interface StudentHomeworkWorkspaceProps {
   guardianUid?: string;
   isGuardian?: boolean;
   classes: ClassCohort[];
+  selectedClassId?: string;
+  onSelectClass?: (classId: string) => void;
   enrolledClassIds?: string[];
   homeworkList: HomeworkAssignment[];
   submissions: Submission[];
@@ -135,6 +137,8 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
   studentId,
   isGuardian = false,
   classes,
+  selectedClassId,
+  onSelectClass,
   enrolledClassIds: enrolledClassIdsProp = [],
   homeworkList,
   submissions,
@@ -231,10 +235,13 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
         ) {
           return false;
         }
+        if (classes.length > 1 && selectedClassId && hw.classId && hw.classId !== selectedClassId) {
+          return false;
+        }
         return true;
       })
       .sort((a, b) => (a.dueAt || '').localeCompare(b.dueAt || ''));
-  }, [homeworkList, allEnrolledClassIds, studentId]);
+  }, [homeworkList, allEnrolledClassIds, studentId, classes.length, selectedClassId]);
 
   // Deep-link support when clicking a homework notification ("New homework", "Homework reminder", "Homework marked")
   useEffect(() => {
@@ -1369,6 +1376,30 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
           <ArrowRight className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {classes.length > 1 && onSelectClass && (
+        <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+          <span className="text-xs font-bold text-[#6E6468] dark:text-[#A89CA0]">
+            {t('student.classSelectorLabel', 'Class')}:
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {classes.map((cls) => (
+              <button
+                key={cls.id}
+                type="button"
+                onClick={() => onSelectClass(cls.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                  selectedClassId === cls.id
+                    ? 'bg-[#8A1F31] text-white border-[#8A1F31]'
+                    : 'bg-[#FCF8F7] dark:bg-[#181417] text-[#1F1A1C] dark:text-white border-[#EFE5E3] dark:border-[#2E272B] hover:border-[#8A1F31]'
+                }`}
+              >
+                {cls.name} (Level {cls.levelId})
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Collapsible "How homework works" Box (remembers closed) */}
       <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] overflow-hidden">

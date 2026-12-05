@@ -193,6 +193,7 @@ import { formatLevelDisplayCode, isSameLevel } from '../utils/quizEngine';
 import {
   compareEmpowerLessonCodes,
   ensureEmpowerStructureLoaded,
+  formatCleanLessonTitle,
   getCanonicalEmpowerUnitTitle,
   getStructureItemByLessonCode,
   getStructureItemsForLevel,
@@ -206,6 +207,7 @@ import {
 } from '../services/starterSeedService';
 import { stripQuizKeysForStudent } from '../utils/b2BankLoader';
 import {
+  buildStudentSessionDoneKey,
   deduplicatePracticeQuizzes,
   getHomeFocusAndUpcomingSessions,
   getSessionLesson,
@@ -1102,10 +1104,7 @@ export const StudentPortal: React.FC = () => {
       }
 
       const displayCode = params.lessonCode || '';
-      const cleanTitle = (params.title || '').replace(
-        displayCode ? new RegExp(`^${displayCode}\\s*[·:—-]\\s*`, 'i') : /^$/,
-        ''
-      );
+      const cleanTitle = formatCleanLessonTitle(params.title, displayCode);
       setLiveLessonUpdateBannerItem({
         updateKey,
         lessonCode: displayCode,
@@ -1615,15 +1614,28 @@ export const StudentPortal: React.FC = () => {
 
   const activeLevelId = activeClass?.levelId || selectedLevelId || myLevelIds[0] || 'B2';
 
-  useEffect(() => {
-    if (!selectedClassId && classes.length > 0) {
-      const firstActive = classes.find((c) => c.status !== 'Archived') || classes[0];
-      setSelectedClassId(firstActive.id);
-      if (firstActive.levelId) {
-        setSelectedLevelId(firstActive.levelId);
+  const selectStudentClass = (classId: string) => {
+    setSelectedClassId(classId);
+    const chosen = classes.find((c) => c.id === classId);
+    if (chosen?.levelId) {
+      setSelectedLevelId(chosen.levelId);
+    }
+    if (targetStudentId) {
+      try {
+        localStorage.setItem(`hq_student_selected_class_${targetStudentId}`, classId);
+      } catch {
+        // ignore storage errors
       }
     }
-  }, [classes, selectedClassId]);
+    if (!isGuardian && !useLocalDemo && effectiveProfile?.uid) {
+      updateDoc(doc(db, 'users', effectiveProfile.uid), {
+        customFields: {
+          ...(effectiveProfile.customFields || {}),
+          selectedClassId: classId,
+        },
+      }).catch(() => undefined);
+    }
+  };
 
   useEffect(() => {
     if (effectiveProfile?.guideProgress) {
@@ -1716,15 +1728,26 @@ export const StudentPortal: React.FC = () => {
 
   const todayMmt = getMyanmarTodayIso();
 
-  // ONE shared session normalizer (honors Teacher manual overrides & Empower order, filters strictly by class level)
+  // ONE shared session normalizer (deduplicates sessions per class+date+time/lessonCode, honors Teacher manual overrides & Empower order, filters strictly by class level)
   const normalizedSessions = useMemo(() => {
     void empowerStructureReady;
     return normalizeClassSessionsForStudent({
       sessions,
       classes,
       publishedStudioLessons,
+      attendance,
+      lessonItems,
+      classLessons: classLessonsDocs,
     });
-  }, [sessions, classes, publishedStudioLessons, empowerStructureReady]);
+  }, [
+    sessions,
+    classes,
+    publishedStudioLessons,
+    attendance,
+    lessonItems,
+    classLessonsDocs,
+    empowerStructureReady,
+  ]);
 
   // ONE shared context passed to getSessionLesson() across Home, Lessons, Schedule, Practice, and the live banner
   const sessionResolverCtx: SessionLessonResolverContext = useMemo(
@@ -1761,6 +1784,148 @@ export const StudentPortal: React.FC = () => {
       schoolTimeZone,
     ]
   );
+
+  // Per-class summary cards for Home "My classes" selector & "Also today/soon" link
+  const myClassCards = useMemo(() => {
+    const activeClasses = classes.filter((c) => c.status !== 'Archived');
+    const list = activeClasses.length > 0 ? activeClasses : classes;
+    return list.map((cls) => {
+      const clsSessions = [...normalizedSessions]
+        .filter(
+          (s) =>
+            s.classId === cls.id &&
+            s.status !== 'Cancelled' &&
+            (!s.levelId || isSameLevel(s.levelId, cls.levelId))
+        )
+        .sort((a, b) =>
+          `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
+        );
+      const focusInfo = getHomeFocusAndUpcomingSessions(cls.id, sessionResolverCtx);
+      const completedCount = clsSessions.filter((s) => {
+        const res = getSessionLesson(s.classId, s.id, sessionResolverCtx);
+        return res?.sessionStatus === 'Done';
+      }).length;
+      const totalCount = clsSessions.length;
+      const pct = totalCount > 0 ? Math.min(100, Math.round((completedCount / totalCount) * 100)) : 0;
+      return {
+        cohort: cls,
+        focus: focusInfo.todayOrNext,
+        completedCount,
+        totalCount,
+        pct,
+      };
+    });
+  }, [classes, normalizedSessions, sessionResolverCtx]);
+
+  // Initialize selectedClassId: restore saved preference (localStorage / profile), or default to the class with the SOONEST session across all enrolled classes
+  useEffect(() => {
+    if (classes.length === 0) return;
+    if (selectedClassId && classes.some((c) => c.id === selectedClassId)) return;
+
+    let savedId = '';
+    if (targetStudentId) {
+      try {
+        savedId = localStorage.getItem(`hq_student_selected_class_${targetStudentId}`) || '';
+      } catch {
+        savedId = '';
+      }
+    }
+    if (!savedId) {
+      const prof = linkedStudent || effectiveProfile;
+      savedId = String(prof?.customFields?.selectedClassId || '');
+    }
+    if (savedId && classes.some((c) => c.id === savedId)) {
+      const matched = classes.find((c) => c.id === savedId)!;
+      setSelectedClassId(matched.id);
+      if (matched.levelId) setSelectedLevelId(matched.levelId);
+      return;
+    }
+
+    // Default to the class with the soonest upcoming/today session across all classes
+    const cardsWithFocus = myClassCards
+      .filter((card) => Boolean(card.focus))
+      .sort((a, b) =>
+        (a.focus!.localTime.startAtUtc || '').localeCompare(b.focus!.localTime.startAtUtc || '')
+      );
+    const chosen =
+      cardsWithFocus[0]?.cohort ||
+      classes.find((c) => c.status !== 'Archived') ||
+      classes[0];
+    if (chosen) {
+      setSelectedClassId(chosen.id);
+      if (chosen.levelId) setSelectedLevelId(chosen.levelId);
+    }
+  }, [
+    classes,
+    selectedClassId,
+    targetStudentId,
+    linkedStudent,
+    effectiveProfile,
+    myClassCards,
+  ]);
+
+  // Auto-clean any wrong future-date session IDs or bare lesson codes on future-only sessions from student completedLessonIds
+  const cleanedFutureDoneRef = useRef(false);
+  useEffect(() => {
+    if (
+      useLocalDemo ||
+      isGuardian ||
+      !effectiveProfile?.uid ||
+      cleanedFutureDoneRef.current ||
+      normalizedSessions.length === 0
+    ) {
+      return;
+    }
+    const currentCompleted = effectiveProfile.completedLessonIds || [];
+    if (currentCompleted.length === 0) return;
+
+    const futureSessionIds = new Set<string>();
+    const pastOrTodayCodes = new Set<string>();
+    const futureOnlyCodes = new Set<string>();
+
+    for (const s of normalizedSessions) {
+      if (s.status === 'Cancelled') continue;
+      if (s.date > todayMmt) {
+        futureSessionIds.add(s.id);
+        futureSessionIds.add(buildStudentSessionDoneKey(s.classId, s.id));
+        if (s.lessonCode) futureOnlyCodes.add(s.lessonCode.toUpperCase());
+      } else if (s.lessonCode) {
+        pastOrTodayCodes.add(s.lessonCode.toUpperCase());
+      }
+    }
+
+    const cleanedList = currentCompleted.filter((key) => {
+      if (futureSessionIds.has(key)) return false;
+      const upper = key.toUpperCase();
+      if (futureOnlyCodes.has(upper) && !pastOrTodayCodes.has(upper)) return false;
+      return true;
+    });
+
+    if (cleanedList.length !== currentCompleted.length) {
+      cleanedFutureDoneRef.current = true;
+      setLocalCompletedLessonIds(cleanedList);
+      updateDoc(doc(db, 'users', effectiveProfile.uid), {
+        completedLessonIds: cleanedList,
+      }).catch(() => undefined);
+    }
+  }, [
+    useLocalDemo,
+    isGuardian,
+    effectiveProfile?.uid,
+    effectiveProfile?.completedLessonIds,
+    normalizedSessions,
+    todayMmt,
+  ]);
+
+  const alsoSoonOtherClass = useMemo(() => {
+    if (myClassCards.length <= 1) return null;
+    const othersWithFocus = myClassCards
+      .filter((c) => c.cohort.id !== activeClass?.id && Boolean(c.focus))
+      .sort((a, b) =>
+        (a.focus!.localTime.startAtUtc || '').localeCompare(b.focus!.localTime.startAtUtc || '')
+      );
+    return othersWithFocus[0] || null;
+  }, [myClassCards, activeClass?.id]);
 
   // ONE shared resolver for Home focus (Today or auto-advanced Next; Done/ended NEVER appears as Today) & Upcoming
   const homeSessions = useMemo(
@@ -1799,12 +1964,22 @@ export const StudentPortal: React.FC = () => {
     [attendance, todayMmt]
   );
   const pastSessionsCount = useMemo(
-    () => sessions.filter((s) => s.status !== 'Cancelled' && s.date <= todayMmt).length,
-    [sessions, todayMmt]
+    () =>
+      normalizedSessions.filter(
+        (s) =>
+          s.status !== 'Cancelled' &&
+          s.date <= todayMmt &&
+          (!activeClass || s.classId === activeClass.id)
+      ).length,
+    [normalizedSessions, todayMmt, activeClass]
   );
   const honestAttendanceRate = useMemo(
-    () => computeHonestAttendanceRate(pastAttendance, pastSessionsCount),
-    [pastAttendance, pastSessionsCount]
+    () =>
+      computeHonestAttendanceRate(
+        activeClass ? pastAttendance.filter((a) => a.classId === activeClass.id) : pastAttendance,
+        pastSessionsCount
+      ),
+    [pastAttendance, pastSessionsCount, activeClass]
   );
 
   const levelUnits = useMemo(() => {
@@ -1837,55 +2012,43 @@ export const StudentPortal: React.FC = () => {
     return Array.from(byUnitNum.values()).sort((a, b) => a.unitNumber - b.unitNumber);
   }, [starterBundle, units, lessonItems, activeLevelId]);
 
+  // Reconciled session list: Home progress ("X of N planned lessons"), Lessons ("N sessions"), Schedule, and Attendance all use this exact same list for activeClass!
   const plannedSessionsForClass = useMemo(() => {
     if (!activeClass) return [];
-    return normalizedSessions.filter(
-      (s) =>
-        s.classId === activeClass.id &&
-        s.status !== 'Cancelled' &&
-        Boolean(
-          s.lessonCode ||
-            s.practiceSetId ||
-            s.sessionKind === 'lesson' ||
-            s.sessionKind === 'studio_lesson'
-        )
-    );
+    return [...normalizedSessions]
+      .filter(
+        (s) =>
+          s.classId === activeClass.id &&
+          s.status !== 'Cancelled' &&
+          (!s.levelId || isSameLevel(s.levelId, activeClass.levelId))
+      )
+      .sort((a, b) =>
+        `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
+      );
   }, [normalizedSessions, activeClass]);
 
   const progressSummary = useMemo(() => {
-    const forLevel = unitProgress.filter((up) => up.levelId === activeLevelId);
+    const forLevel = unitProgress.filter((up) => isSameLevel(up.levelId, activeLevelId));
     const avgFromUnits =
       forLevel.length > 0
         ? Math.round(forLevel.reduce((sum, u) => sum + u.bestScorePct, 0) / forLevel.length)
         : 0;
+    const attemptsForLevel = canonicalQuizAttempts.filter((a) =>
+      isSameLevel(a.levelId, activeLevelId)
+    );
     const avgFromAttempts =
-      canonicalQuizAttempts.length > 0
+      attemptsForLevel.length > 0
         ? Math.round(
-            canonicalQuizAttempts.reduce((sum, a) => sum + a.scorePct, 0) /
-              canonicalQuizAttempts.length
+            attemptsForLevel.reduce((sum, a) => sum + a.scorePct, 0) /
+              attemptsForLevel.length
           )
         : 0;
     const avgBest = avgFromUnits || avgFromAttempts;
 
     if (plannedSessionsForClass.length > 0) {
-      const completedAttemptSetIds = new Set(canonicalQuizAttempts.map((a) => a.quizId));
-      const completedLessonCodes = new Set(
-        canonicalQuizAttempts
-          .map((a) => levelLockedQuizzes.find((q) => q.id === a.quizId)?.lessonCode)
-          .filter(Boolean) as string[]
-      );
       const completedPlannedCount = plannedSessionsForClass.filter((s) => {
-        if (s.lessonCode && completedLessonSet.has(s.lessonCode)) return true;
-        if (completedLessonSet.has(s.id)) return true;
-        if (s.practiceSetId && completedAttemptSetIds.has(s.practiceSetId)) return true;
-        if (s.lessonCode && completedLessonCodes.has(s.lessonCode)) return true;
-        if (
-          s.unitNumber &&
-          forLevel.some((up) => up.unit === s.unitNumber && up.completionPct >= 100)
-        ) {
-          return true;
-        }
-        return false;
+        const resolved = getSessionLesson(s.classId, s.id, sessionResolverCtx);
+        return resolved?.sessionStatus === 'Done';
       }).length;
       const totalPlanned = plannedSessionsForClass.length;
       const pct = Math.min(100, Math.round((completedPlannedCount / totalPlanned) * 100));
@@ -1895,7 +2058,7 @@ export const StudentPortal: React.FC = () => {
         totalUnits: totalPlanned,
         pct,
         avgBest,
-        count: forLevel.length + canonicalQuizAttempts.length,
+        count: forLevel.length + attemptsForLevel.length,
       };
     }
 
@@ -1916,8 +2079,7 @@ export const StudentPortal: React.FC = () => {
     levelUnits.length,
     plannedSessionsForClass,
     canonicalQuizAttempts,
-    levelLockedQuizzes,
-    completedLessonSet,
+    sessionResolverCtx,
   ]);
 
   // Handle "Join class" -> automatic Present / Late attendance!
@@ -3214,6 +3376,8 @@ export const StudentPortal: React.FC = () => {
             activeLevelId={activeLevelId}
             enrolledLevelIds={myLevelIds}
             activeCohort={activeClass}
+            classes={classes}
+            onSelectClass={selectStudentClass}
             levels={myLevels}
             units={units}
             lessonItems={lessonItems}
@@ -3289,6 +3453,77 @@ export const StudentPortal: React.FC = () => {
         {/* TAB 1: OVERVIEW (LEARNER HOMEPAGE) */}
         {activeTab === 'overview' && (
           <div className="space-y-6">
+            {/* CLASS CHOICE ON HOME (Students with 2, 3, or More Classes) */}
+            {myClassCards.length > 1 && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
+                    <GraduationCap className="w-4 h-4" />
+                    <span>{t('student.myClasses', 'My classes')}</span>
+                  </div>
+                  <span className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                    {t(
+                      'student.selectClassHint',
+                      'Select a class to view its live sessions, materials, practice & progress'
+                    )}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {myClassCards.map((card) => {
+                    const isSelected = activeClass?.id === card.cohort.id;
+                    const nextLocalLabel = card.focus
+                      ? `${card.focus.localTime.localDateShort}, ${card.focus.localTime.localTimeShort} (${card.focus.localTime.cityLabel})`
+                      : t('student.schedulePending', 'Schedule pending');
+                    return (
+                      <button
+                        key={card.cohort.id}
+                        type="button"
+                        onClick={() => selectStudentClass(card.cohort.id)}
+                        className={`text-left rounded-2xl p-4 border transition-all cursor-pointer flex flex-col justify-between gap-2.5 ${
+                          isSelected
+                            ? 'border-2 border-[#8A1F31] bg-[#FFF8F5] dark:bg-[#2A1D21] ring-4 ring-[#8A1F31]/10 shadow-xs'
+                            : 'border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] hover:border-[#8A1F31]/60'
+                        }`}
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                                isSelected
+                                  ? 'bg-[#8A1F31] text-white'
+                                  : 'bg-[#FFF2EC] dark:bg-white/10 text-[#8A1F31] dark:text-[#FF8FA3]'
+                              }`}
+                            >
+                              Level {formatLevelDisplayCode(card.cohort.levelId)}
+                            </span>
+                            <span className="text-xs font-bold tabular-nums text-[#8A1F31] dark:text-[#FF8FA3]">
+                              {card.pct}%
+                            </span>
+                          </div>
+                          <div className="font-heading font-bold text-base text-[#1F1A1C] dark:text-white truncate">
+                            {card.cohort.name}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1 pt-1 border-t border-[#EFE5E3]/80 dark:border-[#2E272B]">
+                          <div className="text-xs text-[#6E6468] dark:text-[#CFC3C7] flex items-center gap-1.5 truncate">
+                            <Clock className="w-3.5 h-3.5 text-[#8A1F31] shrink-0" />
+                            <span className="truncate">
+                              {t('student.nextSessionShort', 'Next')}: <strong>{nextLocalLabel}</strong>
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#6E6468] dark:text-[#A89CA0] tabular-nums">
+                            {card.completedCount} of {card.totalCount}{' '}
+                            {t('student.plannedLessonsLabel', 'planned lessons')}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Next Class + Progress Ring Grid */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
               {/* Next Class Card — powered by shared getSessionLesson() */}
@@ -3303,7 +3538,7 @@ export const StudentPortal: React.FC = () => {
                     <h2 className="text-xl sm:text-2xl font-semibold mt-1">
                       {focusResolved
                         ? focusResolved.cohort?.name || focusResolved.session.className
-                        : 'No class scheduled yet'}
+                        : activeClass?.name || 'No class scheduled yet'}
                     </h2>
                   </div>
                   {focusResolved && (
@@ -3324,6 +3559,11 @@ export const StudentPortal: React.FC = () => {
                         <span className="text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3]">
                           {focusResolved.unitTitle}
                         </span>
+                        {focusResolved.lessonCode && (
+                          <span className="px-2 py-0.5 rounded bg-[#FFF2EC] dark:bg-white/10 border border-[#8A1F31]/20 font-mono text-[11px] font-bold text-[#8A1F31] dark:text-[#FFD23F]">
+                            {focusResolved.lessonCode}
+                          </span>
+                        )}
                         <span className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
                           · Level {formatLevelDisplayCode(focusResolved.levelId)}
                         </span>
@@ -3351,7 +3591,7 @@ export const StudentPortal: React.FC = () => {
                       />
                     </div>
 
-                    <div className="space-y-2 pt-3 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+                    <div className="space-y-2.5 pt-3 border-t border-[#EFE5E3] dark:border-[#2E272B]">
                       <div className="flex flex-wrap items-center gap-3">
                         {!isGuardian && (
                           <button
@@ -3372,6 +3612,27 @@ export const StudentPortal: React.FC = () => {
                           Open lessons
                         </button>
                       </div>
+                      {alsoSoonOtherClass?.focus && (
+                        <div className="pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => selectStudentClass(alsoSoonOtherClass.cohort.id)}
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8A1F31] dark:text-[#FF8FA3] hover:underline cursor-pointer"
+                          >
+                            <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {alsoSoonOtherClass.focus.sessionStatus === 'Today'
+                                ? t('student.alsoToday', 'Also today')
+                                : t('student.alsoSoon', 'Also soon')}
+                              : <strong>{alsoSoonOtherClass.cohort.name}</strong> (Level{' '}
+                              {formatLevelDisplayCode(alsoSoonOtherClass.cohort.levelId)}) at{' '}
+                              {alsoSoonOtherClass.focus.localTime.localDateShort},{' '}
+                              {alsoSoonOtherClass.focus.localTime.localTimeShort} (
+                              {alsoSoonOtherClass.focus.localTime.cityLabel}) →
+                            </span>
+                          </button>
+                        </div>
+                      )}
                       {!isGuardian && (
                         <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
                           Your attendance is marked automatically when you tap Join live class.
@@ -3623,9 +3884,14 @@ export const StudentPortal: React.FC = () => {
                               key={qz.id}
                               className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#181417] p-3 flex items-center justify-between gap-3"
                             >
-                              <div className="min-w-0">
+                              <div className="min-w-0 space-y-0.5">
+                                {qz.lessonCode && (
+                                  <span className="inline-block px-1.5 py-0.5 rounded bg-[#FFF2EC] dark:bg-white/10 font-mono text-[10px] font-bold text-[#8A1F31] dark:text-[#FFD23F]">
+                                    {qz.lessonCode}
+                                  </span>
+                                )}
                                 <div className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] truncate">
-                                  {qz.title}
+                                  {formatCleanLessonTitle(qz.title, qz.lessonCode)}
                                 </div>
                                 <div className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
                                   {qz.questions.length} questions
@@ -3991,18 +4257,34 @@ export const StudentPortal: React.FC = () => {
                   `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
                 );
 
-          const handleToggleLessonDone = async (lessonKey: string, currentlyDone: boolean) => {
+          const handleToggleLessonDone = async (
+            lessonKey: string,
+            currentlyDone: boolean,
+            legacyKeysToClean: string[] = []
+          ) => {
             if (isGuardian || !effectiveProfile) return;
             const nextDone = !currentlyDone;
+            const cleanSet = new Set(legacyKeysToClean.filter(Boolean));
             setLocalCompletedLessonIds((prev) =>
               nextDone
                 ? Array.from(new Set([...prev, lessonKey]))
-                : prev.filter((id) => id !== lessonKey)
+                : prev.filter((id) => id !== lessonKey && !cleanSet.has(id))
             );
             if (!useLocalDemo) {
               await toggleStudentLessonCompleted(effectiveProfile.uid, lessonKey, nextDone).catch(
                 () => undefined
               );
+              if (!nextDone && cleanSet.size > 0) {
+                for (const legacyKey of cleanSet) {
+                  if (legacyKey !== lessonKey && completedLessonSet.has(legacyKey)) {
+                    await toggleStudentLessonCompleted(
+                      effectiveProfile.uid,
+                      legacyKey,
+                      false
+                    ).catch(() => undefined);
+                  }
+                }
+              }
             }
           };
 
@@ -4036,10 +4318,7 @@ export const StudentPortal: React.FC = () => {
                       <button
                         key={cls.id}
                         type="button"
-                        onClick={() => {
-                          setSelectedClassId(cls.id);
-                          setSelectedLevelId(cls.levelId);
-                        }}
+                        onClick={() => selectStudentClass(cls.id)}
                         className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
                           selectedCohort?.id === cls.id
                             ? 'bg-[#8A1F31] text-white border-[#8A1F31] shadow-xs'
@@ -4073,8 +4352,9 @@ export const StudentPortal: React.FC = () => {
                       lessonGoals,
                       sessionNumber,
                       displayTitle,
+                      doneKey,
                     } = resolved;
-                    const doneKey = sess.lessonCode || sess.id;
+                    const isFutureSession = sessionStatus === 'Upcoming' && sess.date > todayMmt;
 
                     return (
                       <div
@@ -4284,10 +4564,15 @@ export const StudentPortal: React.FC = () => {
                                 </button>
                               )}
 
-                            {!isGuardian && (
+                            {!isGuardian && !isFutureSession && (
                               <button
                                 type="button"
-                                onClick={() => void handleToggleLessonDone(doneKey, isMarkedDone)}
+                                onClick={() =>
+                                  void handleToggleLessonDone(doneKey, isMarkedDone, [
+                                    sess.id,
+                                    sess.lessonCode || '',
+                                  ])
+                                }
                                 className={`inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl text-xs font-bold border transition cursor-pointer ${
                                   isMarkedDone
                                     ? 'bg-[#2E8B57]/15 text-[#1E633D] dark:text-[#7BE0A8] border-[#2E8B57]'
@@ -4396,6 +4681,8 @@ export const StudentPortal: React.FC = () => {
             guardianUid={linkedStudent?.guardianUid || effectiveProfile?.guardianUid || ''}
             isGuardian={isGuardian}
             classes={classes}
+            selectedClassId={activeClass?.id}
+            onSelectClass={selectStudentClass}
             enrolledClassIds={enrolledClassIds}
             homeworkList={(() => {
               const byId = new Map<string, HomeworkAssignment>();
@@ -5442,25 +5729,54 @@ export const StudentPortal: React.FC = () => {
 
         {/* PHASE 4: STUDENT / GUARDIAN SCHEDULE, MYANMAR HOLIDAYS & MAKE-UP REQUESTS */}
         {activeTab === 'schedule' && effectiveProfile && (
-          <CalendarWorkspace
-            mode={isGuardian ? 'guardian' : 'student'}
-            currentUser={linkedStudent || effectiveProfile}
-            classes={classes}
-            sessions={scheduleSessions}
-            trialSlots={[]}
-            rescheduleRequests={rescheduleRequests}
-            holidays={publicSiteConfig.holidays}
-            schoolTimeZone={schoolTimeZone}
-            displayTimeZone={userTimeZone}
-            isDemoSandbox={useLocalDemo}
-            onDemoAddReschedule={(req) =>
-              setDemoData((prev) => ({
-                ...prev,
-                rescheduleRequests: [req, ...prev.rescheduleRequests],
-              }))
-            }
-            onToast={(msg) => setJoinBanner(msg)}
-          />
+          <div className="space-y-4">
+            {classes.length > 1 && (
+              <div className="hq-card p-4 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs font-bold text-[#6E6468] dark:text-[#A89CA0]">
+                  {t('student.classSelectorLabel', 'Class')}:
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {classes.map((cls) => (
+                    <button
+                      key={cls.id}
+                      type="button"
+                      onClick={() => selectStudentClass(cls.id)}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        activeClass?.id === cls.id
+                          ? 'bg-[#8A1F31] text-white border-[#8A1F31] shadow-xs'
+                          : 'bg-white dark:bg-[#1F1A1D] text-[#1B1B1F] dark:text-white border-[#EFE5E3] dark:border-[#2E272B] hover:border-[#8A1F31]'
+                      }`}
+                    >
+                      {cls.name} (Level {formatLevelDisplayCode(cls.levelId)})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <CalendarWorkspace
+              mode={isGuardian ? 'guardian' : 'student'}
+              currentUser={linkedStudent || effectiveProfile}
+              classes={activeClass ? [activeClass] : classes}
+              sessions={
+                activeClass
+                  ? scheduleSessions.filter((s) => s.classId === activeClass.id)
+                  : scheduleSessions
+              }
+              trialSlots={[]}
+              rescheduleRequests={rescheduleRequests}
+              holidays={publicSiteConfig.holidays}
+              schoolTimeZone={schoolTimeZone}
+              displayTimeZone={userTimeZone}
+              isDemoSandbox={useLocalDemo}
+              onDemoAddReschedule={(req) =>
+                setDemoData((prev) => ({
+                  ...prev,
+                  rescheduleRequests: [req, ...prev.rescheduleRequests],
+                }))
+              }
+              onToast={(msg) => setJoinBanner(msg)}
+            />
+          </div>
         )}
 
         {/* PHASE 4: STUDENT / GUARDIAN ANNOUNCEMENTS & DIRECT MESSAGES */}
@@ -5529,8 +5845,11 @@ export const StudentPortal: React.FC = () => {
           activeStudioLessonContext?.classCohort ||
           classes.find((c) => c.levelId === ctxLesson.levelId) ||
           activeClass;
-        const ctxDoneKey = ctxSession?.lessonCode || ctxLesson.lessonCode || ctxSession?.id || ctxLesson.id;
-        const isCtxDone = completedLessonSet.has(ctxDoneKey);
+        const ctxDoneKey = ctxSession
+          ? buildStudentSessionDoneKey(ctxSession.classId, ctxSession.id)
+          : ctxLesson.lessonCode || ctxLesson.id;
+        const isCtxFuture = Boolean(ctxSession && ctxSession.date > todayMmt);
+        const isCtxDone = !isCtxFuture && completedLessonSet.has(ctxDoneKey);
         const ctxStage = getCurrentSessionStage(ctxSession, Date.now(), schoolTimeZone);
 
         return (
@@ -5548,7 +5867,7 @@ export const StudentPortal: React.FC = () => {
                   )}
                 </div>
                 <div className="flex items-center gap-2">
-                  {!isGuardian && effectiveProfile && (
+                  {!isGuardian && effectiveProfile && !isCtxFuture && (
                     <button
                       type="button"
                       onClick={async () => {

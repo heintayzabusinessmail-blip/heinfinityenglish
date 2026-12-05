@@ -22,7 +22,10 @@ import {
   normalizeUtcIsoString,
 } from '../utils/worldTime';
 import {
+  buildStudentSessionDoneKey,
+  deduplicateClassSessions,
   deduplicatePracticeQuizzes,
+  DuplicateSessionMergeGroup,
   extractCanonicalLessonCode,
 } from '../utils/sessionLessonResolver';
 import {
@@ -141,9 +144,11 @@ import {
 } from '../utils/contentStudio';
 import {
   buildAutoScheduleForLevel,
+  buildDeterministicSessionId,
   compareEmpowerLessonCodes,
   computeEndTime,
   ensureEmpowerStructureLoaded,
+  formatCleanLessonTitle,
   getAllEmpowerStructureItems,
   getCanonicalEmpowerUnitTitle,
   getStructureItemByLessonCode,
@@ -4132,7 +4137,7 @@ export async function generateRecurringSessionsSkippingHolidays(
     sessionIndex += 1;
     const utcRange = computeSessionUtcRange(iso, cohort.scheduleTimeMmt, endTimeMmt, cohort.durationMinutes || 90, zone);
     const sess: ClassSession = {
-      id: sanitizeId(`sess_${cohort.id}_${iso.replace(/-/g, '')}`),
+      id: buildDeterministicSessionId(cohort.id, iso, cohort.scheduleTimeMmt),
       classId: cohort.id,
       className: cohort.name,
       levelId: cohort.levelId,
@@ -4866,7 +4871,11 @@ export async function saveClassFromWizard(
 
   const savedSessions: ClassSession[] = payload.sessions.map((s, idx) => {
     const sid = sanitizeId(
-      s.id && !s.id.startsWith('wiz_sess_') ? s.id : `${classId}_sess_${idx + 1}`
+      s.date
+        ? buildDeterministicSessionId(classId, s.date, s.startTimeMmt)
+        : s.id && !s.id.startsWith('wiz_sess_')
+          ? s.id
+          : `${classId}_sess_${idx + 1}`
     );
     const sessionDoc: ClassSession = toFirestoreSessionPayload({
       ...s,
@@ -9533,7 +9542,11 @@ export function buildReorderSessionsToEmpowerPreview(params: {
       targetItem.unitNumber,
       nextCode
     );
-    const nextTitle = `${targetItem.shortLessonCode}: ${targetItem.lessonName}`;
+    const nextTitle = formatCleanLessonTitle(
+      targetItem.lessonName,
+      nextCode,
+      targetItem.shortLessonCode
+    );
 
     // Custom materials stay attached to the SAME lessonCode!
     const customClForTargetCode = classLessons.find(
@@ -9623,7 +9636,7 @@ export async function reorderClassSessionsToEmpowerOrder(params: {
 
     const targetStructure = getStructureItemByLessonCode(row.nextLessonCode, allLessons);
     const topicText = targetStructure
-      ? `Unit ${row.nextUnitNumber} · ${targetStructure.shortLessonCode}: ${targetStructure.lessonName}`
+      ? `Unit ${row.nextUnitNumber} · ${formatCleanLessonTitle(targetStructure.lessonName, row.nextLessonCode, targetStructure.shortLessonCode)}`
       : row.nextLessonTitle;
 
     const updatedSessionPayload = stripUndefinedDeep({
@@ -10240,6 +10253,614 @@ export async function mergeDuplicatePracticeSets(
     updatedLessonItemsCount,
   };
 }
+
+export interface ClassAuditPreviewRow {
+  sessionNumber: number;
+  keptSessionId: string;
+  mergedSessionIds: string[];
+  date: string;
+  startTimeMmt: string;
+  beforeLessonCode: string;
+  beforeLessonTitle: string;
+  beforeStatus: string;
+  afterLessonCode: string;
+  afterLessonTitle: string;
+  afterUnitNumber: number;
+  afterUnitTitle: string;
+  afterPracticeSetId: string;
+  afterStatus: ClassSession['status'];
+  isDuplicateMerge: boolean;
+  isOrderMismatch: boolean;
+  wasMissingLesson: boolean;
+  hadWrongFutureDone: boolean;
+  preservedDetails: string[];
+}
+
+export interface ClassAuditReport {
+  classId: string;
+  className: string;
+  levelId: string;
+  lessonPlanMode: LessonPlanMode;
+  rawSessionCount: number;
+  cleanSessionCount: number;
+  duplicateGroups: DuplicateSessionMergeGroup[];
+  duplicateExtraSessionsCount: number;
+  orderMismatchCount: number;
+  missingLessonCount: number;
+  wrongFutureDoneSessionCount: number;
+  studentWrongDoneCleanups: Array<{
+    studentId: string;
+    studentName: string;
+    removedFutureOrBareKeys: string[];
+    addedSessionKeys: string[];
+  }>;
+  previewRows: ClassAuditPreviewRow[];
+  needsAnyFix: boolean;
+}
+
+/**
+ * Audits all classes (or a subset) for:
+ * 1) Duplicate sessions (same class + date + time, or same class + date + lessonCode)
+ * 2) Empower order mismatches (for empower_order classes)
+ * 3) Sessions missing a lesson code
+ * 4) Wrong "Done" flags on future sessions (or bare lessonCodes in student completedLessonIds)
+ */
+export function buildCheckAllClassesAuditReport(params: {
+  classes: ClassCohort[];
+  sessions: ClassSession[];
+  attendance: AttendanceRecord[];
+  lessonItems: LessonItem[];
+  classLessons: ClassLessonDoc[];
+  users: UserProfile[];
+  allLessons?: ContentLessonDoc[];
+  todayMmtIso?: string;
+}): ClassAuditReport[] {
+  const {
+    classes,
+    sessions,
+    attendance,
+    lessonItems,
+    classLessons,
+    users,
+    allLessons,
+    todayMmtIso = getMyanmarTodayIso(),
+  } = params;
+
+  const reports: ClassAuditReport[] = [];
+
+  for (const cohort of classes) {
+    const classLevel = cohort.levelId;
+    const rawClassSessions = sessions.filter(
+      (s) => s.classId === cohort.id && s.status !== 'Cancelled'
+    );
+
+    const { keptSessions, duplicateGroups } = deduplicateClassSessions({
+      sessions: rawClassSessions,
+      attendance,
+      lessonItems,
+      classLessons,
+    });
+
+    const sortedClean = [...keptSessions].sort((a, b) =>
+      `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
+    );
+
+    const dupGroupByKeptId = new Map<string, DuplicateSessionMergeGroup>();
+    for (const grp of duplicateGroups) {
+      dupGroupByKeptId.set(grp.keptSession.id, grp);
+    }
+
+    const isEmpowerOrder = (cohort.lessonPlanMode || 'empower_order') === 'empower_order';
+    const includeOptional = cohort.includeOptionalLessons ?? true;
+    const selectedCodesSet =
+      cohort.selectedLessonCodes && cohort.selectedLessonCodes.length > 0
+        ? new Set(cohort.selectedLessonCodes.map((c) => c.toUpperCase()))
+        : null;
+
+    const structureItems = getStructureItemsForLevel(classLevel, allLessons)
+      .filter((item) => {
+        if (selectedCodesSet) {
+          return selectedCodesSet.has(item.lessonCode.toUpperCase());
+        }
+        if (!includeOptional && !item.countsAsClassDay) return false;
+        return true;
+      })
+      .sort((a, b) =>
+        compareEmpowerLessonCodes(
+          a.lessonCode,
+          b.lessonCode,
+          a.unitNumber,
+          b.unitNumber,
+          a.order,
+          b.order
+        )
+      );
+
+    // Enrolled students for this class
+    const enrolledIds = new Set(cohort.studentIds || []);
+    const enrolledStudents = users.filter((u) => enrolledIds.has(u.uid));
+
+    const previewRows: ClassAuditPreviewRow[] = [];
+    let orderMismatchCount = 0;
+    let missingLessonCount = 0;
+    let wrongFutureDoneSessionCount = 0;
+
+    // Map of sessionId -> whether it is a future session
+    const futureSessionIds = new Set<string>();
+    const pastOrTodaySessionByCode = new Map<string, string[]>();
+
+    sortedClean.forEach((sess, idx) => {
+      const sessionNumber = idx + 1;
+      const dupGroup = dupGroupByKeptId.get(sess.id);
+      const mergedIds = dupGroup ? dupGroup.mergedSessions.map((m) => m.id) : [];
+      const isFuture = sess.date > todayMmtIso;
+      if (isFuture) {
+        futureSessionIds.add(sess.id);
+        for (const mid of mergedIds) futureSessionIds.add(mid);
+      }
+
+      const rawCode = (sess.lessonCode || '').trim();
+      const rawLevel = inferLevelFromLessonCode(rawCode, sess.lessonLevelId || sess.levelId);
+      const codeBelongsToClassLevel =
+        Boolean(rawCode) && (!rawLevel || isSameLevel(rawLevel, classLevel));
+      const beforeCode = codeBelongsToClassLevel ? rawCode : '';
+      const beforeTitle = sess.lessonTitle || sess.topic || 'Unassigned';
+
+      const targetStructure = isEmpowerOrder ? structureItems[idx] : undefined;
+      const afterCode =
+        isEmpowerOrder && targetStructure
+          ? targetStructure.lessonCode
+          : beforeCode || (targetStructure ? targetStructure.lessonCode : '');
+
+      const afterStruct =
+        targetStructure ||
+        (afterCode ? getStructureItemByLessonCode(afterCode, allLessons) : undefined);
+
+      const afterTitle = afterStruct
+        ? formatCleanLessonTitle(
+            afterStruct.lessonName,
+            afterStruct.lessonCode,
+            afterStruct.shortLessonCode
+          )
+        : formatCleanLessonTitle(
+            beforeTitle,
+            afterCode,
+            afterCode ? parseCanonicalLessonCode(afterCode)?.lessonCode : undefined
+          );
+
+      const afterUnitNumber = afterStruct?.unitNumber || sess.unitNumber || 1;
+      const afterUnitTitle = getCanonicalEmpowerUnitTitle(classLevel, afterUnitNumber, afterCode);
+      const afterPracticeSetId =
+        afterStruct?.practiceSetId || (afterCode ? `${afterCode}-PRAC` : sess.practiceSetId || '');
+
+      if (!isFuture && afterCode) {
+        const list = pastOrTodaySessionByCode.get(afterCode.toUpperCase()) || [];
+        list.push(sess.id);
+        pastOrTodaySessionByCode.set(afterCode.toUpperCase(), list);
+      }
+
+      const wasMissingLesson = !beforeCode;
+      const isOrderMismatch =
+        Boolean(afterCode) &&
+        (beforeCode.toUpperCase() !== afterCode.toUpperCase() ||
+          beforeTitle !== afterTitle ||
+          Number(sess.sessionNumber || 0) !== sessionNumber);
+
+      if (wasMissingLesson) missingLessonCount += 1;
+      if (isOrderMismatch && !wasMissingLesson) orderMismatchCount += 1;
+
+      // Check if any student has this future session marked Done (or session.status === 'Completed' in the future)
+      const sessionStatusWrongFuture = isFuture && sess.status === 'Completed';
+      const studentMarkedFutureDone =
+        isFuture &&
+        enrolledStudents.some((stu) => {
+          const completed = new Set(stu.completedLessonIds || []);
+          const compositeKey = buildStudentSessionDoneKey(cohort.id, sess.id);
+          return (
+            completed.has(compositeKey) ||
+            completed.has(sess.id) ||
+            mergedIds.some(
+              (mid) =>
+                completed.has(mid) || completed.has(buildStudentSessionDoneKey(cohort.id, mid))
+            ) ||
+            (beforeCode && completed.has(beforeCode)) ||
+            (afterCode && completed.has(afterCode))
+          );
+        });
+
+      const hadWrongFutureDone = sessionStatusWrongFuture || studentMarkedFutureDone;
+      if (hadWrongFutureDone) wrongFutureDoneSessionCount += 1;
+
+      const afterStatus: ClassSession['status'] =
+        isFuture && sess.status === 'Completed' ? 'Scheduled' : sess.status;
+
+      const preservedDetails: string[] = [];
+      const allGroupIds = new Set([sess.id, ...mergedIds]);
+      const attCount = attendance.filter((a) => allGroupIds.has(a.sessionId)).length;
+      if (attCount > 0) preservedDetails.push(`${attCount} attendance record(s)`);
+      if (sess.lessonNotes && sess.lessonNotes.trim()) preservedDetails.push('Teacher notes');
+      if (sess.meetingUrl && sess.meetingUrl.trim()) preservedDetails.push('Zoom link');
+      const customCl = classLessons.find(
+        (cl) =>
+          cl.classId === cohort.id &&
+          ((afterCode && (cl.lessonCode || '').toUpperCase() === afterCode.toUpperCase()) ||
+            allGroupIds.has(cl.sessionId || ''))
+      );
+      if (customCl && (customCl.blocks?.length || 0) > 0) {
+        preservedDetails.push(`${customCl.blocks.length} custom block(s)`);
+      }
+
+      previewRows.push({
+        sessionNumber,
+        keptSessionId: sess.id,
+        mergedSessionIds: mergedIds,
+        date: sess.date,
+        startTimeMmt: sess.startTimeMmt,
+        beforeLessonCode: beforeCode || 'Unassigned',
+        beforeLessonTitle: beforeTitle,
+        beforeStatus:
+          hadWrongFutureDone ? 'Done (Future date!)' : sess.status === 'Completed' ? 'Done' : 'Scheduled',
+        afterLessonCode: afterCode || 'Unassigned',
+        afterLessonTitle: afterTitle,
+        afterUnitNumber,
+        afterUnitTitle,
+        afterPracticeSetId,
+        afterStatus,
+        isDuplicateMerge: mergedIds.length > 0,
+        isOrderMismatch,
+        wasMissingLesson,
+        hadWrongFutureDone,
+        preservedDetails,
+      });
+    });
+
+    // Check student completedLessonIds for bare lessonCodes of this class or future session IDs
+    const classLevelCodes = new Set(structureItems.map((i) => i.lessonCode.toUpperCase()));
+    const mergedToKeptMap = new Map<string, string>();
+    for (const grp of duplicateGroups) {
+      for (const m of grp.mergedSessions) {
+        mergedToKeptMap.set(m.id, grp.keptSession.id);
+      }
+    }
+
+    const studentWrongDoneCleanups: ClassAuditReport['studentWrongDoneCleanups'] = [];
+    for (const stu of enrolledStudents) {
+      const currentList = stu.completedLessonIds || [];
+      const removedFutureOrBareKeys: string[] = [];
+      const addedSessionKeys: string[] = [];
+
+      for (const rawKey of currentList) {
+        const upper = rawKey.toUpperCase();
+        // Is it a future session ID or composite key for this class?
+        const isCompositeForThisClass = rawKey.startsWith(`${cohort.id}__`);
+        const extractedSessId = isCompositeForThisClass
+          ? rawKey.slice(`${cohort.id}__`.length)
+          : rawKey;
+
+        if (futureSessionIds.has(extractedSessId)) {
+          removedFutureOrBareKeys.push(rawKey);
+          continue;
+        }
+
+        // If it references a merged session ID in the past/today, migrate to keptSessionId composite key
+        const keptForMerged = mergedToKeptMap.get(extractedSessId);
+        if (keptForMerged && !futureSessionIds.has(keptForMerged)) {
+          removedFutureOrBareKeys.push(rawKey);
+          const targetComposite = buildStudentSessionDoneKey(cohort.id, keptForMerged);
+          if (!currentList.includes(targetComposite) && !addedSessionKeys.includes(targetComposite)) {
+            addedSessionKeys.push(targetComposite);
+          }
+          continue;
+        }
+
+        // Is it a bare lessonCode belonging to this class's level?
+        if (classLevelCodes.has(upper)) {
+          removedFutureOrBareKeys.push(rawKey);
+          // Only preserve completion if that lesson was scheduled on a past/today session AND student attended it
+          const matchingPastSessions = pastOrTodaySessionByCode.get(upper) || [];
+          for (const pastSid of matchingPastSessions) {
+            const attended = attendance.some(
+              (a) =>
+                a.sessionId === pastSid &&
+                a.studentId === stu.uid &&
+                (a.status === 'Present' || a.status === 'Late')
+            );
+            if (attended) {
+              const targetComposite = buildStudentSessionDoneKey(cohort.id, pastSid);
+              if (
+                !currentList.includes(targetComposite) &&
+                !addedSessionKeys.includes(targetComposite)
+              ) {
+                addedSessionKeys.push(targetComposite);
+              }
+            }
+          }
+        }
+      }
+
+      if (removedFutureOrBareKeys.length > 0 || addedSessionKeys.length > 0) {
+        studentWrongDoneCleanups.push({
+          studentId: stu.uid,
+          studentName: stu.name || stu.email,
+          removedFutureOrBareKeys,
+          addedSessionKeys,
+        });
+      }
+    }
+
+    const duplicateExtraSessionsCount = duplicateGroups.reduce(
+      (sum, g) => sum + g.mergedSessions.length,
+      0
+    );
+
+    const needsAnyFix =
+      duplicateExtraSessionsCount > 0 ||
+      orderMismatchCount > 0 ||
+      missingLessonCount > 0 ||
+      wrongFutureDoneSessionCount > 0 ||
+      studentWrongDoneCleanups.length > 0;
+
+    reports.push({
+      classId: cohort.id,
+      className: cohort.name,
+      levelId: cohort.levelId,
+      lessonPlanMode: cohort.lessonPlanMode || 'empower_order',
+      rawSessionCount: rawClassSessions.length,
+      cleanSessionCount: sortedClean.length,
+      duplicateGroups,
+      duplicateExtraSessionsCount,
+      orderMismatchCount,
+      missingLessonCount,
+      wrongFutureDoneSessionCount,
+      studentWrongDoneCleanups,
+      previewRows,
+      needsAnyFix,
+    });
+  }
+
+  return reports;
+}
+
+/**
+ * Applies the audited fixes for a SINGLE class after the Owner/Teacher previews and confirms:
+ * - Merges duplicate sessions into the richest kept session, re-pointing attendance, homework,
+ *   classLessons, and lessonItems so ZERO attendance, homework, or quiz results are ever deleted.
+ * - Re-orders sessions to canonical Empower order with single clean titles ("1A · Ask and answer personal questions").
+ * - Cleans wrong "Done" flags on future sessions and migrates student completedLessonIds to `${classId}__${sessionId}`.
+ */
+export async function applyClassAuditFixes(params: {
+  report: ClassAuditReport;
+  cohort: ClassCohort;
+  sessions: ClassSession[];
+  attendance: AttendanceRecord[];
+  homework: HomeworkAssignment[];
+  lessonItems: LessonItem[];
+  classLessons: ClassLessonDoc[];
+  users: UserProfile[];
+  actor: { uid: string; email: string; role: UserRole };
+}): Promise<{
+  mergedDuplicateSessions: number;
+  updatedSessions: number;
+  repointedAttendance: number;
+  repointedHomework: number;
+  cleanedStudentProfiles: number;
+}> {
+  const {
+    report,
+    cohort,
+    sessions,
+    attendance,
+    homework,
+    lessonItems,
+    classLessons,
+    users,
+    actor,
+  } = params;
+
+  const nowIso = new Date().toISOString();
+  const batch = writeBatch(db);
+  let mergedDuplicateSessions = 0;
+  let updatedSessions = 0;
+  let repointedAttendance = 0;
+  let repointedHomework = 0;
+  let cleanedStudentProfiles = 0;
+
+  // Map mergedSessionId -> keptSessionId
+  const mergedToKept = new Map<string, string>();
+  for (const grp of report.duplicateGroups) {
+    for (const m of grp.mergedSessions) {
+      mergedToKept.set(m.id, grp.keptSession.id);
+    }
+  }
+
+  // 1. Re-point any attendance records from mergedSessionIds to keptSessionId (never delete attendance!)
+  for (const att of attendance) {
+    const targetKeptId = mergedToKept.get(att.sessionId);
+    if (!targetKeptId) continue;
+    // Check if keptSessionId already has an attendance record for this student
+    const existingForStudent = attendance.find(
+      (a) => a.sessionId === targetKeptId && a.studentId === att.studentId
+    );
+    if (!existingForStudent) {
+      batch.set(
+        doc(db, 'attendance', att.id),
+        stripUndefinedDeep({
+          ...att,
+          sessionId: targetKeptId,
+          classId: cohort.id,
+        }),
+        { merge: true }
+      );
+      repointedAttendance += 1;
+    }
+  }
+
+  // 2. Re-point any homework records referencing mergedSessionIds to keptSessionId
+  for (const hw of homework) {
+    if (hw.classId !== cohort.id || !hw.sessionId) continue;
+    const targetKeptId = mergedToKept.get(hw.sessionId);
+    if (!targetKeptId) continue;
+    batch.set(
+      doc(db, 'homework', hw.id),
+      stripUndefinedDeep({
+        ...hw,
+        sessionId: targetKeptId,
+      }),
+      { merge: true }
+    );
+    repointedHomework += 1;
+  }
+
+  // 3. Update kept sessions with canonical Empower order, clean title, and status, and delete redundant duplicate session docs
+  const sessionMapById = new Map(sessions.map((s) => [s.id, s]));
+  const dupGroupByKeptId = new Map(report.duplicateGroups.map((g) => [g.keptSession.id, g]));
+  const sessionByLessonCode = new Map<
+    string,
+    { sessionId: string; sessionNumber: number; date: string; unitNumber: number; unitTitle: string }
+  >();
+
+  for (const row of report.previewRows) {
+    const dupGroup = dupGroupByKeptId.get(row.keptSessionId);
+    const baseSess = dupGroup?.keptSession || sessionMapById.get(row.keptSessionId);
+    if (!baseSess) continue;
+
+    if (row.afterLessonCode && row.afterLessonCode !== 'Unassigned') {
+      sessionByLessonCode.set(row.afterLessonCode.toUpperCase(), {
+        sessionId: row.keptSessionId,
+        sessionNumber: row.sessionNumber,
+        date: row.date,
+        unitNumber: row.afterUnitNumber,
+        unitTitle: row.afterUnitTitle,
+      });
+    }
+
+    const updatedPayload = stripUndefinedDeep({
+      ...baseSess,
+      sessionNumber: row.sessionNumber,
+      levelId: cohort.levelId,
+      lessonLevelId: cohort.levelId,
+      unitNumber: row.afterUnitNumber,
+      lessonCode: row.afterLessonCode !== 'Unassigned' ? row.afterLessonCode : baseSess.lessonCode,
+      lessonTitle: row.afterLessonTitle,
+      topic: `Unit ${row.afterUnitNumber} · ${row.afterLessonTitle}`,
+      practiceSetId: row.afterPracticeSetId || baseSess.practiceSetId,
+      studioLessonId:
+        row.afterLessonCode !== 'Unassigned' ? row.afterLessonCode : baseSess.studioLessonId,
+      sessionKind: (baseSess.sessionKind || 'lesson') as SessionKind,
+      status: row.afterStatus,
+      updatedAt: nowIso,
+    });
+
+    batch.set(doc(db, 'sessions', row.keptSessionId), updatedPayload, { merge: true });
+    updatedSessions += 1;
+
+    for (const mergedId of row.mergedSessionIds) {
+      batch.delete(doc(db, 'sessions', mergedId));
+      mergedDuplicateSessions += 1;
+    }
+  }
+
+  // 4. Re-link classLessons and lessonItems for this cohort so custom materials stay attached to their lessonCode & keptSessionId
+  for (const cl of classLessons) {
+    if (cl.classId !== cohort.id) continue;
+    const codeKey = (cl.lessonCode || '').toUpperCase();
+    const mapped = codeKey ? sessionByLessonCode.get(codeKey) : undefined;
+    const remappedSid = cl.sessionId ? mergedToKept.get(cl.sessionId) : undefined;
+    const nextSid = mapped?.sessionId || remappedSid || cl.sessionId;
+    const nextNum = mapped?.sessionNumber || cl.sessionNumber;
+    const nextUnitNum = mapped?.unitNumber || cl.unitNumber || 1;
+    const nextUnitTitle = mapped?.unitTitle || cl.unitTitle;
+
+    if (
+      nextSid !== cl.sessionId ||
+      nextNum !== cl.sessionNumber ||
+      nextUnitNum !== cl.unitNumber ||
+      nextUnitTitle !== cl.unitTitle ||
+      cl.levelId !== cohort.levelId
+    ) {
+      batch.set(
+        doc(db, 'classLessons', cl.id),
+        stripUndefinedDeep({
+          ...cl,
+          levelId: cohort.levelId,
+          sessionId: nextSid,
+          sessionNumber: nextNum,
+          unitNumber: nextUnitNum,
+          unitTitle: nextUnitTitle,
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      );
+    }
+  }
+
+  for (const li of lessonItems) {
+    if (li.classId !== cohort.id) continue;
+    const codeKey = (li.lessonCode || '').toUpperCase();
+    const mapped = codeKey ? sessionByLessonCode.get(codeKey) : undefined;
+    const remappedSid = li.sessionId ? mergedToKept.get(li.sessionId) : undefined;
+    const nextSid = mapped?.sessionId || remappedSid || li.sessionId;
+    const cleanTitle = li.lessonCode
+      ? formatCleanLessonTitle(
+          li.title,
+          li.lessonCode,
+          parseCanonicalLessonCode(li.lessonCode)?.lessonCode
+        )
+      : li.title;
+
+    if (nextSid !== li.sessionId || cleanTitle !== li.title || li.levelId !== cohort.levelId) {
+      batch.set(
+        doc(db, 'lessonItems', li.id),
+        stripUndefinedDeep({
+          ...li,
+          levelId: cohort.levelId,
+          title: cleanTitle,
+          sessionId: nextSid,
+          releaseDate: mapped?.date || li.releaseDate,
+        }),
+        { merge: true }
+      );
+    }
+  }
+
+  // 5. Clean wrong future/bare Done keys on enrolled students' profiles
+  const userMap = new Map(users.map((u) => [u.uid, u]));
+  for (const cleanup of report.studentWrongDoneCleanups) {
+    const stu = userMap.get(cleanup.studentId);
+    if (!stu) continue;
+    const removeSet = new Set(cleanup.removedFutureOrBareKeys);
+    const filtered = (stu.completedLessonIds || []).filter((k) => !removeSet.has(k));
+    const nextSet = new Set([...filtered, ...cleanup.addedSessionKeys]);
+    batch.set(
+      doc(db, 'users', stu.uid),
+      {
+        completedLessonIds: Array.from(nextSet),
+      },
+      { merge: true }
+    );
+    cleanedStudentProfiles += 1;
+  }
+
+  await batch.commit();
+
+  await writeAuditLog(
+    actor,
+    'CLASS_AUDIT_FIX_APPLIED',
+    'class',
+    cohort.id,
+    cohort.name,
+    `Merged ${mergedDuplicateSessions} duplicate session(s), updated ${updatedSessions} session(s) to Empower order, re-pointed ${repointedAttendance} attendance & ${repointedHomework} homework record(s), cleaned ${cleanedStudentProfiles} student Done profile(s).`
+  ).catch(() => undefined);
+
+  return {
+    mergedDuplicateSessions,
+    updatedSessions,
+    repointedAttendance,
+    repointedHomework,
+    cleanedStudentProfiles,
+  };
+}
+
 
 
 

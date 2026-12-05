@@ -50,6 +50,7 @@ import {
 } from '../utils/quizEngine';
 import {
   compareEmpowerLessonCodes,
+  formatCleanLessonTitle,
   getCanonicalEmpowerUnitTitle,
 } from '../utils/levelTemplateEngine';
 import { evaluatePracticeReleaseForClass } from '../services/starterSeedService';
@@ -64,6 +65,8 @@ interface StudentPracticeHubProps {
   activeLevelId: string;
   enrolledLevelIds?: string[];
   activeCohort?: ClassCohort;
+  classes?: ClassCohort[];
+  onSelectClass?: (classId: string) => void;
   levels: Level[];
   units: Unit[];
   lessonItems?: LessonItem[];
@@ -99,6 +102,8 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
   activeLevelId,
   enrolledLevelIds,
   activeCohort,
+  classes = [],
+  onSelectClass,
   levels,
   units,
   lessonItems = [],
@@ -525,7 +530,26 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {allowedLevels.length > 1 ? (
+            {classes.length > 1 && onSelectClass ? (
+              <select
+                value={activeCohort?.id || classes[0]?.id || ''}
+                onChange={(e) => {
+                  const chosen = classes.find((c) => c.id === e.target.value);
+                  if (chosen) {
+                    setSelectedLevelId(chosen.levelId);
+                    onSelectClass(chosen.id);
+                  }
+                }}
+                aria-label="Choose enrolled class"
+                className="hq-input text-xs py-2 w-auto font-semibold"
+              >
+                {classes.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {cls.name} (Level {formatLevelDisplayCode(cls.levelId)})
+                  </option>
+                ))}
+              </select>
+            ) : allowedLevels.length > 1 ? (
               <select
                 value={selectedLevelId}
                 onChange={(e) => setSelectedLevelId(e.target.value)}
@@ -679,7 +703,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
               >
                 <div className="min-w-0">
                   <p className="font-medium text-sm text-[#1F1A1C] dark:text-[#F4EDEF] truncate">
-                    {qz.title}
+                    {formatCleanLessonTitle(qz.title, qz.lessonCode)}
                   </p>
                   <p className="text-xs text-[#6E6468] dark:text-[#A89CA0] mt-0.5">
                     {qz.questions.length} questions · Unit {qz.unitNumber} · {qz.skill || 'Mixed'}
@@ -1004,7 +1028,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                   </div>
 
                                   <h4 className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF] leading-snug">
-                                    {qz.title}
+                                    {formatCleanLessonTitle(qz.title, qz.lessonCode)}
                                   </h4>
 
                                   {matchedLesson?.objective && (

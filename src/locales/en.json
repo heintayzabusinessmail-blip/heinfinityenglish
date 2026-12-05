@@ -433,7 +433,14 @@
     "todaysLiveClass": "Today's live class",
     "yourNextLiveClass": "Your next live class",
     "morePracticeFromUnit": "More practice from Unit {{unit}}",
-    "upcomingNextLesson": "Upcoming · Next lesson"
+    "upcomingNextLesson": "Upcoming · Next lesson",
+    "myClasses": "My classes",
+    "selectClassHint": "Select a class to view its live sessions, materials, practice & progress",
+    "schedulePending": "Schedule pending",
+    "nextSessionShort": "Next",
+    "plannedLessonsLabel": "planned lessons",
+    "alsoToday": "Also today",
+    "alsoSoon": "Also soon"
   },
   "quiz": {
     "start": "Start",
@@ -898,5 +905,19 @@
     "savedToast": "Practice levels updated ({{levels}}). Student results are preserved.",
     "singleLevelFixedHint": "Fixed to your class level",
     "reorderToEmpowerBtn": "Re-order sessions to Empower order"
+  },
+  "classAudit": {
+    "checkAllClassesBtn": "Check all classes",
+    "badge": "All Classes Session & Order Audit",
+    "title": "Check All Classes: Duplicates, Empower Order & Done Status",
+    "subtitle": "Scans every class for duplicate sessions (same date + time or same date + lesson code), Empower 1A→1B→1C→1D order mismatches, missing lessons, and wrong future \"Done\" flags. Preview each class and confirm before applying.",
+    "classesScanned": "classes scanned",
+    "duplicateSessions": "duplicate sessions",
+    "orderMismatches": "order mismatches",
+    "missingLessons": "sessions with no lesson",
+    "wrongFutureDone": "wrong future Done flags",
+    "showChangesOnly": "Show only changed / merged rows in preview",
+    "allCleanTitle": "Every class is in clean Empower order with zero duplicate sessions and zero future Done flags.",
+    "allCleanDesc": "You can still expand any class below to inspect its session plan and lesson mapping."
   }
 }

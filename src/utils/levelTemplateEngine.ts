@@ -275,6 +275,68 @@ export function formatUnitTopicChip(unitNumber: number, rawUnitName: string): st
   return stripped ? `Unit ${unitNumber} · ${stripped}` : `Unit ${unitNumber}`;
 }
 
+/**
+ * Formats a lesson title ONCE as "1A · Ask and answer personal questions",
+ * stripping any repeated full lesson codes (L3-B1-U01-1A) or duplicate short codes (1A · 1A ·).
+ */
+export function formatCleanLessonTitle(
+  rawTitle?: string | null,
+  lessonCode?: string | null,
+  shortLessonCode?: string | null
+): string {
+  let text = cleanStr(rawTitle);
+  const fullCode = cleanStr(lessonCode).toUpperCase();
+  const inferredShort =
+    cleanStr(shortLessonCode).toUpperCase() ||
+    (fullCode.match(/-(\d+[A-Z])$/i)?.[1]?.toUpperCase() ?? '');
+
+  // Strip any leading full Empower codes like "L3-B1-U01-1A · " or "L5-B2-U01-1A-PRAC · "
+  text = text.replace(
+    /^(?:L\d+-(?:A1|A2|B1P|B1\+|B1|B2|C1)-U\d+-\d+[A-Z](?:-PRAC)?\s*[·:—-]\s*)+/i,
+    ''
+  );
+  if (fullCode) {
+    const escapedFull = fullCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    text = text.replace(new RegExp(`^(?:${escapedFull}\\s*[·:—-]\\s*)+`, 'i'), '');
+  }
+  // Strip any leading "Unit N · " prefix if accidentally prepended to a lesson title
+  text = text.replace(/^Unit\s*0?\d+\s*[·:—-]\s*/i, '');
+
+  // Strip repeated short lesson codes like "1A · 1A · " or "1A: 1A · "
+  text = text.replace(/^(?:\d+[A-Z]\s*[·:—-]\s*)+/i, (match) => {
+    const firstShort = match.match(/^\d+[A-Z]/i)?.[0]?.toUpperCase() || inferredShort;
+    return firstShort ? `${firstShort} · ` : '';
+  });
+
+  text = text.trim();
+  if (!text) {
+    return inferredShort || fullCode || 'Lesson';
+  }
+
+  if (
+    inferredShort &&
+    !new RegExp(`^${inferredShort}\\b`, 'i').test(text)
+  ) {
+    return `${inferredShort} · ${text}`;
+  }
+
+  return text;
+}
+
+/**
+ * Deterministic session ID per class + date + time so running any session generator
+ * or template sync twice targets the exact same session document instead of creating duplicates.
+ */
+export function buildDeterministicSessionId(
+  classId: string,
+  dateIso: string,
+  startTimeMmt?: string
+): string {
+  const cleanDate = cleanStr(dateIso).replace(/[^0-9]/g, '') || '00000000';
+  const cleanTime = cleanStr(startTimeMmt || '1900').replace(/[^0-9]/g, '') || '1900';
+  return sanitizeId(`${classId}_sess_${cleanDate}_${cleanTime}`);
+}
+
 export function inferLevelFromLessonCode(lessonCode?: string, fallbackLevelId = 'B2'): string {
   const code = cleanStr(lessonCode).toUpperCase();
   const match = code.match(/^L\d-([A-Z0-9+]+)-/i);
@@ -472,7 +534,7 @@ function parseEmpowerStructureCsv(csvText: string): EmpowerLessonStructureItem[]
     const unitName = cleanStr(row.unit_name) || (unitNumber === 0 ? 'Welcome' : `Unit ${unitNumber}`);
     const lessonCode = cleanStr(row.lesson_id);
     const shortLessonCode = cleanStr(row.lesson_code);
-    const lessonName = cleanStr(row.lesson_name) || shortLessonCode;
+    const lessonName = formatCleanLessonTitle(row.lesson_name, lessonCode, shortLessonCode);
     const countsAsClassDay = cleanStr(row.counts_as_class_day).toLowerCase() === 'yes';
     const rawDayNo = Number(row.day_no);
     const coreDayNo = !Number.isNaN(rawDayNo) && rawDayNo > 0 ? rawDayNo : null;
@@ -562,9 +624,7 @@ export function getStructureItemsForLevel(
     const shortCode = li.shortLessonCode || lessonCode.split('-').pop() || '';
     const unitName =
       li.topic || li.unitTitle || (li.unitNumber === 0 ? 'Welcome' : `Unit ${li.unitNumber}`);
-    const strippedName = li.title.startsWith(`${lessonCode} · `)
-      ? li.title.slice(`${lessonCode} · `.length)
-      : li.title;
+    const strippedName = formatCleanLessonTitle(li.title, lessonCode, shortCode);
     const isOptional =
       li.countsAsClassDay === false ||
       /[0-9]+[CD]$/i.test(shortCode) ||
@@ -1157,7 +1217,7 @@ export function buildAutoScheduleForLevel(params: {
       }
 
       const sessId = classId
-        ? sanitizeId(`${classId}_sess_${dateIso}_${sIdx + 1}`)
+        ? buildDeterministicSessionId(classId, dateIso, startTimeMmt)
         : sanitizeId(`wiz_sess_${dateIso}_${sIdx + 1}`);
 
       sessions.push({
@@ -1304,9 +1364,10 @@ export function buildAutoScheduleForLevel(params: {
   const sessions: ClassSession[] = validDates.map((dateIso, sIdx) => {
     const r = rowByDate.get(dateIso);
     if (r) {
+      const cleanTitle = formatCleanLessonTitle(r.lessonName, r.lessonCode, r.shortLessonCode);
       return {
         id: classId
-          ? sanitizeId(`${classId}_sess_${r.lessonCode}`)
+          ? buildDeterministicSessionId(classId, dateIso, startTimeMmt)
           : sanitizeId(`wiz_sess_${dateIso}_${sIdx + 1}`),
         classId,
         className: className || 'New Class',
@@ -1318,10 +1379,10 @@ export function buildAutoScheduleForLevel(params: {
         startTimeMmt,
         endTimeMmt,
         durationHours: Number((durationMinutes / 60).toFixed(2)),
-        topic: `${r.lessonCode} · ${r.lessonName}`.slice(0, 190),
+        topic: cleanTitle.slice(0, 190),
         lessonCode: r.lessonCode,
         lessonLevelId: levelId,
-        lessonTitle: `${r.lessonCode} · ${r.lessonName}`.slice(0, 190),
+        lessonTitle: cleanTitle.slice(0, 190),
         practiceSetId: r.practiceSetId,
         sessionKind: 'lesson',
         practiceReleaseMode: 'follow_session_date',
@@ -1332,7 +1393,7 @@ export function buildAutoScheduleForLevel(params: {
     }
     return {
       id: classId
-        ? sanitizeId(`${classId}_sess_${dateIso}_${sIdx + 1}`)
+        ? buildDeterministicSessionId(classId, dateIso, startTimeMmt)
         : sanitizeId(`wiz_sess_${dateIso}_${sIdx + 1}`),
       classId,
       className: className || 'New Class',

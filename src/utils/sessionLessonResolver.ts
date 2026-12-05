@@ -17,7 +17,9 @@ import {
   normalizeLessonRecord,
 } from './contentStudio';
 import {
+  buildDeterministicSessionId,
   compareEmpowerLessonCodes,
+  formatCleanLessonTitle,
   getCanonicalEmpowerUnitTitle,
   getStructureItemByLessonCode,
   getStructureItemsForLevel,
@@ -181,19 +183,219 @@ export function deduplicatePracticeQuizzes(quizzes: Quiz[]): DeduplicatedQuizzes
 }
 
 /**
+ * Builds the per-student, per-class+session Done tracking key ("${classId}__${sessionId}").
+ * Never uses bare lessonCode alone so completion of one session never marks another session Done.
+ */
+export function buildStudentSessionDoneKey(classId: string, sessionId: string): string {
+  const c = (classId || '').trim();
+  const s = (sessionId || '').trim();
+  return c ? `${c}__${s}` : s;
+}
+
+export interface DuplicateSessionMergeGroup {
+  classId: string;
+  date: string;
+  startTimeMmt: string;
+  lessonCode: string;
+  keptSession: ClassSession;
+  mergedSessions: ClassSession[];
+  reasonKept: string;
+}
+
+/**
+ * Finds and merges duplicate sessions within a class:
+ * - A duplicate = two sessions of the same class with the same (date + startTimeMmt),
+ *   OR the same (date + lessonCode).
+ * - Keeps the session that has attendance, notes, materials, or Zoom link, and merges
+ *   all non-empty fields + student/teacher/guardian arrays onto the kept session.
+ */
+export function deduplicateClassSessions(params: {
+  sessions: ClassSession[];
+  attendance?: AttendanceRecord[];
+  lessonItems?: LessonItem[];
+  classLessons?: ClassLessonDoc[];
+}): {
+  keptSessions: ClassSession[];
+  duplicateGroups: DuplicateSessionMergeGroup[];
+  aliasSessionIdMap: Record<string, string>;
+} {
+  const { sessions, attendance = [], lessonItems = [], classLessons = [] } = params;
+  if (sessions.length <= 1) {
+    return { keptSessions: [...sessions], duplicateGroups: [], aliasSessionIdMap: {} };
+  }
+
+  const attSessionIds = new Set(attendance.map((a) => a.sessionId).filter(Boolean));
+  const itemSessionIds = new Set(lessonItems.map((li) => li.sessionId).filter(Boolean) as string[]);
+  const classLessonSessionIds = new Set(
+    classLessons.map((cl) => cl.sessionId).filter(Boolean) as string[]
+  );
+
+  const scoreSession = (s: ClassSession): { score: number; reasons: string[] } => {
+    let score = 0;
+    const reasons: string[] = [];
+    if (attSessionIds.has(s.id) || s.attendanceConfirmed) {
+      score += 1000;
+      reasons.push('has attendance');
+    }
+    if (s.lessonNotes && s.lessonNotes.trim()) {
+      score += 250;
+      reasons.push('has notes');
+    }
+    if (itemSessionIds.has(s.id) || classLessonSessionIds.has(s.id)) {
+      score += 250;
+      reasons.push('has materials');
+    }
+    if (s.meetingUrl && s.meetingUrl.trim()) {
+      score += 120;
+      reasons.push('has Zoom/meeting link');
+    }
+    if (s.manuallyAssigned) {
+      score += 80;
+      reasons.push('manual teacher assignment');
+    }
+    if (s.lessonCode && s.lessonCode.trim()) {
+      score += 50;
+      reasons.push('has lesson code');
+    }
+    const detId = buildDeterministicSessionId(s.classId, s.date, s.startTimeMmt);
+    if (s.id === detId) {
+      score += 20;
+      reasons.push('deterministic ID');
+    }
+    return {
+      score,
+      reasons: reasons.length > 0 ? reasons : ['primary session record'],
+    };
+  };
+
+  const mergeSessionPair = (primary: ClassSession, secondary: ClassSession): ClassSession => {
+    const mergedStudents = Array.from(
+      new Set([...(primary.studentIds || []), ...(secondary.studentIds || [])])
+    );
+    const mergedTeachers = Array.from(
+      new Set([...(primary.teacherIds || []), ...(secondary.teacherIds || [])])
+    );
+    const mergedGuardians = Array.from(
+      new Set([...(primary.guardianIds || []), ...(secondary.guardianIds || [])])
+    );
+    const mergedNotes =
+      primary.lessonNotes && secondary.lessonNotes && primary.lessonNotes !== secondary.lessonNotes
+        ? `${primary.lessonNotes}\n${secondary.lessonNotes}`.slice(0, 1900)
+        : primary.lessonNotes || secondary.lessonNotes;
+
+    return {
+      ...secondary,
+      ...primary,
+      id: primary.id,
+      studentIds: mergedStudents,
+      teacherIds: mergedTeachers,
+      guardianIds: mergedGuardians,
+      meetingUrl: primary.meetingUrl || secondary.meetingUrl,
+      lessonNotes: mergedNotes,
+      lessonCode: primary.lessonCode || secondary.lessonCode,
+      lessonTitle: primary.lessonTitle || secondary.lessonTitle,
+      unitNumber: primary.unitNumber ?? secondary.unitNumber,
+      practiceSetId: primary.practiceSetId || secondary.practiceSetId,
+      studioLessonId: primary.studioLessonId || secondary.studioLessonId,
+      attendanceConfirmed: Boolean(primary.attendanceConfirmed || secondary.attendanceConfirmed),
+      manuallyAssigned: Boolean(primary.manuallyAssigned || secondary.manuallyAssigned),
+    };
+  };
+
+  // Group sessions that share (classId + date + normalized startTimeMmt) OR (classId + date + lessonCode)
+  const sortedInput = [...sessions].sort((a, b) =>
+    `${a.date} ${a.startTimeMmt} ${a.id}`.localeCompare(`${b.date} ${b.startTimeMmt} ${b.id}`)
+  );
+
+  const buckets: ClassSession[][] = [];
+  for (const s of sortedInput) {
+    const normTime = (s.startTimeMmt || '19:00').trim();
+    const normCode = (s.lessonCode || '').trim().toUpperCase();
+    const matchingBucket = buckets.find((bucket) =>
+      bucket.some((existing) => {
+        if (existing.classId !== s.classId || existing.date !== s.date) return false;
+        const exTime = (existing.startTimeMmt || '19:00').trim();
+        const exCode = (existing.lessonCode || '').trim().toUpperCase();
+        if (exTime === normTime) return true;
+        if (normCode && exCode && normCode === exCode) return true;
+        return false;
+      })
+    );
+    if (matchingBucket) {
+      matchingBucket.push(s);
+    } else {
+      buckets.push([s]);
+    }
+  }
+
+  const keptSessions: ClassSession[] = [];
+  const duplicateGroups: DuplicateSessionMergeGroup[] = [];
+  const aliasSessionIdMap: Record<string, string> = {};
+
+  for (const bucket of buckets) {
+    if (bucket.length === 1) {
+      keptSessions.push(bucket[0]);
+      aliasSessionIdMap[bucket[0].id] = bucket[0].id;
+      continue;
+    }
+
+    const scored = bucket
+      .map((s) => ({ s, ...scoreSession(s) }))
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return a.s.id.localeCompare(b.s.id);
+      });
+
+    let winner = scored[0].s;
+    const winnerReasons = scored[0].reasons.join(', ');
+    const others = scored.slice(1).map((x) => x.s);
+
+    for (const dup of others) {
+      winner = mergeSessionPair(winner, dup);
+      aliasSessionIdMap[dup.id] = winner.id;
+    }
+    aliasSessionIdMap[winner.id] = winner.id;
+
+    keptSessions.push(winner);
+    duplicateGroups.push({
+      classId: winner.classId,
+      date: winner.date,
+      startTimeMmt: winner.startTimeMmt,
+      lessonCode: winner.lessonCode || '',
+      keptSession: winner,
+      mergedSessions: others,
+      reasonKept: winnerReasons,
+    });
+  }
+
+  return { keptSessions, duplicateGroups, aliasSessionIdMap };
+}
+
+/**
  * Normalizes sessions per class for Student Portal (Home, Lessons, Schedule, Practice):
  * - Strictly filters out any cross-level lesson codes.
+ * - Deduplicates sessions with the same (classId, date, startTimeMmt) or same (classId, date, lessonCode).
  * - Sorts chronologically and assigns sessionNumber 1..N.
  * - Honors manual teacher overrides (sess.manuallyAssigned === true or non-lesson kinds) immediately!
- * - For Empower-ordered classes whose non-manual sessions are out-of-order or missing codes
- *   (e.g. #1 = 1B, #2 = 1A), aligns them strictly to canonical Empower order (1A, 1B, 1C, 1D, 2A...).
+ * - For Empower-ordered classes whose non-manual sessions are out-of-order, duplicated, or missing codes,
+ *   aligns them strictly to canonical Empower order (1A, 1B, 1C, 1D, 2A...).
  */
 export function normalizeClassSessionsForStudent(params: {
   sessions: ClassSession[];
   classes: ClassCohort[];
   publishedStudioLessons: ContentLessonDoc[];
+  attendance?: AttendanceRecord[];
+  lessonItems?: LessonItem[];
+  classLessons?: ClassLessonDoc[];
 }): ClassSession[] {
-  const { sessions, classes, publishedStudioLessons } = params;
+  const {
+    sessions,
+    classes,
+    publishedStudioLessons,
+    attendance = [],
+    lessonItems = [],
+    classLessons = [],
+  } = params;
   if (sessions.length === 0) return [];
 
   const cohortById = new Map<string, ClassCohort>(classes.map((c) => [c.id, c]));
@@ -221,11 +423,16 @@ export function normalizeClassSessionsForStudent(params: {
 
   for (const [cid, classSessList] of byClass.entries()) {
     const cohort = cohortById.get(cid);
-    const activeList = classSessList
-      .filter((s) => s.status !== 'Cancelled')
-      .sort((a, b) =>
-        `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
-      );
+    const rawActive = classSessList.filter((s) => s.status !== 'Cancelled');
+    const { keptSessions } = deduplicateClassSessions({
+      sessions: rawActive,
+      attendance,
+      lessonItems,
+      classLessons,
+    });
+    const activeList = keptSessions.sort((a, b) =>
+      `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
+    );
     const cancelledList = classSessList.filter((s) => s.status === 'Cancelled');
 
     const isEmpowerOrderMode =
@@ -235,7 +442,16 @@ export function normalizeClassSessionsForStudent(params: {
 
     if (!isEmpowerOrderMode || !cohort) {
       result.push(
-        ...activeList.map((s, idx) => ({ ...s, sessionNumber: idx + 1 })),
+        ...activeList.map((s, idx) => {
+          const cleanTitle = s.lessonCode
+            ? formatCleanLessonTitle(s.lessonTitle || s.topic, s.lessonCode)
+            : s.lessonTitle || s.topic;
+          return {
+            ...s,
+            sessionNumber: idx + 1,
+            ...(cleanTitle ? { lessonTitle: cleanTitle, topic: cleanTitle } : {}),
+          };
+        }),
         ...cancelledList
       );
       continue;
@@ -264,7 +480,7 @@ export function normalizeClassSessionsForStudent(params: {
         )
       );
 
-    // Check whether non-manual sessions are missing lessonCodes or out of Empower order
+    // Check whether non-manual sessions are missing lessonCodes, duplicated, or out of Empower order
     const nonManualSessions = activeList.filter(
       (s) =>
         !s.manuallyAssigned &&
@@ -278,6 +494,14 @@ export function normalizeClassSessionsForStudent(params: {
         needsEmpowerOrderFix = true;
         break;
       }
+      const expectedStruct = structureItems[i];
+      if (
+        expectedStruct &&
+        curr.lessonCode.trim().toUpperCase() !== expectedStruct.lessonCode.trim().toUpperCase()
+      ) {
+        needsEmpowerOrderFix = true;
+        break;
+      }
       if (i > 0) {
         const prev = nonManualSessions[i - 1];
         if (
@@ -287,7 +511,7 @@ export function normalizeClassSessionsForStudent(params: {
             curr.lessonCode,
             prev.unitNumber,
             curr.unitNumber
-          ) > 0
+          ) >= 0
         ) {
           needsEmpowerOrderFix = true;
           break;
@@ -300,8 +524,8 @@ export function normalizeClassSessionsForStudent(params: {
       .map((s) => ({
         lessonCode: s.lessonCode!,
         unitNumber: s.unitNumber || 1,
-        lessonTitle: s.lessonTitle || s.topic,
-        topic: s.topic,
+        lessonTitle: formatCleanLessonTitle(s.lessonTitle || s.topic, s.lessonCode),
+        topic: formatCleanLessonTitle(s.topic || s.lessonTitle, s.lessonCode),
         practiceSetId: s.practiceSetId || `${s.lessonCode!}-PRAC`,
         studioLessonId: s.studioLessonId || s.lessonCode!,
       }))
@@ -323,8 +547,12 @@ export function normalizeClassSessionsForStudent(params: {
           : null;
         const unitNum = structForManual?.unitNumber || sess.unitNumber || 1;
         const cleanLessonTitle = structForManual
-          ? `${structForManual.shortLessonCode} · ${structForManual.lessonName}`
-          : sess.lessonTitle || sess.topic;
+          ? formatCleanLessonTitle(
+              structForManual.lessonName,
+              structForManual.lessonCode,
+              structForManual.shortLessonCode
+            )
+          : formatCleanLessonTitle(sess.lessonTitle || sess.topic, sess.lessonCode);
         return {
           ...sess,
           sessionNumber,
@@ -332,9 +560,7 @@ export function normalizeClassSessionsForStudent(params: {
           lessonLevelId: sess.lessonLevelId || cohort.levelId,
           unitNumber: unitNum,
           lessonTitle: cleanLessonTitle,
-          topic: sess.lessonCode
-            ? `${sess.lessonCode} · ${cleanLessonTitle.replace(new RegExp(`^${sess.lessonCode}\\s*[·:—-]\\s*`, 'i'), '')}`
-            : sess.topic,
+          topic: cleanLessonTitle || sess.topic,
         };
       }
 
@@ -342,20 +568,21 @@ export function normalizeClassSessionsForStudent(params: {
       if (!needsEmpowerOrderFix && sess.lessonCode) {
         const structItem = getStructureItemByLessonCode(sess.lessonCode, publishedStudioLessons);
         const unitNum = structItem?.unitNumber || sess.unitNumber || 1;
-        const shortTitle = structItem
-          ? `${structItem.shortLessonCode} · ${structItem.lessonName}`
-          : (sess.lessonTitle || sess.topic || '').replace(
-              new RegExp(`^${sess.lessonCode}\\s*[·:—-]\\s*`, 'i'),
-              ''
-            );
+        const cleanTitle = structItem
+          ? formatCleanLessonTitle(
+              structItem.lessonName,
+              structItem.lessonCode,
+              structItem.shortLessonCode
+            )
+          : formatCleanLessonTitle(sess.lessonTitle || sess.topic, sess.lessonCode);
         return {
           ...sess,
           sessionNumber,
           levelId: cohort.levelId,
           lessonLevelId: cohort.levelId,
           unitNumber: unitNum,
-          lessonTitle: shortTitle || sess.lessonTitle,
-          topic: shortTitle ? `${sess.lessonCode} · ${shortTitle}` : sess.topic,
+          lessonTitle: cleanTitle || sess.lessonTitle,
+          topic: cleanTitle || sess.topic,
           practiceSetId: sess.practiceSetId || structItem?.practiceSetId || `${sess.lessonCode}-PRAC`,
           studioLessonId: sess.studioLessonId || sess.lessonCode,
         };
@@ -367,7 +594,11 @@ export function normalizeClassSessionsForStudent(params: {
       empowerCursor += 1;
 
       if (structItem) {
-        const shortTitle = `${structItem.shortLessonCode} · ${structItem.lessonName}`;
+        const cleanTitle = formatCleanLessonTitle(
+          structItem.lessonName,
+          structItem.lessonCode,
+          structItem.shortLessonCode
+        );
         return {
           ...sess,
           sessionNumber,
@@ -375,8 +606,8 @@ export function normalizeClassSessionsForStudent(params: {
           lessonLevelId: cohort.levelId,
           unitNumber: structItem.unitNumber,
           lessonCode: structItem.lessonCode,
-          lessonTitle: shortTitle,
-          topic: `${structItem.lessonCode} · ${shortTitle}`,
+          lessonTitle: cleanTitle,
+          topic: cleanTitle,
           practiceSetId: structItem.practiceSetId || `${structItem.lessonCode}-PRAC`,
           studioLessonId: structItem.lessonCode,
         };
@@ -449,6 +680,7 @@ export interface ResolvedSessionLesson {
   moreUnitPracticeQuizzes: Quiz[];
   sourceMode: 'customised' | 'master' | 'teacher_prepared';
   sessionStatus: 'Today' | 'Done' | 'Missed' | 'Upcoming';
+  doneKey: string;
   isMarkedDone: boolean;
   hasPracticeAttempt: boolean;
   isRecentlyUpdated: boolean;
@@ -873,9 +1105,13 @@ export function getSessionLesson(
       )
     );
 
-  // 10. Single-source lesson title & real skill (NEVER show "Mixed"!)
+  // 10. Single-source lesson title (shown ONCE: "1A · Ask and answer personal questions", code in small tag) & real skill (NEVER show "Mixed"!)
   const canonicalStructureLessonTitle = structureItem
-    ? `${structureItem.shortLessonCode} · ${structureItem.lessonName}`
+    ? formatCleanLessonTitle(
+        structureItem.lessonName,
+        structureItem.lessonCode,
+        structureItem.shortLessonCode
+      )
     : '';
   const baseLessonTitle =
     (useCustom && classLesson?.title ? classLesson.title : '') ||
@@ -886,12 +1122,12 @@ export function getSessionLesson(
     sess.topic ||
     `Session ${sessionNumber}`;
 
-  const strippedCodeTitle = effectiveLessonCode
-    ? baseLessonTitle.replace(new RegExp(`^${effectiveLessonCode}\\s*[·:—-]\\s*`, 'i'), '').trim()
-    : baseLessonTitle;
-  const displayTitle = effectiveLessonCode
-    ? `${effectiveLessonCode} · ${strippedCodeTitle}`
-    : baseLessonTitle;
+  const cleanSingleTitle = formatCleanLessonTitle(
+    baseLessonTitle,
+    effectiveLessonCode,
+    structureItem?.shortLessonCode
+  );
+  const displayTitle = cleanSingleTitle;
 
   const rawSkill =
     (useCustom ? classLesson?.skill : masterLesson?.skill) ||
@@ -966,7 +1202,7 @@ export function getSessionLesson(
   const studentTodayYmd = getStudentTodayYmd(userTimeZone);
   const { endMs } = getSessionTimeBoundsMs(sess, schoolTimeZone);
 
-  const doneKey = sess.lessonCode || sess.id;
+  const doneKey = buildStudentSessionDoneKey(sess.classId, sess.id);
   const attRec = attendance.find(
     (a) => a.sessionId === sess.id && a.studentId === targetStudentId
   );
@@ -983,20 +1219,28 @@ export function getSessionLesson(
     matchedQuizIdSet.size > 0 &&
     quizAttempts.some((a) => a.studentId === targetStudentId && matchedQuizIdSet.has(a.quizId));
 
-  const isMarkedDone =
-    sess.status === 'Completed' ||
-    completedLessonSet.has(doneKey) ||
-    completedLessonSet.has(sess.id) ||
-    completedLessonSet.has(effectiveDoc.id) ||
-    hasPracticeAttempt;
-
   const sessionHasEnded = Number.isFinite(endMs) && nowMs > endMs;
   const isLocalToday = localTime.localDateYmd === studentTodayYmd;
   const isLocalPast = localTime.localDateYmd < studentTodayYmd;
+  const isFutureSession = localTime.localDateYmd > studentTodayYmd && !sessionHasEnded;
 
-  // Rule 7: When a session is marked Done (or its time has passed), it NEVER appears as "Today"
+  const studentAttendedThisSession =
+    Boolean(attRec) && (attRec!.status === 'Present' || attRec!.status === 'Late');
+  const studentMarkedThisSessionDone =
+    completedLessonSet.has(doneKey) || completedLessonSet.has(sess.id);
+
+  // Rule: A session shows Done ONLY when this student marked THIS session done or attended it
+  // (never because another session with the same lessonCode is done, and NEVER for a future date).
+  const isMarkedDone =
+    !isFutureSession &&
+    (studentMarkedThisSessionDone ||
+      studentAttendedThisSession ||
+      ((isLocalPast || sessionHasEnded) && (sess.status === 'Completed' || hasPracticeAttempt)));
+
   let sessionStatus: 'Today' | 'Done' | 'Missed' | 'Upcoming';
-  if (isMarkedDone) {
+  if (isFutureSession) {
+    sessionStatus = 'Upcoming';
+  } else if (isMarkedDone) {
     sessionStatus = 'Done';
   } else if (isLocalPast || sessionHasEnded) {
     sessionStatus = attRec?.status === 'Absent' ? 'Missed' : 'Done';
@@ -1101,7 +1345,7 @@ export function getSessionLesson(
     lessonCode: effectiveLessonCode,
     unitNumber: rawUnitNum,
     unitTitle: cleanedUnitTitle,
-    title: strippedCodeTitle || baseLessonTitle,
+    title: cleanSingleTitle,
     displayTitle,
     skill: realSkill,
     lessonDoc: effectiveDoc,
@@ -1113,6 +1357,7 @@ export function getSessionLesson(
     moreUnitPracticeQuizzes,
     sourceMode,
     sessionStatus,
+    doneKey,
     isMarkedDone,
     hasPracticeAttempt,
     isRecentlyUpdated,
