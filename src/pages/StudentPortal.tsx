@@ -189,6 +189,15 @@ import {
 } from '../utils/worldTime';
 import { formatLevelDisplayCode, isSameLevel } from '../utils/quizEngine';
 import {
+  compareEmpowerLessonCodes,
+  ensureEmpowerStructureLoaded,
+  getCanonicalEmpowerUnitTitle,
+  getStructureItemByLessonCode,
+  getStructureItemsForLevel,
+  inferLevelFromLessonCode,
+  isStaleCrossLevelUnitTitle,
+} from '../utils/levelTemplateEngine';
+import {
   evaluatePracticeReleaseForClass,
   loadStaticStarterBundle,
   ParsedStarterBundle,
@@ -414,18 +423,56 @@ export const StudentPortal: React.FC = () => {
   // Part 6A/6B & Part B: Published Content Studio lessons, classLessons & assessments (NEVER drafts or private templates)
   const [publishedStudioLessons, setPublishedStudioLessons] = useState<ContentLessonDoc[]>([]);
   const [classLessonsDocs, setClassLessonsDocs] = useState<ClassLessonDoc[]>([]);
+  const [empowerStructureReady, setEmpowerStructureReady] = useState(false);
   const [recentlyUpdatedLessonKeys, setRecentlyUpdatedLessonKeys] = useState<Record<string, number>>({});
-  const [liveLessonUpdateToast, setLiveLessonUpdateToast] = useState<string | null>(null);
-  const initialClassLessonsSnapRef = useRef(true);
-  const initialClassLessonsByClassSnapRef = useRef<Record<string, boolean>>({});
-  const initialStudioLessonsSnapRef = useRef<Record<string, boolean>>({});
-  const initialLessonItemsSnapRef = useRef<Record<string, boolean>>({});
+  const [liveLessonUpdateBannerItem, setLiveLessonUpdateBannerItem] = useState<{
+    updateKey: string;
+    lessonCode: string;
+    title: string;
+    classId?: string;
+    levelId: string;
+    updatedAtMs: number;
+  } | null>(null);
+  const [dismissedLessonUpdateKeys, setDismissedLessonUpdateKeys] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('heinfinity_dismissed_lesson_updates_v2');
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [activeStudioLessonContext, setActiveStudioLessonContext] = useState<{
     lesson: ContentLessonDoc;
     session?: ClassSession;
     classCohort?: ClassCohort;
   } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    ensureEmpowerStructureLoaded()
+      .then(() => {
+        if (!cancelled) setEmpowerStructureReady(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const dismissLessonUpdateKey = (updateKey: string) => {
+    if (!updateKey) return;
+    setDismissedLessonUpdateKeys((prev) => {
+      if (prev.includes(updateKey)) return prev;
+      const next = [...prev.slice(-80), updateKey];
+      try {
+        localStorage.setItem('heinfinity_dismissed_lesson_updates_v2', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
   const [publishedStudioAssessments, setPublishedStudioAssessments] = useState<StudioAssessment[]>([]);
   const [activeStudioLesson, setActiveStudioLesson] = useState<ContentLessonDoc | null>(null);
   const [activeStudioAssessment, setActiveStudioAssessment] = useState<StudioAssessment | null>(null);
@@ -776,32 +823,63 @@ export const StudentPortal: React.FC = () => {
     return () => unsubs.forEach((u) => u());
   }, [effectiveProfile, isGuardian, targetStudentId, useLocalDemo, demoData]);
 
-  // Default selected level to the student's first enrolled level (strict Level Lock!)
+  // 1. THE CLASS LEVEL IS THE SOURCE OF TRUTH:
+  // Determine activeClass first, then derive enrolledClassLevels from active enrolled classes.
+  // Never mix levelHistory into active practice levels!
+  const activeClass = useMemo(() => {
+    if (selectedClassId) {
+      const found = classes.find((c) => c.id === selectedClassId);
+      if (found) return found;
+    }
+    return classes.find((c) => c.status !== 'Archived') || classes[0] || null;
+  }, [classes, selectedClassId]);
+
+  const enrolledClassLevels = useMemo(() => {
+    const ordered: string[] = [];
+    const addLevel = (raw?: string) => {
+      if (!raw) return;
+      const norm = formatLevelDisplayCode(raw) === 'B1+' ? 'B1P' : formatLevelDisplayCode(raw);
+      if (norm && !ordered.some((existing) => isSameLevel(existing, norm))) {
+        ordered.push(norm);
+      }
+    };
+    if (activeClass?.levelId) {
+      addLevel(activeClass.levelId);
+    }
+    classes
+      .filter((c) => c.status !== 'Archived')
+      .forEach((c) => addLevel(c.levelId));
+    if (ordered.length === 0) {
+      enrollments
+        .filter((e) => e.status === 'Active')
+        .forEach((e) => addLevel(e.levelId));
+    }
+    return ordered;
+  }, [activeClass, classes, enrollments]);
+
   const myLevelIds = useMemo(() => {
-    const ids = new Set<string>();
-    (effectiveProfile?.activeLevelIds || []).forEach((id) => {
-      if (id) ids.add(id);
-    });
-    (effectiveProfile?.levelHistory || []).forEach((id) => {
-      if (id) ids.add(id);
-    });
-    (linkedStudent?.activeLevelIds || []).forEach((id) => {
-      if (id) ids.add(id);
-    });
-    enrollments.forEach((e) => {
-      if (e.levelId && e.status !== 'Dropped') ids.add(e.levelId);
-    });
-    classes.forEach((c) => {
-      if (c.levelId) ids.add(c.levelId);
-    });
-    return Array.from(ids);
-  }, [
-    effectiveProfile?.activeLevelIds,
-    effectiveProfile?.levelHistory,
-    linkedStudent?.activeLevelIds,
-    enrollments,
-    classes,
-  ]);
+    const ordered: string[] = [];
+    const addLevel = (raw?: string) => {
+      if (!raw) return;
+      const norm = formatLevelDisplayCode(raw) === 'B1+' ? 'B1P' : formatLevelDisplayCode(raw);
+      if (norm && !ordered.some((existing) => isSameLevel(existing, norm))) {
+        ordered.push(norm);
+      }
+    };
+
+    // Always put the student's current class level FIRST (e.g. B2 for Buddy class with Yu Yu)
+    enrolledClassLevels.forEach((lvl) => addLevel(lvl));
+
+    // Only include additional levels from activeLevelIds if an Owner/Teacher explicitly added them
+    // after practiceLevelsCleanedV2 was marked true (or if student has no classes loaded yet).
+    const profileToCheck = linkedStudent || effectiveProfile;
+    const isCleanedV2 = profileToCheck?.customFields?.practiceLevelsCleanedV2 === 'true';
+    if (isCleanedV2 || enrolledClassLevels.length === 0) {
+      (profileToCheck?.activeLevelIds || []).forEach((lvl) => addLevel(lvl));
+    }
+
+    return ordered;
+  }, [enrolledClassLevels, effectiveProfile, linkedStudent]);
 
   const enrolledClassIds = useMemo(() => {
     const ids = new Set<string>();
@@ -814,9 +892,9 @@ export const StudentPortal: React.FC = () => {
     return Array.from(ids);
   }, [classes, enrollments]);
 
-  // Self-heal student enrollment & activeLevelIds in live Firestore if student was assigned a class
-  // before activeLevelIds or classes.studentIds were backfilled
+  // Self-heal student enrollment & clean stale activeLevelIds (e.g. Hein Tay Za had ['B1', 'B2'] from levelHistory bleed -> clean to ['B2'])
   const selfHealAttemptedRef = useRef(false);
+  const cleanedLevelsAttemptedRef = useRef(false);
   useEffect(() => {
     if (useLocalDemo || isGuardian || !effectiveProfile) return;
 
@@ -844,25 +922,53 @@ export const StudentPortal: React.FC = () => {
       });
     }
 
-    // 2. If student's users/{uid}.activeLevelIds is missing any level from their enrolled class with an active join code, sync via Tier 3 join-code rule
-    const currentUserLevels = new Set(effectiveProfile.activeLevelIds || []);
-    const missingLevels = myLevelIds.filter((lvl) => !currentUserLevels.has(lvl));
+    // 2. Clean stale non-enrolled levels on student account (e.g. Hein Tay Za ['B1', 'B2'] -> ['B2'])
+    if (
+      classes.length > 0 &&
+      enrolledClassLevels.length > 0 &&
+      effectiveProfile.role === 'student' &&
+      effectiveProfile.customFields?.practiceLevelsCleanedV2 !== 'true' &&
+      !cleanedLevelsAttemptedRef.current
+    ) {
+      const existingActive = effectiveProfile.activeLevelIds || [];
+      const subsetEnrolled = existingActive.filter((lvl) =>
+        enrolledClassLevels.some((cLvl) => isSameLevel(lvl, cLvl))
+      );
+      const hasStaleExtraLevel = existingActive.some(
+        (lvl) => !enrolledClassLevels.some((cLvl) => isSameLevel(lvl, cLvl))
+      );
+      if (hasStaleExtraLevel && subsetEnrolled.length > 0) {
+        cleanedLevelsAttemptedRef.current = true;
+        updateDoc(doc(db, 'users', effectiveProfile.uid), {
+          activeLevelIds: subsetEnrolled,
+          customFields: {
+            ...(effectiveProfile.customFields || {}),
+            practiceLevelsCleanedV2: 'true',
+            previousActiveLevelIds: existingActive.join(', '),
+            cleanedPracticeLevelsAt: new Date().toISOString(),
+          },
+          updatedAt: new Date().toISOString(),
+        }).catch(() => undefined);
+      }
+    }
+
+    // 2b. If student's users/{uid}.activeLevelIds is missing their enrolled class level and they have an active join code, sync via Tier 3 join-code rule
+    const currentUserLevels = effectiveProfile.activeLevelIds || [];
+    const missingEnrolledLevels = enrolledClassLevels.filter(
+      (lvl) => !currentUserLevels.some((cur) => isSameLevel(cur, lvl))
+    );
     const validJoinCode =
       classes.find((c) => c.joinCode && c.joinCodeActive)?.joinCode ||
       effectiveProfile.joinedWithCode;
-    if (missingLevels.length > 0 && effectiveProfile.role === 'student' && validJoinCode) {
-      const mergedActive = Array.from(
-        new Set([...(effectiveProfile.activeLevelIds || []), ...myLevelIds])
-      ).slice(0, 12);
-      const mergedHistory = Array.from(
-        new Set([...(effectiveProfile.levelHistory || []), ...myLevelIds])
-      ).slice(0, 12);
+    if (missingEnrolledLevels.length > 0 && effectiveProfile.role === 'student' && validJoinCode) {
       updateDoc(doc(db, 'users', effectiveProfile.uid), {
         role: 'student',
         status: 'Active',
         joinedWithCode: validJoinCode,
-        activeLevelIds: mergedActive,
-        levelHistory: mergedHistory,
+        activeLevelIds: enrolledClassLevels.slice(0, 12),
+        levelHistory: Array.from(
+          new Set([...(effectiveProfile.levelHistory || []), ...enrolledClassLevels])
+        ).slice(0, 12),
         updatedAt: new Date().toISOString(),
       }).catch(() => undefined);
     }
@@ -959,20 +1065,45 @@ export const StudentPortal: React.FC = () => {
       );
     }
 
-    const notifyLiveLessonUpdate = (keys: string[], label?: string) => {
+    const TEN_MINUTES_MS = 10 * 60 * 1000;
+    const notifyLiveLessonUpdate = (params: {
+      keys: string[];
+      lessonCode?: string;
+      title?: string;
+      classId?: string;
+      levelId?: string;
+      updatedAt?: string;
+    }) => {
       const now = Date.now();
+      const updatedMs = params.updatedAt ? Date.parse(params.updatedAt) : NaN;
+      // Only treat as a live update if updatedAt is a real timestamp within the last 10 minutes
+      if (!Number.isFinite(updatedMs) || now - updatedMs > TEN_MINUTES_MS || now - updatedMs < -60000) {
+        return;
+      }
+      const codeOrId = params.lessonCode || params.keys[0] || '';
+      const updateKey = `${codeOrId}_${params.updatedAt}`;
+
       const map: Record<string, number> = {};
-      keys.filter(Boolean).forEach((k) => {
-        map[k] = now;
+      params.keys.filter(Boolean).forEach((k) => {
+        map[k] = updatedMs;
       });
       if (Object.keys(map).length > 0) {
         setRecentlyUpdatedLessonKeys((prev) => ({ ...prev, ...map }));
       }
-      setLiveLessonUpdateToast(
-        label
-          ? `${t('student.updatedJustNow') || 'Updated just now'}: ${label}`
-          : t('student.lessonUpdatedToast') || 'Your teacher updated lesson materials just now.'
+
+      const displayCode = params.lessonCode || '';
+      const cleanTitle = (params.title || '').replace(
+        displayCode ? new RegExp(`^${displayCode}\\s*[·:—-]\\s*`, 'i') : /^$/,
+        ''
       );
+      setLiveLessonUpdateBannerItem({
+        updateKey,
+        lessonCode: displayCode,
+        title: displayCode && cleanTitle ? `${displayCode} · ${cleanTitle}` : params.title || displayCode,
+        classId: params.classId,
+        levelId: params.levelId || inferLevelFromLessonCode(displayCode) || '',
+        updatedAtMs: updatedMs,
+      });
     };
 
     // 2. Class lessonItems: equality queries matching strict firestore.rules (no composite index needed!)
@@ -989,27 +1120,29 @@ export const StudentPortal: React.FC = () => {
         setClassLessonItems(Array.from(byId.values()));
       };
 
+      let isInitialLiByUser = true;
       unsubs.push(
         onSnapshot(
           query(collection(db, 'lessonItems'), where('studentIds', 'array-contains', uidToMatch)),
           (snap) => {
-            if (initialLessonItemsSnapRef.current['byUser']) {
-              const keys: string[] = [];
-              let lastTitle = '';
+            if (!isInitialLiByUser) {
               snap.docChanges().forEach((chg) => {
-                if (chg.type === 'added' || chg.type === 'modified') {
+                if (chg.type === 'modified') {
                   const data = chg.doc.data() as LessonItem;
                   if (data.published !== false) {
-                    keys.push(data.id);
-                    if (data.lessonCode) keys.push(data.lessonCode);
-                    if (data.sessionId) keys.push(data.sessionId);
-                    lastTitle = data.title;
+                    notifyLiveLessonUpdate({
+                      keys: [data.id, data.lessonCode || '', data.sessionId || ''],
+                      lessonCode: data.lessonCode,
+                      title: data.title,
+                      classId: data.classId,
+                      levelId: data.levelId,
+                      updatedAt: (data as { updatedAt?: string; createdAt?: string }).updatedAt || (data as { createdAt?: string }).createdAt,
+                    });
                   }
                 }
               });
-              if (keys.length > 0) notifyLiveLessonUpdate(keys, lastTitle);
             }
-            initialLessonItemsSnapRef.current['byUser'] = true;
+            isInitialLiByUser = false;
             liByUser = snap.docs.map((d) => d.data() as LessonItem);
             syncClassLessonItems();
           },
@@ -1018,6 +1151,7 @@ export const StudentPortal: React.FC = () => {
       );
 
       for (const cid of classSlice) {
+        let isInitialLiClass = true;
         unsubs.push(
           onSnapshot(
             query(
@@ -1026,22 +1160,22 @@ export const StudentPortal: React.FC = () => {
               where('published', '==', true)
             ),
             (snap) => {
-              const keyRef = `cls_${cid}`;
-              if (initialLessonItemsSnapRef.current[keyRef]) {
-                const keys: string[] = [];
-                let lastTitle = '';
+              if (!isInitialLiClass) {
                 snap.docChanges().forEach((chg) => {
-                  if (chg.type === 'added' || chg.type === 'modified') {
+                  if (chg.type === 'modified') {
                     const data = chg.doc.data() as LessonItem;
-                    keys.push(data.id);
-                    if (data.lessonCode) keys.push(data.lessonCode);
-                    if (data.sessionId) keys.push(data.sessionId);
-                    lastTitle = data.title;
+                    notifyLiveLessonUpdate({
+                      keys: [data.id, data.lessonCode || '', data.sessionId || ''],
+                      lessonCode: data.lessonCode,
+                      title: data.title,
+                      classId: data.classId || cid,
+                      levelId: data.levelId,
+                      updatedAt: (data as { updatedAt?: string; createdAt?: string }).updatedAt || (data as { createdAt?: string }).createdAt,
+                    });
                   }
                 });
-                if (keys.length > 0) notifyLiveLessonUpdate(keys, lastTitle);
               }
-              initialLessonItemsSnapRef.current[keyRef] = true;
+              isInitialLiClass = false;
               liByClassMap.set(cid, snap.docs.map((d) => d.data() as LessonItem));
               syncClassLessonItems();
             },
@@ -1143,6 +1277,7 @@ export const StudentPortal: React.FC = () => {
           )
         );
 
+        let isInitialStudioLvl = true;
         unsubs.push(
           onSnapshot(
             query(
@@ -1151,20 +1286,21 @@ export const StudentPortal: React.FC = () => {
               where('status', '==', 'published')
             ),
             (snap) => {
-              if (initialStudioLessonsSnapRef.current[lvl]) {
-                const keys: string[] = [];
-                let lastTitle = '';
+              if (!isInitialStudioLvl) {
                 snap.docChanges().forEach((chg) => {
-                  if (chg.type === 'modified' || chg.type === 'added') {
+                  if (chg.type === 'modified') {
                     const data = chg.doc.data() as ContentLessonDoc;
-                    keys.push(data.id);
-                    if (data.lessonCode) keys.push(data.lessonCode);
-                    lastTitle = data.title;
+                    notifyLiveLessonUpdate({
+                      keys: [data.id, data.lessonCode || ''],
+                      lessonCode: data.lessonCode,
+                      title: data.title,
+                      levelId: data.levelId || lvl,
+                      updatedAt: data.updatedAt,
+                    });
                   }
                 });
-                if (keys.length > 0) notifyLiveLessonUpdate(keys, lastTitle);
               }
-              initialStudioLessonsSnapRef.current[lvl] = true;
+              isInitialStudioLvl = false;
               levelStudioMap.set(
                 lvl,
                 snap.docs.map((d) => normalizeLessonRecord(d.data() as ContentLessonDoc).item)
@@ -1204,25 +1340,27 @@ export const StudentPortal: React.FC = () => {
         setClassLessonsDocs(Array.from(byId.values()));
       };
 
+      let isInitialClStudent = true;
       unsubs.push(
         onSnapshot(
           query(collection(db, 'classLessons'), where('studentIds', 'array-contains', uidToMatch)),
           (snap) => {
-            if (!initialClassLessonsSnapRef.current) {
-              const keys: string[] = [];
-              let lastTitle = '';
+            if (!isInitialClStudent) {
               snap.docChanges().forEach((chg) => {
-                if (chg.type === 'modified' || chg.type === 'added') {
+                if (chg.type === 'modified') {
                   const data = chg.doc.data() as ClassLessonDoc;
-                  keys.push(data.id);
-                  if (data.sessionId) keys.push(data.sessionId);
-                  if (data.lessonCode) keys.push(data.lessonCode);
-                  lastTitle = data.title;
+                  notifyLiveLessonUpdate({
+                    keys: [data.id, data.sessionId || '', data.lessonCode || ''],
+                    lessonCode: data.lessonCode,
+                    title: data.title,
+                    classId: data.classId,
+                    levelId: data.levelId,
+                    updatedAt: data.updatedAt,
+                  });
                 }
               });
-              if (keys.length > 0) notifyLiveLessonUpdate(keys, lastTitle);
             }
-            initialClassLessonsSnapRef.current = false;
+            isInitialClStudent = false;
             clByStudent = snap.docs.map((d) => d.data() as ClassLessonDoc);
             syncClassLessons();
           },
@@ -1231,25 +1369,27 @@ export const StudentPortal: React.FC = () => {
       );
 
       for (const cid of classSlice) {
+        let isInitialClClass = true;
         unsubs.push(
           onSnapshot(
             query(collection(db, 'classLessons'), where('classId', '==', cid)),
             (snap) => {
-              if (initialClassLessonsByClassSnapRef.current[cid]) {
-                const keys: string[] = [];
-                let lastTitle = '';
+              if (!isInitialClClass) {
                 snap.docChanges().forEach((chg) => {
-                  if (chg.type === 'modified' || chg.type === 'added') {
+                  if (chg.type === 'modified') {
                     const data = chg.doc.data() as ClassLessonDoc;
-                    keys.push(data.id);
-                    if (data.sessionId) keys.push(data.sessionId);
-                    if (data.lessonCode) keys.push(data.lessonCode);
-                    lastTitle = data.title;
+                    notifyLiveLessonUpdate({
+                      keys: [data.id, data.sessionId || '', data.lessonCode || ''],
+                      lessonCode: data.lessonCode,
+                      title: data.title,
+                      classId: data.classId || cid,
+                      levelId: data.levelId,
+                      updatedAt: data.updatedAt,
+                    });
                   }
                 });
-                if (keys.length > 0) notifyLiveLessonUpdate(keys, lastTitle);
               }
-              initialClassLessonsByClassSnapRef.current[cid] = true;
+              isInitialClClass = false;
               clByClassMap.set(cid, snap.docs.map((d) => d.data() as ClassLessonDoc));
               syncClassLessons();
             },
@@ -1432,24 +1572,30 @@ export const StudentPortal: React.FC = () => {
     return Array.from(byId.values());
   }, [starterBundle, quizzes, myLevelIds, classAssignedQuizzes, classes, sessions]);
 
+  // Always synchronize selectedLevelId with activeClass.levelId when activeClass loads or changes,
+  // or when selectedLevelId is not in myLevelIds!
   useEffect(() => {
-    if (!selectedLevelId && myLevelIds.length > 0) {
+    if (activeClass?.levelId) {
+      setSelectedLevelId((prev) => {
+        if (!prev || !myLevelIds.some((id) => isSameLevel(id, prev))) {
+          return activeClass.levelId;
+        }
+        return prev;
+      });
+    } else if (!selectedLevelId && myLevelIds.length > 0) {
       setSelectedLevelId(myLevelIds[0]);
     }
-  }, [selectedLevelId, myLevelIds]);
+  }, [activeClass?.id, activeClass?.levelId, selectedLevelId, myLevelIds]);
 
-  const activeLevelId = selectedLevelId || myLevelIds[0] || 'B2';
-  const activeClass = useMemo(() => {
-    if (selectedClassId) {
-      const found = classes.find((c) => c.id === selectedClassId);
-      if (found) return found;
-    }
-    return classes.find((c) => isSameLevel(c.levelId, activeLevelId)) || classes[0];
-  }, [classes, selectedClassId, activeLevelId]);
+  const activeLevelId = activeClass?.levelId || selectedLevelId || myLevelIds[0] || 'B2';
 
   useEffect(() => {
     if (!selectedClassId && classes.length > 0) {
-      setSelectedClassId(classes[0].id);
+      const firstActive = classes.find((c) => c.status !== 'Archived') || classes[0];
+      setSelectedClassId(firstActive.id);
+      if (firstActive.levelId) {
+        setSelectedLevelId(firstActive.levelId);
+      }
     }
   }, [classes, selectedClassId]);
 
@@ -1544,11 +1690,148 @@ export const StudentPortal: React.FC = () => {
 
   const todayMmt = getMyanmarTodayIso();
 
+  // 2. SESSION ORDER = EMPOWER ORDER (for classes with lessonPlanMode "empower_order"):
+  // Normalize class sessions so any Empower-ordered class strictly follows Unit 1: 1A, 1B, 1C, 1D -> Unit 2: 2A...
+  // and never mixes in lessons from another level.
+  const normalizedSessions = useMemo(() => {
+    if (sessions.length === 0) return [];
+    const cohortById = new Map<string, ClassCohort>(classes.map((c) => [c.id, c]));
+    const byClass = new Map<string, ClassSession[]>();
+    const unassignedSessions: ClassSession[] = [];
+
+    for (const s of sessions) {
+      const cohort = cohortById.get(s.classId);
+      if (cohort) {
+        // Strict level filter: ignore any session accidentally tagged with a different level code
+        const inferredCodeLvl = inferLevelFromLessonCode(s.lessonCode, cohort.levelId);
+        if (inferredCodeLvl && !isSameLevel(inferredCodeLvl, cohort.levelId)) {
+          continue;
+        }
+      }
+      if (!s.classId) {
+        unassignedSessions.push(s);
+        continue;
+      }
+      const list = byClass.get(s.classId) || [];
+      list.push(s);
+      byClass.set(s.classId, list);
+    }
+
+    const result: ClassSession[] = [...unassignedSessions];
+
+    for (const [cid, classSessList] of byClass.entries()) {
+      const cohort = cohortById.get(cid);
+      const activeList = classSessList
+        .filter((s) => s.status !== 'Cancelled')
+        .sort((a, b) => `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`));
+      const cancelledList = classSessList.filter((s) => s.status === 'Cancelled');
+
+      const isEmpowerOrderMode =
+        !cohort ||
+        (cohort.lessonPlanMode !== 'flexible' && cohort.lessonPlanMode !== 'no_lesson_link');
+
+      if (!isEmpowerOrderMode || !cohort) {
+        result.push(
+          ...activeList.map((s, idx) => ({ ...s, sessionNumber: idx + 1 })),
+          ...cancelledList
+        );
+        continue;
+      }
+
+      // Build canonical Empower lesson sequence for this class's level
+      const includeOptional = cohort.includeOptionalLessons ?? true;
+      const selectedSet =
+        cohort.selectedLessonCodes && cohort.selectedLessonCodes.length > 0
+          ? new Set(cohort.selectedLessonCodes.map((c) => c.toUpperCase()))
+          : null;
+
+      const structureItems = getStructureItemsForLevel(cohort.levelId, publishedStudioLessons)
+        .filter((item) => {
+          if (selectedSet) return selectedSet.has(item.lessonCode.toUpperCase());
+          if (!includeOptional && !item.countsAsClassDay) return false;
+          return true;
+        })
+        .sort((a, b) =>
+          compareEmpowerLessonCodes(
+            a.lessonCode,
+            b.lessonCode,
+            a.unitNumber,
+            b.unitNumber,
+            a.order,
+            b.order
+          )
+        );
+
+      // Also sort existing session lesson payloads by compareEmpowerLessonCodes as immediate synchronous fallback
+      const existingLessonPayloads = activeList
+        .filter((s) => Boolean(s.lessonCode))
+        .map((s) => ({
+          lessonCode: s.lessonCode!,
+          unitNumber: s.unitNumber || 1,
+          lessonTitle: s.lessonTitle || s.topic,
+          topic: s.topic,
+          practiceSetId: s.practiceSetId || s.lessonCode!,
+          studioLessonId: s.studioLessonId || s.lessonCode!,
+        }))
+        .sort((a, b) =>
+          compareEmpowerLessonCodes(a.lessonCode, b.lessonCode, a.unitNumber, b.unitNumber)
+        );
+
+      const reorderedActive = activeList.map((sess, idx) => {
+        const sessionNumber = idx + 1;
+        const structItem = structureItems[idx];
+        const fallbackPayload = existingLessonPayloads[idx];
+
+        if (structItem) {
+          const shortTitle = `${structItem.shortLessonCode}: ${structItem.lessonName}`;
+          return {
+            ...sess,
+            sessionNumber,
+            levelId: cohort.levelId,
+            lessonLevelId: cohort.levelId,
+            unitNumber: structItem.unitNumber,
+            lessonCode: structItem.lessonCode,
+            lessonTitle: shortTitle,
+            topic: `Unit ${structItem.unitNumber} · ${shortTitle}`,
+            practiceSetId: structItem.practiceSetId || structItem.lessonCode,
+            studioLessonId: structItem.lessonCode,
+          };
+        }
+
+        if (fallbackPayload) {
+          return {
+            ...sess,
+            sessionNumber,
+            levelId: cohort.levelId,
+            lessonLevelId: cohort.levelId,
+            unitNumber: fallbackPayload.unitNumber,
+            lessonCode: fallbackPayload.lessonCode,
+            lessonTitle: fallbackPayload.lessonTitle,
+            topic: fallbackPayload.topic,
+            practiceSetId: fallbackPayload.practiceSetId,
+            studioLessonId: fallbackPayload.studioLessonId,
+          };
+        }
+
+        return {
+          ...sess,
+          sessionNumber,
+          levelId: cohort.levelId,
+          lessonLevelId: cohort.levelId,
+        };
+      });
+
+      result.push(...reorderedActive, ...cancelledList);
+    }
+
+    return result;
+  }, [sessions, classes, publishedStudioLessons, empowerStructureReady]);
+
   const upcomingSessions = useMemo(() => {
-    return [...sessions]
+    return [...normalizedSessions]
       .filter((s) => (s.status === 'Live' || s.status === 'Scheduled') && s.date >= todayMmt)
       .sort((a, b) => `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`));
-  }, [sessions, todayMmt]);
+  }, [normalizedSessions, todayMmt]);
 
   const nextSession = upcomingSessions[0] || null;
 
@@ -1598,7 +1881,7 @@ export const StudentPortal: React.FC = () => {
 
   const plannedSessionsForClass = useMemo(() => {
     if (!activeClass) return [];
-    return sessions.filter(
+    return normalizedSessions.filter(
       (s) =>
         s.classId === activeClass.id &&
         s.status !== 'Cancelled' &&
@@ -1609,7 +1892,7 @@ export const StudentPortal: React.FC = () => {
             s.sessionKind === 'studio_lesson'
         )
     );
-  }, [sessions, activeClass]);
+  }, [normalizedSessions, activeClass]);
 
   const progressSummary = useMemo(() => {
     const forLevel = unitProgress.filter((up) => up.levelId === activeLevelId);
@@ -2823,33 +3106,61 @@ export const StudentPortal: React.FC = () => {
           </div>
         )}
 
-        {liveLessonUpdateToast && (
-          <div className="hq-card p-3.5 bg-[#FFF2EC] dark:bg-[#2A1D21] border border-[#8A1F31]/40 flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 shrink-0" />
-              <span>{liveLessonUpdateToast}</span>
+        {activeTab === 'lessons' &&
+          liveLessonUpdateBannerItem &&
+          !dismissedLessonUpdateKeys.includes(liveLessonUpdateBannerItem.updateKey) &&
+          Date.now() - liveLessonUpdateBannerItem.updatedAtMs <= 10 * 60 * 1000 &&
+          (!liveLessonUpdateBannerItem.classId ||
+            !activeClass ||
+            liveLessonUpdateBannerItem.classId === activeClass.id) &&
+          (!liveLessonUpdateBannerItem.levelId ||
+            isSameLevel(
+              liveLessonUpdateBannerItem.levelId,
+              activeClass?.levelId || activeLevelId
+            )) && (
+            <div className="hq-card p-3.5 bg-[#FFF2EC] dark:bg-[#2A1D21] border border-[#8A1F31]/40 flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>
+                  {t('student.updatedJustNow') || 'Updated just now'}:{' '}
+                  {liveLessonUpdateBannerItem.title}
+                </span>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetCode = (liveLessonUpdateBannerItem.lessonCode || '').toUpperCase();
+                    dismissLessonUpdateKey(liveLessonUpdateBannerItem.updateKey);
+                    setLiveLessonUpdateBannerItem(null);
+                    if (targetCode) {
+                      const el = document.getElementById(`student-lesson-card-${targetCode}`);
+                      if (el) {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        const openBtn = el.querySelector<HTMLButtonElement>('[data-open-lesson-btn="true"]');
+                        if (openBtn) {
+                          openBtn.click();
+                        }
+                      }
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white text-xs font-semibold cursor-pointer"
+                >
+                  {t('student.openLessons') || 'Open lessons'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissLessonUpdateKey(liveLessonUpdateBannerItem.updateKey);
+                    setLiveLessonUpdateBannerItem(null);
+                  }}
+                  className="text-xs underline cursor-pointer"
+                >
+                  {t('common.close') || 'Close'}
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  selectStudentTab('lessons');
-                  setLiveLessonUpdateToast(null);
-                }}
-                className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white text-xs font-semibold cursor-pointer"
-              >
-                {t('student.openLessons') || 'View lessons'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setLiveLessonUpdateToast(null)}
-                className="text-xs underline cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        )}
+          )}
 
         {joinBanner && (
           <div className="hq-card p-4 bg-[#2E8B57]/12 border-[#2E8B57] flex items-center justify-between gap-3 text-sm font-semibold text-[#1E633D] dark:text-[#7BE0A8]">
@@ -3568,19 +3879,26 @@ export const StudentPortal: React.FC = () => {
         {/* TAB 2: LESSONS & STUDY MATERIALS (B5: Follows Class Session Plan + Live Sync) */}
         {activeTab === 'lessons' && (() => {
           const selectedCohort = activeClass;
+          const cohortLevelId = selectedCohort?.levelId || activeLevelId;
           const classSessionsForPlan = selectedCohort
-            ? [...sessions]
-                .filter((s) => s.classId === selectedCohort.id && s.status !== 'Cancelled')
+            ? [...normalizedSessions]
+                .filter(
+                  (s) =>
+                    s.classId === selectedCohort.id &&
+                    s.status !== 'Cancelled' &&
+                    (!s.levelId || isSameLevel(s.levelId, cohortLevelId))
+                )
                 .sort((a, b) =>
                   `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
                 )
-            : [...sessions]
-                .filter((s) => s.status !== 'Cancelled')
+            : [...normalizedSessions]
+                .filter((s) => s.status !== 'Cancelled' && isSameLevel(s.levelId, cohortLevelId))
                 .sort((a, b) =>
                   `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
                 );
 
           // Resolve effective ContentLessonDoc for a given session (Class copy > Master lesson > Starter/LessonItem synthesis)
+          // Rule 3: ONE VERSION OF EACH LESSON FOR EACH LEVEL (match by lessonCode first so custom materials stay attached to their lessonCode!)
           const resolveSessionLessonDoc = (
             sess: ClassSession,
             sessionIdx: number
@@ -3591,30 +3909,53 @@ export const StudentPortal: React.FC = () => {
             sourceMode: 'customised' | 'master' | 'teacher_prepared';
             isRecentlyUpdated: boolean;
           } => {
+            const sessCodeUpper = (sess.lessonCode || '').trim().toUpperCase();
             const classLesson =
-              classLessonsDocs.find(
-                (cl) =>
-                  cl.classId === sess.classId &&
-                  (cl.sessionId === sess.id ||
-                    (sess.lessonCode && cl.lessonCode && cl.lessonCode === sess.lessonCode))
-              ) || null;
+              (sessCodeUpper
+                ? classLessonsDocs.find(
+                    (cl) =>
+                      cl.classId === sess.classId &&
+                      isSameLevel(
+                        inferLevelFromLessonCode(cl.lessonCode, cl.levelId || cohortLevelId),
+                        cohortLevelId
+                      ) &&
+                      (cl.lessonCode || '').trim().toUpperCase() === sessCodeUpper
+                  )
+                : classLessonsDocs.find(
+                    (cl) =>
+                      cl.classId === sess.classId &&
+                      isSameLevel(cl.levelId || cohortLevelId, cohortLevelId) &&
+                      cl.sessionId === sess.id &&
+                      !cl.lessonCode
+                  )) || null;
 
             const masterLesson =
-              (sess.studioLessonId
-                ? publishedStudioLessons.find((l) => l.id === sess.studioLessonId)
-                : undefined) ||
-              (sess.lessonCode
+              (sessCodeUpper
                 ? publishedStudioLessons.find(
                     (l) =>
-                      l.lessonCode === sess.lessonCode ||
-                      l.id === sanitizeId(`studio_${sess.lessonCode}`)
+                      isSameLevel(l.levelId, cohortLevelId) &&
+                      ((l.lessonCode || '').trim().toUpperCase() === sessCodeUpper ||
+                        l.id === sanitizeId(`studio_${sess.lessonCode}`))
+                  )
+                : undefined) ||
+              (sess.studioLessonId
+                ? publishedStudioLessons.find(
+                    (l) =>
+                      isSameLevel(l.levelId, cohortLevelId) && l.id === sess.studioLessonId
                   )
                 : undefined) ||
               null;
 
-            // Find matching lessonItems for this session/lessonCode/unit (enforce published & assignedStudentIds)
+            // Find matching lessonItems for this session/lessonCode/unit (enforce published, levelId, & assignedStudentIds)
             const matchingItems = lessonItems.filter((li) => {
               if (li.published === false) return false;
+              if (li.levelId && !isSameLevel(li.levelId, cohortLevelId)) return false;
+              if (
+                li.lessonCode &&
+                !isSameLevel(inferLevelFromLessonCode(li.lessonCode, cohortLevelId), cohortLevelId)
+              ) {
+                return false;
+              }
               if (
                 li.assignedStudentIds &&
                 li.assignedStudentIds.length > 0 &&
@@ -3622,18 +3963,15 @@ export const StudentPortal: React.FC = () => {
               ) {
                 return false;
               }
-              if (li.sessionId && li.sessionId === sess.id) return true;
-              if (
-                sess.lessonCode &&
-                li.lessonCode &&
-                li.lessonCode.toUpperCase() === sess.lessonCode.toUpperCase()
-              ) {
-                return true;
+              if (sessCodeUpper && li.lessonCode) {
+                return li.lessonCode.trim().toUpperCase() === sessCodeUpper;
               }
+              if (!sessCodeUpper && li.sessionId && li.sessionId === sess.id) return true;
               if (
                 li.classId === sess.classId &&
                 !li.sessionId &&
-                (!li.lessonCode || !sess.lessonCode) &&
+                !li.lessonCode &&
+                !sessCodeUpper &&
                 Number(li.unitNumber || 1) === Number(sess.unitNumber || 1)
               ) {
                 return true;
@@ -3644,16 +3982,19 @@ export const StudentPortal: React.FC = () => {
             // Synthesize blocks from session notes, matching lessonItems, and matched practice set
             const synthesizedBlocks: LessonBlock[] = [];
             const matchedPracticeQuiz =
-              (sess.practiceSetId &&
-                levelLockedQuizzes.find(
-                  (q) => q.id === sess.practiceSetId || q.practiceCode === sess.practiceSetId
-                )) ||
-              (sess.lessonCode &&
+              (sessCodeUpper &&
                 levelLockedQuizzes.find(
                   (q) =>
-                    q.lessonCode === sess.lessonCode ||
-                    q.id === `${sess.lessonCode}-PRAC` ||
-                    q.practiceCode === `${sess.lessonCode}-PRAC`
+                    isSameLevel(q.levelId, cohortLevelId) &&
+                    ((q.lessonCode || '').toUpperCase() === sessCodeUpper ||
+                      q.id.toUpperCase() === `${sessCodeUpper}-PRAC` ||
+                      (q.practiceCode || '').toUpperCase() === `${sessCodeUpper}-PRAC`)
+                )) ||
+              (sess.practiceSetId &&
+                levelLockedQuizzes.find(
+                  (q) =>
+                    isSameLevel(q.levelId, cohortLevelId) &&
+                    (q.id === sess.practiceSetId || q.practiceCode === sess.practiceSetId)
                 )) ||
               null;
 
@@ -3769,17 +4110,38 @@ export const StudentPortal: React.FC = () => {
               });
             }
 
+            const effectiveLessonCode =
+              sess.lessonCode || classLesson?.lessonCode || masterLesson?.lessonCode || '';
+            const structureItem = getStructureItemByLessonCode(
+              effectiveLessonCode,
+              publishedStudioLessons
+            );
+
             const rawUnitNum =
+              structureItem?.unitNumber ||
+              sess.unitNumber ||
               classLesson?.unitNumber ||
               masterLesson?.unitNumber ||
-              sess.unitNumber ||
               matchingItems[0]?.unitNumber ||
               1;
-            const unitObj = levelUnits.find((u) => u.unitNumber === rawUnitNum);
-            const cleanedUnit = cleanUnitTitle(
+
+            // Always resolve unitTitle from canonical Empower structure for this class's level (or non-stale classLesson.unitTitle)
+            // so "Unit 1 · Communicating" (B1) NEVER appears on a B2 lesson ("Unit 1 · Outstanding people")!
+            const canonicalUnitTitle = getCanonicalEmpowerUnitTitle(
+              cohortLevelId,
               rawUnitNum,
-              classLesson?.unitTitle || masterLesson?.unitTitle || unitObj?.title || `Unit ${rawUnitNum}`
+              effectiveLessonCode
             );
+            const clStaleCheck = isStaleCrossLevelUnitTitle(
+              cohortLevelId,
+              rawUnitNum,
+              classLesson?.unitTitle,
+              effectiveLessonCode
+            );
+            const cleanedUnit =
+              classLesson?.unitTitle && !clStaleCheck.isStale
+                ? cleanUnitTitle(rawUnitNum, classLesson.unitTitle)
+                : canonicalUnitTitle;
 
             const useCustom =
               Boolean(classLesson) &&
@@ -3826,34 +4188,34 @@ export const StudentPortal: React.FC = () => {
               chosenBlocks.push(sb);
             });
 
+            const canonicalStructureLessonTitle = structureItem
+              ? `${structureItem.shortLessonCode} · ${structureItem.lessonName}`
+              : '';
+
             const effectiveDoc: ContentLessonDoc = normalizeLessonRecord<ContentLessonDoc>({
               id:
                 classLesson?.id ||
                 masterLesson?.id ||
                 sanitizeId(`sess_lesson_${sess.classId}_${sess.id}`),
               nodeType: 'lesson',
-              levelId:
-                classLesson?.levelId ||
-                masterLesson?.levelId ||
-                sess.lessonLevelId ||
-                sess.levelId ||
-                activeLevelId,
+              levelId: cohortLevelId,
               courseId: masterLesson?.courseId || '',
               unitNumber: rawUnitNum,
               unitTitle: cleanedUnit,
               lessonNumber: sessionIdx + 1,
-              lessonCode:
-                classLesson?.lessonCode || masterLesson?.lessonCode || sess.lessonCode || '',
+              lessonCode: effectiveLessonCode,
               title:
-                classLesson?.title ||
+                (useCustom && classLesson?.title ? classLesson.title : '') ||
+                canonicalStructureLessonTitle ||
                 masterLesson?.title ||
+                classLesson?.title ||
                 sess.lessonTitle ||
                 sess.topic ||
                 `Session ${sessionIdx + 1}`,
               summary:
                 classLesson?.summary ||
                 masterLesson?.summary ||
-                (sess.lessonCode ? `${cleanedUnit} · ${sess.topic}` : cleanedUnit),
+                (effectiveLessonCode ? `${cleanedUnit} · ${sess.topic}` : cleanedUnit),
               canDoStatements:
                 (useCustom ? classLesson?.canDoStatements : masterLesson?.canDoStatements) ||
                 classLesson?.canDoStatements ||
@@ -3886,19 +4248,17 @@ export const StudentPortal: React.FC = () => {
             }).record;
 
             const now = Date.now();
+            const TEN_MIN = 10 * 60 * 1000;
             const isRecentlyUpdated = Boolean(
               (classLesson &&
                 recentlyUpdatedLessonKeys[classLesson.id] &&
-                now - recentlyUpdatedLessonKeys[classLesson.id] < 5 * 60 * 1000) ||
-                (sess.id &&
-                  recentlyUpdatedLessonKeys[sess.id] &&
-                  now - recentlyUpdatedLessonKeys[sess.id] < 5 * 60 * 1000) ||
+                now - recentlyUpdatedLessonKeys[classLesson.id] <= TEN_MIN) ||
                 (effectiveDoc.lessonCode &&
                   recentlyUpdatedLessonKeys[effectiveDoc.lessonCode] &&
-                  now - recentlyUpdatedLessonKeys[effectiveDoc.lessonCode] < 5 * 60 * 1000) ||
+                  now - recentlyUpdatedLessonKeys[effectiveDoc.lessonCode] <= TEN_MIN) ||
                 (masterLesson &&
                   recentlyUpdatedLessonKeys[masterLesson.id] &&
-                  now - recentlyUpdatedLessonKeys[masterLesson.id] < 5 * 60 * 1000)
+                  now - recentlyUpdatedLessonKeys[masterLesson.id] <= TEN_MIN)
             );
 
             return {
@@ -3931,15 +4291,15 @@ export const StudentPortal: React.FC = () => {
 
           return (
             <div className="space-y-5">
-              {/* Top Header + Class Switcher (when student is in 2+ classes) */}
+              {/* Top Header + Class Switcher ONLY when student is in 2+ classes (no level pills that mix lessons!) */}
               <div className="hq-card p-5 flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
                     <BookOpen className="w-3.5 h-3.5" />
                     <span>
                       {selectedCohort
-                        ? `${selectedCohort.name} · Level ${selectedCohort.levelId} Session Plan`
-                        : `Level ${activeLevelId} Lessons & Study Materials`}
+                        ? `${selectedCohort.name} · Level ${formatLevelDisplayCode(selectedCohort.levelId)} Session Plan`
+                        : `Level ${formatLevelDisplayCode(cohortLevelId)} Lessons & Study Materials`}
                     </span>
                   </div>
                   <h2 className="text-xl font-bold mt-0.5">
@@ -3950,49 +4310,30 @@ export const StudentPortal: React.FC = () => {
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {classes.length > 1 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-bold text-[#6E6468] mr-1">Class:</span>
-                      {classes.map((cls) => (
-                        <button
-                          key={cls.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedClassId(cls.id);
-                            setSelectedLevelId(cls.levelId);
-                          }}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                            selectedCohort?.id === cls.id
-                              ? 'bg-[#8A1F31] text-white border-[#8A1F31] shadow-xs'
-                              : 'bg-white dark:bg-[#1F1A1D] text-[#1B1B1F] dark:text-white border-[#EFE5E3] dark:border-[#2E272B] hover:border-[#8A1F31]'
-                          }`}
-                        >
-                          {cls.name} ({cls.levelId})
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {classes.length <= 1 && myLevelIds.length > 1 && (
-                    <div className="flex items-center gap-1.5">
-                      {myLevelIds.map((lvl) => (
-                        <button
-                          key={lvl}
-                          type="button"
-                          onClick={() => setSelectedLevelId(lvl)}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
-                            activeLevelId === lvl
-                              ? 'bg-[#8A1F31] text-white border-[#1B1B1F]'
-                              : 'bg-white dark:bg-[#1F1A1D] border-[#1B1B1F] dark:border-[#2E272B]'
-                          }`}
-                        >
-                          Level {lvl}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                {classes.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-bold text-[#6E6468] mr-1">
+                      {t('student.classSelectorLabel', 'Class')}:
+                    </span>
+                    {classes.map((cls) => (
+                      <button
+                        key={cls.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedClassId(cls.id);
+                          setSelectedLevelId(cls.levelId);
+                        }}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                          selectedCohort?.id === cls.id
+                            ? 'bg-[#8A1F31] text-white border-[#8A1F31] shadow-xs'
+                            : 'bg-white dark:bg-[#1F1A1D] text-[#1B1B1F] dark:text-white border-[#EFE5E3] dark:border-[#2E272B] hover:border-[#8A1F31]'
+                        }`}
+                      >
+                        {cls.name} (Level {formatLevelDisplayCode(cls.levelId)})
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* CLASS SESSION PLAN IN ORDER */}
@@ -4094,6 +4435,11 @@ export const StudentPortal: React.FC = () => {
                     return (
                       <div
                         key={sess.id}
+                        id={
+                          lessonDoc.lessonCode
+                            ? `student-lesson-card-${lessonDoc.lessonCode.toUpperCase()}`
+                            : undefined
+                        }
                         className={`hq-card p-5 transition-all ${
                           sessionStatus === 'Today'
                             ? 'border-2 border-[#8A1F31] ring-4 ring-[#8A1F31]/10'
@@ -4219,6 +4565,7 @@ export const StudentPortal: React.FC = () => {
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <button
                               type="button"
+                              data-open-lesson-btn="true"
                               onClick={() => {
                                 setActiveStudioLessonContext({
                                   lesson: lessonDoc,
@@ -4311,13 +4658,25 @@ export const StudentPortal: React.FC = () => {
                 /* Fallback when the student has no scheduled class sessions yet: show published Content Studio lessons & units cleanly */
                 <div className="space-y-4">
                   {publishedStudioLessons
-                    .filter((l) => isSameLevel(l.levelId, activeLevelId))
-                    .sort((a, b) => a.unitNumber - b.unitNumber || (a.order || 0) - (b.order || 0))
+                    .filter((l) => isSameLevel(l.levelId, cohortLevelId))
+                    .sort((a, b) =>
+                      compareEmpowerLessonCodes(
+                        a.lessonCode || a.id,
+                        b.lessonCode || b.id,
+                        a.unitNumber,
+                        b.unitNumber,
+                        a.order,
+                        b.order
+                      )
+                    )
                     .map((lesson) => {
                       const doneKey = lesson.lessonCode || lesson.id;
                       const isDone = completedLessonSet.has(doneKey);
-                      const fallbackUnitTitle =
-                        levelUnits.find((u) => u.unitNumber === lesson.unitNumber)?.title || '';
+                      const canonicalFallbackUnitTitle = getCanonicalEmpowerUnitTitle(
+                        cohortLevelId,
+                        lesson.unitNumber,
+                        lesson.lessonCode
+                      );
                       return (
                         <div
                           key={lesson.id}
@@ -4326,7 +4685,7 @@ export const StudentPortal: React.FC = () => {
                           <div className="space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3]">
-                                {cleanUnitTitle(lesson.unitNumber, fallbackUnitTitle)}
+                                {canonicalFallbackUnitTitle}
                               </span>
                               {lesson.lessonCode && (
                                 <span className="px-2 py-0.5 rounded bg-[#FFF2EC] font-mono text-[11px] font-bold text-[#8A1F31]">
@@ -5437,7 +5796,7 @@ export const StudentPortal: React.FC = () => {
             mode={isGuardian ? 'guardian' : 'student'}
             currentUser={linkedStudent || effectiveProfile}
             classes={classes}
-            sessions={sessions}
+            sessions={normalizedSessions}
             trialSlots={[]}
             rescheduleRequests={rescheduleRequests}
             holidays={publicSiteConfig.holidays}

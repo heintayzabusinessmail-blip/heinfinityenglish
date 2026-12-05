@@ -1869,7 +1869,7 @@ service cloud.firestore {
           && incoming().status == 'Active'
           && (!('trustedTeacher' in incoming()) || incoming().trustedTeacher == false)
         )
-        // Tier 4: Self-updating non-privileged contact profile fields & enrolled level sync (role strictly blocked!)
+        // Tier 4: Self-updating non-privileged contact profile fields & stale level cleanup (students can NEVER add a level!)
         || (
           request.auth.uid == userId
           && incoming().uid == existing().uid
@@ -1880,10 +1880,19 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'nickname', 'photoUrl', 'phoneTelegram', 'city',
             'country', 'countryName', 'timeZone', 'timeZoneConfirmed', 'language', 'ageGroup',
-            'guideProgress', 'completedLessonIds', 'privacyNoticeAccepted', 'teacherAlertSettings', 'updatedAt'
+            'guideProgress', 'completedLessonIds', 'privacyNoticeAccepted', 'teacherAlertSettings',
+            'activeLevelIds', 'customFields', 'updatedAt'
           ])
+          && (
+            !('activeLevelIds' in incoming().diff(existing()).affectedKeys())
+            || (
+              'activeLevelIds' in existing()
+              && incoming().activeLevelIds is list
+              && incoming().activeLevelIds.hasOnly(existing().activeLevelIds)
+            )
+          )
         )
-        // Tier 5: Assigned teacher updating privateNotes on an enrolled student
+        // Tier 5: Assigned teacher updating privateNotes or practice levels (activeLevelIds) on an enrolled student
         || (
           isTeacher()
           && existing().role == 'student'
@@ -1892,7 +1901,9 @@ service cloud.firestore {
           && incoming().email == existing().email
           && incoming().status == existing().status
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['privateNotes', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'privateNotes', 'activeLevelIds', 'levelHistory', 'customFields', 'updatedAt'
+          ])
         )
       );
 

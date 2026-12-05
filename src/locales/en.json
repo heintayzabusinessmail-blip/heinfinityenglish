@@ -428,7 +428,8 @@
     "openLessons": "Open lessons",
     "todaysLessonMaterials": "Today's lesson materials",
     "nextLessonMaterials": "Next lesson materials",
-    "openFullLesson": "Open full lesson"
+    "openFullLesson": "Open full lesson",
+    "classSelectorLabel": "Class"
   },
   "quiz": {
     "start": "Start",
@@ -879,5 +880,19 @@
     "visibilityStatus": "Visibility on website",
     "weeksUnit": "weeks",
     "whereButtonGoes": "Where button goes"
+  },
+  "practiceLevels": {
+    "title": "Practice levels",
+    "subtitle": "Control which levels appear in Practice & Quizzes for {{name}}.",
+    "helperNote": "Enrolled class levels are shown with a badge. Removing a level hides that level's practice sets from the student's dropdown, and never deletes their past quiz results or scores.",
+    "onlyClassLevelsBtn": "Use enrolled class level(s) only",
+    "fromEnrolledClasses": "Levels from enrolled classes:",
+    "noEnrolledClasses": "No active enrolled classes yet",
+    "removeLevelBtn": "Remove level",
+    "addLevelBtn": "Add level",
+    "saveBtn": "Save practice levels",
+    "savedToast": "Practice levels updated ({{levels}}). Student results are preserved.",
+    "singleLevelFixedHint": "Fixed to your class level",
+    "reorderToEmpowerBtn": "Re-order sessions to Empower order"
   }
 }

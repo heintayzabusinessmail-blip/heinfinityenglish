@@ -160,7 +160,10 @@ import { GlobalSearchItem } from '../components/GlobalSearchModal';
 import { StudentPreviewModal, StudentPreviewTarget } from '../components/StudentPreviewModal';
 import { ContentStudioWorkspace } from '../components/ContentStudioWorkspace';
 import { StaffResultsWorkspace } from '../components/StaffResultsWorkspace';
-import { SessionSetLessonModal } from '../components/ClassScheduleLessonsModal';
+import {
+  EditClassScheduleAndLessonsModal,
+  SessionSetLessonModal,
+} from '../components/ClassScheduleLessonsModal';
 import { ClassLessonPrepareModal } from '../components/ClassLessonPrepareModal';
 import {
   computeGuideBadgeText,
@@ -340,6 +343,8 @@ export const TeacherPortal: React.FC = () => {
     cohort: ClassCohort;
     initialPreview?: boolean;
   } | null>(null);
+  const [scheduleModalCohort, setScheduleModalCohort] = useState<ClassCohort | null>(null);
+  const [scheduleModalOpenEmpowerPreview, setScheduleModalOpenEmpowerPreview] = useState(false);
   const [monitorClassFilter, setMonitorClassFilter] = useState<string>('ALL');
   const [localGuideProgress, setLocalGuideProgress] = useState<UserGuideProgress | undefined>(
     effectiveProfile?.guideProgress
@@ -3014,6 +3019,17 @@ export const TeacherPortal: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
+                          setScheduleModalOpenEmpowerPreview(true);
+                          setScheduleModalCohort(cls);
+                        }}
+                        className="hq-btn-secondary text-xs min-h-[36px] border-[#8A1F31]/30 text-[#8A1F31] dark:text-amber-300"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-[#8A1F31]" />
+                        Re-order sessions to Empower order
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
                           setInventoryInitialClassId(cls.id);
                           setInventoryModalOpen(true);
                         }}
@@ -3739,6 +3755,51 @@ export const TeacherPortal: React.FC = () => {
           onToast={(msg: string) => setFeedbackBanner(msg)}
         />
       )}
+
+      <EditClassScheduleAndLessonsModal
+        open={Boolean(scheduleModalCohort)}
+        cohort={
+          scheduleModalCohort
+            ? classes.find((c) => c.id === scheduleModalCohort.id) || scheduleModalCohort
+            : null
+        }
+        existingSessions={
+          scheduleModalCohort
+            ? sessions.filter((s) => s.classId === scheduleModalCohort.id)
+            : []
+        }
+        existingClassLessons={
+          scheduleModalCohort
+            ? lessonItems.filter((li) => li.classId === scheduleModalCohort.id)
+            : []
+        }
+        allLessons={lessonItems}
+        allQuizzes={quizzes}
+        contentStudioLessons={contentLessons}
+        classLessonsDocs={classLessonsDocs}
+        classStudents={
+          scheduleModalCohort
+            ? enrolledStudentProfiles.filter((s) =>
+                (scheduleModalCohort.studentIds || []).includes(s.uid)
+              )
+            : []
+        }
+        rubrics={rubricLibrary}
+        versionHistory={versionHistory}
+        holidays={[]}
+        actor={{
+          uid: teacherUid,
+          email: effectiveProfile?.email || '',
+          role: effectiveRole || 'teacher',
+          trustedTeacher: Boolean(effectiveProfile?.trustedTeacher),
+        }}
+        initialShowEmpowerReorderPreview={scheduleModalOpenEmpowerPreview}
+        onClose={() => {
+          setScheduleModalCohort(null);
+          setScheduleModalOpenEmpowerPreview(false);
+        }}
+        onUpdated={() => setFeedbackBanner('Class schedule and lessons updated!')}
+      />
 
       <MaterialInventorySyncModal
         open={inventoryModalOpen}

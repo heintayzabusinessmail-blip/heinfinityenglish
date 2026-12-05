@@ -303,6 +303,7 @@ import {
 import { StudentActivityMonitorWorkspace } from '../components/StudentActivityMonitorWorkspace';
 import { WebsiteCoursesWorkspace } from '../components/WebsiteCoursesWorkspace';
 import { DEFAULT_WEBSITE_COURSES } from '../utils/websiteCourses';
+import { StudentPracticeLevelsCard } from '../components/StudentPracticeLevelsCard';
 
 type AdminTab =
   | 'guide'
@@ -828,6 +829,8 @@ export const AdminDashboard: React.FC = () => {
   );
 
   const [scheduleModalCohort, setScheduleModalCohort] = useState<ClassCohort | null>(null);
+  const [scheduleModalOpenEmpowerPreview, setScheduleModalOpenEmpowerPreview] = useState(false);
+  const [expandedPracticeLevelsUserId, setExpandedPracticeLevelsUserId] = useState<string | null>(null);
   const [addingStudentClassId, setAddingStudentClassId] = useState<string | null>(null);
   const [selectedAddStudentUid, setSelectedAddStudentUid] = useState<string>('');
   const [addingStudentToClass, setAddingStudentToClass] = useState(false);
@@ -5627,12 +5630,27 @@ export const AdminDashboard: React.FC = () => {
                           </div>
                           <button
                             type="button"
-                            onClick={() => setScheduleModalCohort(cohort)}
+                            onClick={() => {
+                              setScheduleModalOpenEmpowerPreview(false);
+                              setScheduleModalCohort(cohort);
+                            }}
                             className="hq-btn-primary text-xs px-3 min-h-[40px]"
                             title="Edit start/end dates, extend/shorten, set lessons per session, add extra or make-up sessions"
                           >
                             <Calendar className="w-3.5 h-3.5" />
                             <span>Edit schedule</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setScheduleModalOpenEmpowerPreview(true);
+                              setScheduleModalCohort(cohort);
+                            }}
+                            className="hq-btn-secondary text-xs px-3 min-h-[40px] border-[#8A1F31]/30 text-[#8A1F31] dark:text-amber-300"
+                            title="Preview and re-order sessions to canonical Empower order (Unit 1: 1A, 1B, 1C, 1D -> Unit 2: 2A...) while keeping customised slides attached to the same lesson code"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 text-[#8A1F31]" />
+                            <span>Re-order sessions to Empower order</span>
                           </button>
                           <button
                             type="button"
@@ -6893,6 +6911,47 @@ export const AdminDashboard: React.FC = () => {
                               </button>
                             </div>
                           )}
+                          {(u.role === 'student' || u.role === 'pending') && (
+                            <div className="pt-2 border-t border-[#EFE5E3] dark:border-[#2E272B] space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                                  Practice levels:{' '}
+                                  <strong className="font-mono text-[#8A1F31] dark:text-amber-300">
+                                    {(u.activeLevelIds || []).length > 0
+                                      ? (u.activeLevelIds || []).join(', ')
+                                      : 'None'}
+                                  </strong>
+                                  {u.customFields?.previousActiveLevelIds && (
+                                    <span className="ml-1.5 text-[10px] text-[#6E6468]">
+                                      (previously: [{u.customFields.previousActiveLevelIds}])
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedPracticeLevelsUserId((prev) =>
+                                      prev === u.uid ? null : u.uid
+                                    )
+                                  }
+                                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-[#8A1F31]/30 text-[#8A1F31] dark:text-amber-300 bg-[#FFF2EC]/60 dark:bg-[#2C1A1F] cursor-pointer"
+                                >
+                                  {expandedPracticeLevelsUserId === u.uid
+                                    ? 'Hide Practice levels'
+                                    : 'Edit Practice levels'}
+                                </button>
+                              </div>
+                              {expandedPracticeLevelsUserId === u.uid && (
+                                <StudentPracticeLevelsCard
+                                  student={u}
+                                  classes={classes}
+                                  enrollments={enrollments}
+                                  actor={actor}
+                                  onNotify={(msg) => setBanner(msg)}
+                                />
+                              )}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -7821,7 +7880,11 @@ export const AdminDashboard: React.FC = () => {
             : []
         }
         actor={actor}
-        onClose={() => setScheduleModalCohort(null)}
+        initialShowEmpowerReorderPreview={scheduleModalOpenEmpowerPreview}
+        onClose={() => {
+          setScheduleModalCohort(null);
+          setScheduleModalOpenEmpowerPreview(false);
+        }}
         onUpdated={() => showToast('Class schedule and lessons updated!')}
       />
 

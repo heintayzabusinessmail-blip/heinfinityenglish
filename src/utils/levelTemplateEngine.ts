@@ -177,6 +177,88 @@ const LEVEL_METADATA: Record<
 let cachedStructureItems: EmpowerLessonStructureItem[] | null = null;
 let structureLoadPromise: Promise<EmpowerLessonStructureItem[]> | null = null;
 
+export const CANONICAL_EMPOWER_UNIT_NAMES: Record<string, Record<number, string>> = {
+  A1: {
+    1: 'Unit 1 · Hello!',
+    2: 'Unit 2 · All about me',
+    3: 'Unit 3 · Food and drink',
+    4: 'Unit 4 · My life and my family',
+    5: 'Unit 5 · Places',
+    6: 'Unit 6 · Work and routines',
+    7: 'Unit 7 · Shopping and fashion',
+    8: 'Unit 8 · Past events',
+    9: 'Unit 9 · Holidays',
+    10: 'Unit 10 · Here and now',
+    11: 'Unit 11 · Achievers',
+    12: 'Unit 12 · Plans',
+  },
+  A2: {
+    0: 'Unit 0 · Welcome',
+    1: 'Unit 1 · People',
+    2: 'Unit 2 · Work and study',
+    3: 'Unit 3 · Daily life',
+    4: 'Unit 4 · Food',
+    5: 'Unit 5 · Places',
+    6: 'Unit 6 · Family',
+    7: 'Unit 7 · Trips',
+    8: 'Unit 8 · Fit and healthy',
+    9: 'Unit 9 · Clothes and shopping',
+    10: 'Unit 10 · Communication',
+    11: 'Unit 11 · Entertainment',
+    12: 'Unit 12 · Travel',
+  },
+  B1: {
+    1: 'Unit 1 · Communicating',
+    2: 'Unit 2 · Travel and tourism',
+    3: 'Unit 3 · Money',
+    4: 'Unit 4 · Social life',
+    5: 'Unit 5 · Work',
+    6: 'Unit 6 · Problems and advice',
+    7: 'Unit 7 · Changes',
+    8: 'Unit 8 · Culture',
+    9: 'Unit 9 · Achievements',
+    10: 'Unit 10 · Values',
+    11: 'Unit 11 · Discovery and invention',
+    12: 'Unit 12 · Characters',
+  },
+  B1P: {
+    1: 'Unit 1 · Talk',
+    2: 'Unit 2 · Modern life',
+    3: 'Unit 3 · Relationships',
+    4: 'Unit 4 · Personality',
+    5: 'Unit 5 · The natural world',
+    6: 'Unit 6 · Different cultures',
+    7: 'Unit 7 · House and home',
+    8: 'Unit 8 · Information',
+    9: 'Unit 9 · Entertainment',
+    10: 'Unit 10 · Opportunities',
+  },
+  B2: {
+    1: 'Unit 1 · Outstanding people',
+    2: 'Unit 2 · Survival',
+    3: 'Unit 3 · Talent',
+    4: 'Unit 4 · Life lessons',
+    5: 'Unit 5 · Chance',
+    6: 'Unit 6 · Around the globe',
+    7: 'Unit 7 · City living',
+    8: 'Unit 8 · Dilemmas',
+    9: 'Unit 9 · Discoveries',
+    10: 'Unit 10 · Possibilities',
+  },
+  C1: {
+    1: 'Unit 1 · Language',
+    2: 'Unit 2 · Going to extremes',
+    3: 'Unit 3 · Travel and adventure',
+    4: 'Unit 4 · Consciousness',
+    5: 'Unit 5 · Fairness',
+    6: 'Unit 6 · Perspectives',
+    7: 'Unit 7 · Connections',
+    8: 'Unit 8 · Body and health',
+    9: 'Unit 9 · Cities',
+    10: 'Unit 10 · Occasions',
+  },
+};
+
 function cleanStr(val: unknown): string {
   return String(val ?? '').trim();
 }
@@ -191,6 +273,187 @@ export function formatUnitTopicChip(unitNumber: number, rawUnitName: string): st
     .replace(/^Unit\s*0?\d+\s*[·:—-]\s*/i, '')
     .trim();
   return stripped ? `Unit ${unitNumber} · ${stripped}` : `Unit ${unitNumber}`;
+}
+
+export function inferLevelFromLessonCode(lessonCode?: string, fallbackLevelId = 'B2'): string {
+  const code = cleanStr(lessonCode).toUpperCase();
+  const match = code.match(/^L\d-([A-Z0-9+]+)-/i);
+  if (match && match[1]) {
+    return normalizeLevelId(match[1]);
+  }
+  return normalizeLevelId(fallbackLevelId);
+}
+
+export function getCanonicalEmpowerUnitTitle(
+  levelId: string,
+  unitNumber: number,
+  lessonCode?: string
+): string {
+  const effectiveLevel = inferLevelFromLessonCode(lessonCode, levelId);
+  const codeMatch = cleanStr(lessonCode).match(/-U(\d+)-/i);
+  const effectiveUnitNum = codeMatch
+    ? Math.max(0, Number(codeMatch[1]) || 0)
+    : Math.max(0, Number(unitNumber) || 1);
+
+  if (cachedStructureItems && cachedStructureItems.length > 0) {
+    const found =
+      (lessonCode
+        ? cachedStructureItems.find(
+            (i) => i.lessonCode.toUpperCase() === cleanStr(lessonCode).toUpperCase()
+          )
+        : undefined) ||
+      cachedStructureItems.find(
+        (i) => isSameLevel(i.levelId, effectiveLevel) && i.unitNumber === effectiveUnitNum
+      );
+    if (found) return found.unitTopicLabel;
+  }
+
+  const fromStatic = CANONICAL_EMPOWER_UNIT_NAMES[effectiveLevel]?.[effectiveUnitNum];
+  if (fromStatic) return fromStatic;
+  return effectiveUnitNum === 0 ? 'Unit 0 · Welcome' : `Unit ${effectiveUnitNum}`;
+}
+
+export function isStaleCrossLevelUnitTitle(
+  levelId: string,
+  unitNumber: number,
+  candidateUnitTitle?: string,
+  lessonCode?: string
+): { isStale: boolean; staleFromLevel?: string; canonicalUnitTitle: string } {
+  const effectiveLevel = inferLevelFromLessonCode(lessonCode, levelId);
+  const codeMatch = cleanStr(lessonCode).match(/-U(\d+)-/i);
+  const effectiveUnitNum = codeMatch
+    ? Math.max(0, Number(codeMatch[1]) || 0)
+    : Math.max(0, Number(unitNumber) || 1);
+  const canonicalUnitTitle = getCanonicalEmpowerUnitTitle(effectiveLevel, effectiveUnitNum, lessonCode);
+  const candidate = formatUnitTopicChip(effectiveUnitNum, cleanStr(candidateUnitTitle));
+
+  if (!cleanStr(candidateUnitTitle) || candidate === `Unit ${effectiveUnitNum}`) {
+    return { isStale: false, canonicalUnitTitle };
+  }
+  if (candidate.toLowerCase() === canonicalUnitTitle.toLowerCase()) {
+    return { isStale: false, canonicalUnitTitle };
+  }
+
+  for (const [otherLevel, unitMap] of Object.entries(CANONICAL_EMPOWER_UNIT_NAMES)) {
+    if (otherLevel === effectiveLevel) continue;
+    const otherCanonical = unitMap[effectiveUnitNum];
+    if (otherCanonical && otherCanonical.toLowerCase() === candidate.toLowerCase()) {
+      return {
+        isStale: true,
+        staleFromLevel: formatLevelDisplayCode(otherLevel),
+        canonicalUnitTitle,
+      };
+    }
+  }
+
+  return { isStale: false, canonicalUnitTitle };
+}
+
+export function parseEmpowerLessonSortKey(
+  lessonCode?: string,
+  fallbackUnitNumber?: number,
+  fallbackOrder?: number
+): {
+  structureOrder: number | null;
+  unitNumber: number;
+  lessonLetterRank: number;
+  fallbackOrder: number;
+  rawCode: string;
+} {
+  const rawCode = cleanStr(lessonCode).toUpperCase();
+  let structureOrder: number | null = null;
+
+  if (rawCode && cachedStructureItems && cachedStructureItems.length > 0) {
+    const matched = cachedStructureItems.find(
+      (i) =>
+        i.lessonCode.toUpperCase() === rawCode ||
+        i.shortLessonCode.toUpperCase() === rawCode
+    );
+    if (matched) {
+      structureOrder = matched.order;
+    }
+  }
+
+  // Extract unit number from L5-B2-U01-1A or 1A
+  const unitFromCode = rawCode.match(/-U(\d+)-/i);
+  const shortMatch = rawCode.match(/(?:^|-)(\d+)([A-Z])$/i);
+  const unitNumber = unitFromCode
+    ? Number(unitFromCode[1])
+    : shortMatch
+      ? Number(shortMatch[1])
+      : typeof fallbackUnitNumber === 'number' && !Number.isNaN(fallbackUnitNumber)
+        ? fallbackUnitNumber
+        : 999;
+
+  // Extract lesson letter A=1, B=2, C=3, D=4, E=5, R/REVIEW=6
+  const letter = shortMatch ? shortMatch[2].toUpperCase() : '';
+  const letterMap: Record<string, number> = {
+    A: 1,
+    B: 2,
+    C: 3,
+    D: 4,
+    E: 5,
+    R: 6,
+  };
+  const lessonLetterRank = letterMap[letter] || (rawCode.includes('REV') ? 6 : 9);
+
+  return {
+    structureOrder,
+    unitNumber,
+    lessonLetterRank,
+    fallbackOrder: typeof fallbackOrder === 'number' ? fallbackOrder : 9999,
+    rawCode,
+  };
+}
+
+export function compareEmpowerLessonCodes(
+  codeA?: string,
+  codeB?: string,
+  unitA?: number,
+  unitB?: number,
+  orderA?: number,
+  orderB?: number
+): number {
+  const ka = parseEmpowerLessonSortKey(codeA, unitA, orderA);
+  const kb = parseEmpowerLessonSortKey(codeB, unitB, orderB);
+
+  if (ka.unitNumber !== kb.unitNumber) {
+    return ka.unitNumber - kb.unitNumber;
+  }
+  if (ka.lessonLetterRank !== kb.lessonLetterRank) {
+    return ka.lessonLetterRank - kb.lessonLetterRank;
+  }
+  if (ka.structureOrder !== null && kb.structureOrder !== null && ka.structureOrder !== kb.structureOrder) {
+    return ka.structureOrder - kb.structureOrder;
+  }
+  if (ka.fallbackOrder !== kb.fallbackOrder) {
+    return ka.fallbackOrder - kb.fallbackOrder;
+  }
+  return ka.rawCode.localeCompare(kb.rawCode);
+}
+
+export type StructureFallbackLessonLike = Partial<LessonItem> & {
+  id: string;
+  levelId: string;
+  unitNumber: number;
+  title: string;
+  lessonCode?: string;
+  unitTitle?: string;
+};
+
+export function getStructureItemByLessonCode(
+  lessonCode?: string,
+  allLessons: StructureFallbackLessonLike[] = []
+): EmpowerLessonStructureItem | null {
+  const code = cleanStr(lessonCode).toUpperCase();
+  if (!code) return null;
+  if (cachedStructureItems && cachedStructureItems.length > 0) {
+    const found = cachedStructureItems.find((i) => i.lessonCode.toUpperCase() === code);
+    if (found) return found;
+  }
+  const effectiveLevel = inferLevelFromLessonCode(code, 'B2');
+  const levelItems = getStructureItemsForLevel(effectiveLevel, allLessons);
+  return levelItems.find((i) => i.lessonCode.toUpperCase() === code) || null;
 }
 
 function parseEmpowerStructureCsv(csvText: string): EmpowerLessonStructureItem[] {
@@ -267,26 +530,38 @@ if (typeof window !== 'undefined') {
 
 export function getStructureItemsForLevel(
   rawLevelId: string,
-  allLessons: LessonItem[] = []
+  allLessons: StructureFallbackLessonLike[] = []
 ): EmpowerLessonStructureItem[] {
   const normLevel = normalizeLevelId(rawLevelId);
   const displayCode = formatLevelDisplayCode(normLevel);
   const levelNo = LEVEL_METADATA[normLevel]?.levelNumber || 1;
 
   if (cachedStructureItems && cachedStructureItems.length > 0) {
-    const matched = cachedStructureItems.filter((item) => isSameLevel(item.levelId, normLevel));
+    const matched = cachedStructureItems
+      .filter((item) => isSameLevel(item.levelId, normLevel))
+      .sort((a, b) =>
+        compareEmpowerLessonCodes(a.lessonCode, b.lessonCode, a.unitNumber, b.unitNumber, a.order, b.order)
+      );
     if (matched.length > 0) return matched;
   }
 
-  // Fallback to level-scoped LessonItems already loaded in memory
+  // Fallback to level-scoped LessonItems or ContentLessonDocs already loaded in memory, sorted by Empower (unitNumber, lessonLetter) order
   const fromLessonItems = allLessons
-    .filter((li) => li.scope === 'level' && isSameLevel(li.levelId, normLevel) && li.lessonCode)
-    .sort((a, b) => a.unitNumber - b.unitNumber || (a.order || 0) - (b.order || 0));
+    .filter(
+      (li) =>
+        (li.scope === 'level' || !li.scope) &&
+        isSameLevel(li.levelId, normLevel) &&
+        Boolean(li.lessonCode)
+    )
+    .sort((a, b) =>
+      compareEmpowerLessonCodes(a.lessonCode, b.lessonCode, a.unitNumber, b.unitNumber, a.order, b.order)
+    );
 
   return fromLessonItems.map((li, idx) => {
     const lessonCode = li.lessonCode || li.id.replace(/^li_/, '');
     const shortCode = li.shortLessonCode || lessonCode.split('-').pop() || '';
-    const unitName = li.topic || (li.unitNumber === 0 ? 'Welcome' : `Unit ${li.unitNumber}`);
+    const unitName =
+      li.topic || li.unitTitle || (li.unitNumber === 0 ? 'Welcome' : `Unit ${li.unitNumber}`);
     const strippedName = li.title.startsWith(`${lessonCode} · `)
       ? li.title.slice(`${lessonCode} · `.length)
       : li.title;

@@ -137,10 +137,15 @@ import {
 } from '../utils/contentStudio';
 import {
   buildAutoScheduleForLevel,
+  compareEmpowerLessonCodes,
   computeEndTime,
   ensureEmpowerStructureLoaded,
   getAllEmpowerStructureItems,
+  getCanonicalEmpowerUnitTitle,
+  getStructureItemByLessonCode,
   getStructureItemsForLevel,
+  inferLevelFromLessonCode,
+  isStaleCrossLevelUnitTitle,
   SessionLessonAssignment,
 } from '../utils/levelTemplateEngine';
 
@@ -1483,15 +1488,20 @@ export async function syncLessonItemToClassLessons(params: {
       .filter((s) => s.classId === cohort.id && s.status !== 'Cancelled')
       .sort((a, b) => (a.sessionNumber || 0) - (b.sessionNumber || 0) || a.date.localeCompare(b.date));
 
-    const matchedSession =
-      (item.sessionId ? cohortSessions.find((s) => s.id === item.sessionId) : undefined) ||
-      (item.lessonCode
-        ? cohortSessions.find(
-            (s) => (s.lessonCode || '').toUpperCase() === item.lessonCode!.toUpperCase()
-          )
-        : undefined) ||
-      cohortSessions.find((s) => Number(s.unitNumber || 0) === Number(item.unitNumber || 0)) ||
-      cohortSessions[0];
+    const matchedSession = item.lessonCode
+      ? (item.sessionId
+          ? cohortSessions.find(
+              (s) =>
+                s.id === item.sessionId &&
+                (!s.lessonCode || s.lessonCode.toUpperCase() === item.lessonCode!.toUpperCase())
+            )
+          : undefined) ||
+        cohortSessions.find(
+          (s) => (s.lessonCode || '').toUpperCase() === item.lessonCode!.toUpperCase()
+        )
+      : (item.sessionId ? cohortSessions.find((s) => s.id === item.sessionId) : undefined) ||
+        cohortSessions.find((s) => Number(s.unitNumber || 0) === Number(item.unitNumber || 0)) ||
+        cohortSessions[0];
 
     const resolvedLessonCode =
       item.lessonCode ||
@@ -1501,9 +1511,9 @@ export async function syncLessonItemToClassLessons(params: {
     const existing = existingClassLessons.find(
       (cl) =>
         cl.classId === cohort.id &&
-        ((matchedSession?.id && cl.sessionId === matchedSession.id) ||
-          (resolvedLessonCode &&
-            (cl.lessonCode || '').toUpperCase() === resolvedLessonCode.toUpperCase()))
+        (resolvedLessonCode
+          ? (cl.lessonCode || '').toUpperCase() === resolvedLessonCode.toUpperCase()
+          : Boolean(matchedSession?.id && cl.sessionId === matchedSession.id))
     );
 
     const newBlock = convertLessonItemToBlock(item, (existing?.blocks?.length || 0) + 1);
@@ -1530,6 +1540,19 @@ export async function syncLessonItemToClassLessons(params: {
       existingBlocks.push(newBlock);
     }
 
+    const structureMatch = getStructureItemByLessonCode(resolvedLessonCode);
+    const canonicalUnitNumber =
+      structureMatch?.unitNumber ||
+      Math.max(1, Number(item.unitNumber) || matchedSession?.unitNumber || 1);
+    const canonicalUnitTitle = getCanonicalEmpowerUnitTitle(
+      cohort.levelId,
+      canonicalUnitNumber,
+      resolvedLessonCode
+    );
+    const canonicalLessonTitle = structureMatch
+      ? `${structureMatch.shortLessonCode}: ${structureMatch.lessonName}`
+      : existing?.title || matchedSession?.lessonTitle || matchedSession?.topic || item.title;
+
     const clId = sanitizeId(existing?.id || `cl_${cohort.id}_${resolvedLessonCode}`);
     await saveClassLesson({
       classLesson: {
@@ -1537,12 +1560,13 @@ export async function syncLessonItemToClassLessons(params: {
         classId: cohort.id,
         className: cohort.name,
         levelId: cohort.levelId || item.levelId,
-        unitNumber: Math.max(1, Number(item.unitNumber) || matchedSession?.unitNumber || 1),
+        unitNumber: canonicalUnitNumber,
+        unitTitle: canonicalUnitTitle,
         lessonCode: resolvedLessonCode,
         masterLessonId: existing?.masterLessonId || resolvedLessonCode,
-        sessionId: existing?.sessionId || matchedSession?.id,
-        sessionNumber: existing?.sessionNumber || matchedSession?.sessionNumber,
-        title: existing?.title || matchedSession?.lessonTitle || matchedSession?.topic || item.title,
+        sessionId: matchedSession?.id || existing?.sessionId,
+        sessionNumber: matchedSession?.sessionNumber || existing?.sessionNumber,
+        title: existing?.title || canonicalLessonTitle,
         summary: existing?.summary || '',
         skill: existing?.skill || 'Mixed',
         isCustomised: true,
@@ -6866,10 +6890,19 @@ export async function updateClassScheduleAndSessions(params: {
     }
   }
 
-  // Also backfill from existingClassLessons (in order) if sessions were partially missing
+  // Also backfill from existingClassLessons (in Empower lesson order) if sessions were partially missing
   const sortedClassLessons = [...existingClassLessons]
-    .filter((li) => li.classId === cohort.id)
-    .sort((a, b) => (a.order || 0) - (b.order || 0));
+    .filter((li) => li.classId === cohort.id && isSameLevel(li.levelId || cohort.levelId, cohort.levelId))
+    .sort((a, b) =>
+      compareEmpowerLessonCodes(
+        a.lessonCode || a.id,
+        b.lessonCode || b.id,
+        a.unitNumber,
+        b.unitNumber,
+        a.order,
+        b.order
+      )
+    );
 
   const usedLessonCodesInOrder = new Set<string>(
     orderedExistingAssignments.map((a) => a.lessonCode || '').filter(Boolean)
@@ -6880,7 +6913,7 @@ export async function updateClassScheduleAndSessions(params: {
       orderedExistingAssignments.push({
         kind: 'lesson',
         lessonCode: li.lessonCode,
-        lessonLevelId: li.levelId || cohort.levelId,
+        lessonLevelId: cohort.levelId,
         lessonTitle: li.title,
         practiceSetId: li.practiceSetId,
         topic: li.title,
@@ -6904,6 +6937,14 @@ export async function updateClassScheduleAndSessions(params: {
         practiceReleaseMode: 'follow_schedule',
       });
     }
+  }
+
+  // CRITICAL: For classes with lessonPlanMode === 'empower_order', ALWAYS sort assignments by Empower course order
+  // (Unit 1: 1A, 1B, 1C, 1D -> Unit 2: 2A...) so session #1 is 1A, session #2 is 1B, etc.
+  if (lessonPlanMode === 'empower_order') {
+    orderedExistingAssignments.sort((a, b) =>
+      compareEmpowerLessonCodes(a.lessonCode, b.lessonCode)
+    );
   }
 
   orderedExistingAssignments.forEach((assignment, idx) => {
@@ -7447,11 +7488,14 @@ export async function repairAllEnrollmentsAndRosters(
 
     if (targetClassMap.size === 0) continue;
 
-    const activeLevels = new Set<string>(user.activeLevelIds || []);
+    const enrolledClassLevels = new Set<string>();
     const historyLevels = new Set<string>(user.levelHistory || []);
+    for (const oldLvl of user.activeLevelIds || []) {
+      historyLevels.add(oldLvl);
+    }
 
     for (const { cls, codeUsed } of targetClassMap.values()) {
-      activeLevels.add(cls.levelId);
+      enrolledClassLevels.add(cls.levelId);
       historyLevels.add(cls.levelId);
 
       const wasInClassRoster = cls.studentIds.includes(user.uid);
@@ -7552,12 +7596,30 @@ export async function repairAllEnrollmentsAndRosters(
       });
     }
 
+    const beforeActiveLevels = user.activeLevelIds || [];
+    const wasManuallyEdited = user.customFields?.practiceLevelsManuallyEdited === 'true';
+    const nextActiveLevels = wasManuallyEdited
+      ? Array.from(new Set([...beforeActiveLevels, ...Array.from(enrolledClassLevels)]))
+      : Array.from(enrolledClassLevels);
+    const hadStaleLevels =
+      beforeActiveLevels.length !== nextActiveLevels.length ||
+      beforeActiveLevels.some((l) => !nextActiveLevels.includes(l));
+
     const updatedUser: UserProfile = stripUndefinedDeep({
       ...user,
       role: user.role === 'pending' ? 'student' : user.role,
       status: 'Active',
-      activeLevelIds: Array.from(activeLevels).slice(0, 12),
+      activeLevelIds: nextActiveLevels.slice(0, 12),
       levelHistory: Array.from(historyLevels).slice(0, 12),
+      customFields: {
+        ...(user.customFields || {}),
+        ...(hadStaleLevels && !user.customFields?.previousActiveLevelIds
+          ? {
+              previousActiveLevelIds: beforeActiveLevels.join(', '),
+              practiceLevelsCleanedV2: 'true',
+            }
+          : {}),
+      },
       updatedAt: now,
     });
     ops.push({ type: 'set', col: 'users', id: user.uid, data: updatedUser });
@@ -9329,4 +9391,471 @@ export async function resetWebsiteCoursesToDefault(actor?: {
     throw error;
   }
 }
+
+export interface EmpowerReorderPreviewRow {
+  sessionId: string;
+  sessionNumber: number;
+  date: string;
+  startTimeMmt: string;
+  previousLessonCode: string;
+  previousLessonTitle: string;
+  nextLessonCode: string;
+  nextLessonTitle: string;
+  nextUnitNumber: number;
+  nextUnitTitle: string;
+  nextPracticeSetId: string;
+  changed: boolean;
+  skippedManualFlexible: boolean;
+  customBlocksCount: number;
+  customClassLessonId?: string;
+}
+
+export function buildReorderSessionsToEmpowerPreview(params: {
+  cohort: ClassCohort;
+  sessions: ClassSession[];
+  classLessons: ClassLessonDoc[];
+  lessonItems: LessonItem[];
+  allLessons?: ContentLessonDoc[];
+}): EmpowerReorderPreviewRow[] {
+  const { cohort, sessions, classLessons, lessonItems, allLessons } = params;
+  const classSessions = [...sessions]
+    .filter((s) => s.classId === cohort.id && s.status !== 'Cancelled')
+    .sort((a, b) =>
+      `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
+    );
+
+  const includeOptional = cohort.includeOptionalLessons ?? true;
+  const selectedCodesSet =
+    cohort.selectedLessonCodes && cohort.selectedLessonCodes.length > 0
+      ? new Set(cohort.selectedLessonCodes.map((c) => c.toUpperCase()))
+      : null;
+
+  const fullStructure = getStructureItemsForLevel(cohort.levelId, allLessons)
+    .filter((item) => {
+      if (selectedCodesSet) {
+        return selectedCodesSet.has(item.lessonCode.toUpperCase());
+      }
+      if (!includeOptional && !item.countsAsClassDay) return false;
+      return true;
+    })
+    .sort((a, b) =>
+      compareEmpowerLessonCodes(
+        a.lessonCode,
+        b.lessonCode,
+        a.unitNumber,
+        b.unitNumber,
+        a.order,
+        b.order
+      )
+    );
+
+  const isFlexibleClass = cohort.lessonPlanMode === 'flexible';
+  const structureCodeSet = new Set(fullStructure.map((item) => item.lessonCode.toUpperCase()));
+
+  let empowerCursor = 0;
+  return classSessions.map((sess, idx) => {
+    const sessionNumber = idx + 1;
+    const prevCode = (sess.lessonCode || '').trim();
+    const prevTitle = sess.lessonTitle || sess.topic || 'Unassigned';
+
+    // In flexible mode, if a session has a manually set custom non-Empower topic or buffer, do not touch it
+    const isManualCustomFlexible =
+      isFlexibleClass &&
+      ((sess.sessionKind && sess.sessionKind !== 'lesson') ||
+        (!prevCode && Boolean(sess.topic && sess.topic !== 'Lesson to be set')) ||
+        (Boolean(prevCode) && !structureCodeSet.has(prevCode.toUpperCase())));
+
+    if (isManualCustomFlexible) {
+      const existingCl = classLessons.find(
+        (cl) =>
+          cl.classId === cohort.id &&
+          ((prevCode && (cl.lessonCode || '').toUpperCase() === prevCode.toUpperCase()) ||
+            cl.sessionId === sess.id)
+      );
+      return {
+        sessionId: sess.id,
+        sessionNumber,
+        date: sess.date,
+        startTimeMmt: sess.startTimeMmt,
+        previousLessonCode: prevCode,
+        previousLessonTitle: prevTitle,
+        nextLessonCode: prevCode,
+        nextLessonTitle: prevTitle,
+        nextUnitNumber: sess.unitNumber || 1,
+        nextUnitTitle: getCanonicalEmpowerUnitTitle(
+          cohort.levelId,
+          sess.unitNumber || 1,
+          prevCode
+        ),
+        nextPracticeSetId: sess.practiceSetId || '',
+        changed: false,
+        skippedManualFlexible: true,
+        customBlocksCount: existingCl?.blocks?.length || 0,
+        customClassLessonId: existingCl?.id,
+      };
+    }
+
+    const targetItem = fullStructure[empowerCursor];
+    empowerCursor += 1;
+
+    if (!targetItem) {
+      return {
+        sessionId: sess.id,
+        sessionNumber,
+        date: sess.date,
+        startTimeMmt: sess.startTimeMmt,
+        previousLessonCode: prevCode,
+        previousLessonTitle: prevTitle,
+        nextLessonCode: prevCode,
+        nextLessonTitle: prevTitle,
+        nextUnitNumber: sess.unitNumber || 1,
+        nextUnitTitle: getCanonicalEmpowerUnitTitle(
+          cohort.levelId,
+          sess.unitNumber || 1,
+          prevCode
+        ),
+        nextPracticeSetId: sess.practiceSetId || '',
+        changed: false,
+        skippedManualFlexible: false,
+        customBlocksCount: 0,
+      };
+    }
+
+    const nextCode = targetItem.lessonCode;
+    const nextUnitTitle = getCanonicalEmpowerUnitTitle(
+      cohort.levelId,
+      targetItem.unitNumber,
+      nextCode
+    );
+    const nextTitle = `${targetItem.shortLessonCode}: ${targetItem.lessonName}`;
+
+    // Custom materials stay attached to the SAME lessonCode!
+    const customClForTargetCode = classLessons.find(
+      (cl) =>
+        cl.classId === cohort.id &&
+        (cl.lessonCode || '').toUpperCase() === nextCode.toUpperCase()
+    );
+    const customItemsCount = lessonItems.filter(
+      (li) =>
+        (li.classId === cohort.id || !li.classId) &&
+        (li.lessonCode || '').toUpperCase() === nextCode.toUpperCase()
+    ).length;
+
+    const changed =
+      prevCode.toUpperCase() !== nextCode.toUpperCase() ||
+      Number(sess.sessionNumber || 0) !== sessionNumber ||
+      Number(sess.unitNumber || 0) !== Number(targetItem.unitNumber);
+
+    return {
+      sessionId: sess.id,
+      sessionNumber,
+      date: sess.date,
+      startTimeMmt: sess.startTimeMmt,
+      previousLessonCode: prevCode,
+      previousLessonTitle: prevTitle,
+      nextLessonCode: nextCode,
+      nextLessonTitle: nextTitle,
+      nextUnitNumber: targetItem.unitNumber,
+      nextUnitTitle,
+      nextPracticeSetId: targetItem.practiceSetId || nextCode,
+      changed,
+      skippedManualFlexible: false,
+      customBlocksCount: (customClForTargetCode?.blocks?.length || 0) + customItemsCount,
+      customClassLessonId: customClForTargetCode?.id,
+    };
+  });
+}
+
+/**
+ * Re-orders a class's sessions to canonical Empower order (Unit 1: 1A, 1B, 1C, 1D -> Unit 2: 2A...)
+ * while keeping all customised slides/materials attached to the SAME lessonCode.
+ */
+export async function reorderClassSessionsToEmpowerOrder(params: {
+  cohort: ClassCohort;
+  sessions: ClassSession[];
+  classLessons: ClassLessonDoc[];
+  lessonItems: LessonItem[];
+  allLessons?: ContentLessonDoc[];
+  actor: { uid: string; email: string; role: UserRole };
+}): Promise<{ updatedSessionsCount: number; relinkedClassLessonsCount: number }> {
+  const { cohort, sessions, classLessons, lessonItems, allLessons, actor } = params;
+  await ensureEmpowerStructureLoaded();
+  const previewRows = buildReorderSessionsToEmpowerPreview({
+    cohort,
+    sessions,
+    classLessons,
+    lessonItems,
+    allLessons,
+  });
+
+  const nowIso = new Date().toISOString();
+  const batch = writeBatch(db);
+  let opCount = 0;
+  let updatedSessionsCount = 0;
+  let relinkedClassLessonsCount = 0;
+
+  const sessionMapByLessonCode = new Map<
+    string,
+    { sessionId: string; sessionNumber: number; date: string; unitNumber: number; unitTitle: string; lessonTitle: string }
+  >();
+
+  for (const row of previewRows) {
+    if (row.nextLessonCode) {
+      sessionMapByLessonCode.set(row.nextLessonCode.toUpperCase(), {
+        sessionId: row.sessionId,
+        sessionNumber: row.sessionNumber,
+        date: row.date,
+        unitNumber: row.nextUnitNumber,
+        unitTitle: row.nextUnitTitle,
+        lessonTitle: row.nextLessonTitle,
+      });
+    }
+    if (row.skippedManualFlexible || !row.nextLessonCode) continue;
+
+    const existingSess = sessions.find((s) => s.id === row.sessionId);
+    if (!existingSess) continue;
+
+    const targetStructure = getStructureItemByLessonCode(row.nextLessonCode, allLessons);
+    const topicText = targetStructure
+      ? `Unit ${row.nextUnitNumber} · ${targetStructure.shortLessonCode}: ${targetStructure.lessonName}`
+      : row.nextLessonTitle;
+
+    const updatedSessionPayload = stripUndefinedDeep({
+      ...existingSess,
+      sessionNumber: row.sessionNumber,
+      levelId: cohort.levelId,
+      lessonLevelId: cohort.levelId,
+      unitNumber: row.nextUnitNumber,
+      lessonCode: row.nextLessonCode,
+      lessonTitle: row.nextLessonTitle,
+      topic: topicText,
+      practiceSetId: row.nextPracticeSetId || row.nextLessonCode,
+      studioLessonId: row.nextLessonCode,
+      sessionKind: 'lesson' as SessionKind,
+      updatedAt: nowIso,
+    });
+
+    batch.set(doc(db, 'sessions', row.sessionId), updatedSessionPayload, { merge: true });
+    opCount += 1;
+    if (row.changed) updatedSessionsCount += 1;
+  }
+
+  // Re-link all classLessons for this cohort by lessonCode so customised slides stay on the SAME lessonCode
+  // and point to that lessonCode's new sessionId & sessionNumber, while cleaning any stale cross-level unitTitle!
+  const cohortClassLessons = classLessons.filter((cl) => cl.classId === cohort.id);
+  for (const cl of cohortClassLessons) {
+    const codeKey = (cl.lessonCode || '').toUpperCase();
+    const mappedSession = codeKey ? sessionMapByLessonCode.get(codeKey) : undefined;
+    const inferredLevel = inferLevelFromLessonCode(cl.lessonCode, cohort.levelId) || cohort.levelId;
+    if (!isSameLevel(inferredLevel, cohort.levelId)) {
+      continue;
+    }
+    const unitNum = mappedSession?.unitNumber || cl.unitNumber || 1;
+    const staleCheck = isStaleCrossLevelUnitTitle(
+      cohort.levelId,
+      unitNum,
+      cl.unitTitle,
+      cl.lessonCode
+    );
+    const cleanedUnitTitle = staleCheck.isStale
+      ? staleCheck.canonicalUnitTitle
+      : cl.unitTitle || staleCheck.canonicalUnitTitle;
+
+    const needsUpdate =
+      (mappedSession &&
+        (cl.sessionId !== mappedSession.sessionId ||
+          cl.sessionNumber !== mappedSession.sessionNumber ||
+          cl.unitNumber !== mappedSession.unitNumber)) ||
+      staleCheck.isStale ||
+      cl.levelId !== cohort.levelId;
+
+    if (needsUpdate) {
+      batch.set(
+        doc(db, 'classLessons', cl.id),
+        stripUndefinedDeep({
+          ...cl,
+          levelId: cohort.levelId,
+          unitNumber: unitNum,
+          unitTitle: cleanedUnitTitle,
+          sessionId: mappedSession?.sessionId || cl.sessionId,
+          sessionNumber: mappedSession?.sessionNumber || cl.sessionNumber,
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      );
+      opCount += 1;
+      relinkedClassLessonsCount += 1;
+    }
+  }
+
+  // Re-link class-scoped lessonItems by lessonCode so their sessionId and releaseDate match the lessonCode's session
+  const cohortLessonItems = lessonItems.filter(
+    (li) => li.classId === cohort.id && Boolean(li.lessonCode)
+  );
+  for (const li of cohortLessonItems) {
+    const codeKey = (li.lessonCode || '').toUpperCase();
+    const mappedSession = sessionMapByLessonCode.get(codeKey);
+    if (
+      mappedSession &&
+      (li.sessionId !== mappedSession.sessionId || li.unitNumber !== mappedSession.unitNumber)
+    ) {
+      batch.set(
+        doc(db, 'lessonItems', li.id),
+        stripUndefinedDeep({
+          ...li,
+          levelId: cohort.levelId,
+          unitNumber: mappedSession.unitNumber,
+          sessionId: mappedSession.sessionId,
+          releaseDate: mappedSession.date || li.releaseDate,
+        }),
+        { merge: true }
+      );
+      opCount += 1;
+    }
+  }
+
+  if (opCount > 0) {
+    await batch.commit();
+  }
+
+  await writeAuditLog(
+    actor,
+    'REORDER_SESSIONS_EMPOWER_ORDER',
+    'classes',
+    cohort.id,
+    cohort.name,
+    `Re-ordered ${updatedSessionsCount} sessions to Empower order (${cohort.levelId}) and kept ${relinkedClassLessonsCount} customised classLessons attached by lessonCode.`
+  ).catch(() => undefined);
+
+  return { updatedSessionsCount, relinkedClassLessonsCount };
+}
+
+/**
+ * Cleans a stale cross-level unitTitle or title on a ClassLessonDoc or ContentLessonDoc.
+ */
+export async function cleanStaleLessonTitles(params: {
+  cohort: ClassCohort;
+  lessonCode: string;
+  classLesson?: ClassLessonDoc | null;
+  masterLesson?: ContentLessonDoc | null;
+  actor: { uid: string; email: string; role: UserRole };
+}): Promise<{ canonicalUnitTitle: string; canonicalLessonTitle: string }> {
+  const { cohort, lessonCode, classLesson, masterLesson, actor } = params;
+  await ensureEmpowerStructureLoaded();
+  const structureItem = getStructureItemByLessonCode(lessonCode);
+  const unitNumber =
+    structureItem?.unitNumber || classLesson?.unitNumber || masterLesson?.unitNumber || 1;
+  const canonicalUnitTitle = getCanonicalEmpowerUnitTitle(
+    cohort.levelId,
+    unitNumber,
+    lessonCode
+  );
+  const canonicalLessonTitle = structureItem
+    ? `${structureItem.shortLessonCode}: ${structureItem.lessonName}`
+    : classLesson?.title || masterLesson?.title || lessonCode;
+
+  const nowIso = new Date().toISOString();
+  if (classLesson) {
+    await setDoc(
+      doc(db, 'classLessons', classLesson.id),
+      stripUndefinedDeep({
+        ...classLesson,
+        levelId: cohort.levelId,
+        unitNumber,
+        unitTitle: canonicalUnitTitle,
+        updatedAt: nowIso,
+      }),
+      { merge: true }
+    );
+  }
+  if (masterLesson) {
+    const staleMasterCheck = isStaleCrossLevelUnitTitle(
+      cohort.levelId,
+      unitNumber,
+      masterLesson.unitTitle,
+      lessonCode
+    );
+    if (staleMasterCheck.isStale) {
+      await setDoc(
+        doc(db, 'contentTree', masterLesson.id),
+        stripUndefinedDeep({
+          ...masterLesson,
+          levelId: cohort.levelId,
+          unitNumber,
+          unitTitle: canonicalUnitTitle,
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      );
+    }
+  }
+
+  await writeAuditLog(
+    actor,
+    'CLEAN_STALE_LESSON_TITLE',
+    'classLessons',
+    classLesson?.id || lessonCode,
+    lessonCode,
+    `Cleaned unit title to canonical "${canonicalUnitTitle}" (${cohort.levelId})`
+  ).catch(() => undefined);
+
+  return { canonicalUnitTitle, canonicalLessonTitle };
+}
+
+/**
+ * Updates a student's Practice & Quizzes allowed levels (activeLevelIds) without deleting any results.
+ */
+export async function updateStudentPracticeLevels(params: {
+  student: UserProfile;
+  nextActiveLevelIds: string[];
+  previousActiveLevelIds?: string[];
+  actor: { uid: string; email: string; role: UserRole };
+}): Promise<string[]> {
+  const { student, nextActiveLevelIds, previousActiveLevelIds, actor } = params;
+  const normalizedLevels = Array.from(
+    new Set(
+      nextActiveLevelIds
+        .map((lvl) => lvl.trim().toUpperCase())
+        .filter((lvl) => ['A1', 'A2', 'B1', 'B1P', 'B1+', 'B2', 'C1'].includes(lvl))
+        .map((lvl) => (lvl === 'B1+' ? 'B1P' : lvl))
+    )
+  );
+  const beforeLevels = previousActiveLevelIds || student.activeLevelIds || [];
+  const mergedHistory = Array.from(
+    new Set([...(student.levelHistory || []), ...beforeLevels, ...normalizedLevels])
+  );
+  const nowIso = new Date().toISOString();
+
+  try {
+    await updateDoc(doc(db, 'users', student.uid), {
+      activeLevelIds: normalizedLevels,
+      levelHistory: mergedHistory,
+      customFields: {
+        ...(student.customFields || {}),
+        practiceLevelsCleanedV2: 'true',
+        practiceLevelsManuallyEdited: 'true',
+        previousActiveLevelIds:
+          student.customFields?.previousActiveLevelIds || beforeLevels.join(', '),
+        updatedPracticeLevelsAt: nowIso,
+        updatedPracticeLevelsBy: actor.email,
+      },
+      updatedAt: nowIso,
+    });
+
+    await writeAuditLog(
+      actor,
+      'UPDATE_STUDENT_PRACTICE_LEVELS',
+      'users',
+      student.uid,
+      student.displayName,
+      `Practice levels updated: [${beforeLevels.join(', ')}] -> [${normalizedLevels.join(', ')}] (quiz results preserved)`
+    ).catch(() => undefined);
+
+    return normalizedLevels;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${student.uid}`);
+    throw error;
+  }
+}
+
 

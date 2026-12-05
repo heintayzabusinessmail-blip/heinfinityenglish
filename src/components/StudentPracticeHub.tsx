@@ -46,6 +46,10 @@ import {
   isSameLevel,
   resolveSpeakingStatusForQuiz,
 } from '../utils/quizEngine';
+import {
+  compareEmpowerLessonCodes,
+  getCanonicalEmpowerUnitTitle,
+} from '../utils/levelTemplateEngine';
 import { evaluatePracticeReleaseForClass } from '../services/starterSeedService';
 import { DEFAULT_SCHOOL_TIMEZONE, formatDeadlineInTimeZone } from '../utils/worldTime';
 
@@ -109,28 +113,64 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
   onOpenResults,
 }) => {
   const { t } = useTranslation();
-  // Enforce strict level lock: enrolled students ONLY see their enrolled level(s)
-  const allowedLevels = useMemo(() => {
-    if (enrolledLevelIds && enrolledLevelIds.length > 0) {
-      const filtered = levels.filter((l) =>
-        enrolledLevelIds.some((eid) => isSameLevel(eid, l.id))
-      );
-      if (filtered.length > 0) return filtered;
-    }
-    return levels;
-  }, [levels, enrolledLevelIds]);
+  // Enforce strict level lock: enrolled students ONLY see levels in their activeLevelIds (enrolledLevelIds)
+  const primaryClassLevelId = activeCohort?.levelId || activeLevelId || 'B2';
 
-  const [selectedLevelId, setSelectedLevelId] = useState(activeLevelId || allowedLevels[0]?.id || 'B2');
+  const allowedLevels = useMemo(() => {
+    const rawAllowedIds =
+      enrolledLevelIds && enrolledLevelIds.length > 0
+        ? enrolledLevelIds
+        : [primaryClassLevelId];
+
+    const matched = levels.filter((l) =>
+      rawAllowedIds.some((eid) => isSameLevel(eid, l.id))
+    );
+
+    const list =
+      matched.length > 0
+        ? matched
+        : rawAllowedIds.map((id, idx) => ({
+            id,
+            code: formatLevelDisplayCode(id),
+            name: `Level ${formatLevelDisplayCode(id)}`,
+            order: idx + 1,
+            unitCount: 10,
+            published: true,
+          }));
+
+    // Always put the student's current class level FIRST so default is B2 for Buddy class with Yu Yu
+    return [...list].sort((a, b) => {
+      const aIsPrimary = isSameLevel(a.id, primaryClassLevelId) ? 0 : 1;
+      const bIsPrimary = isSameLevel(b.id, primaryClassLevelId) ? 0 : 1;
+      if (aIsPrimary !== bIsPrimary) return aIsPrimary - bIsPrimary;
+      return (a.order || 0) - (b.order || 0);
+    });
+  }, [levels, enrolledLevelIds, primaryClassLevelId]);
+
+  const [selectedLevelId, setSelectedLevelId] = useState(
+    primaryClassLevelId || allowedLevels[0]?.id || 'B2'
+  );
   const [expandedUnit, setExpandedUnit] = useState<number | null>(1);
   const [editingNickname, setEditingNickname] = useState(false);
   const [nicknameDraft, setNicknameDraft] = useState(studentNickname || '');
   const [savingNick, setSavingNick] = useState(false);
 
+  // Sync selectedLevelId when the student's active class changes
   useEffect(() => {
-    if (activeLevelId && !isSameLevel(selectedLevelId, activeLevelId)) {
-      setSelectedLevelId(activeLevelId);
+    if (primaryClassLevelId) {
+      setSelectedLevelId(primaryClassLevelId);
     }
-  }, [activeLevelId, selectedLevelId]);
+  }, [primaryClassLevelId]);
+
+  // Ensure selectedLevelId is always inside allowedLevels
+  useEffect(() => {
+    if (
+      allowedLevels.length > 0 &&
+      !allowedLevels.some((l) => isSameLevel(l.id, selectedLevelId))
+    ) {
+      setSelectedLevelId(allowedLevels[0].id);
+    }
+  }, [allowedLevels, selectedLevelId]);
 
   const currentLevel = useMemo(
     () => allowedLevels.find((l) => isSameLevel(l.id, selectedLevelId)) || allowedLevels[0],
@@ -141,13 +181,19 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
 
   const unitTitlesByNumber = useMemo(() => {
     const map: Record<number, string> = {};
+    for (let uNum = 1; uNum <= unitCount; uNum++) {
+      const canonical = getCanonicalEmpowerUnitTitle(selectedLevelId, uNum);
+      map[uNum] = canonical.replace(/^Unit\s+\d+\s*[·:—-]\s*/i, '').trim() || `Unit ${uNum}`;
+    }
     units
       .filter((u) => isSameLevel(u.levelId, selectedLevelId))
       .forEach((u) => {
-        map[u.unitNumber] = u.title;
+        if (!map[u.unitNumber] || map[u.unitNumber] === `Unit ${u.unitNumber}`) {
+          map[u.unitNumber] = u.title;
+        }
       });
     return map;
-  }, [units, selectedLevelId]);
+  }, [units, selectedLevelId, unitCount]);
 
   const lessonByCode = useMemo(() => {
     const map = new Map<string, LessonItem>();
@@ -157,7 +203,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
     return map;
   }, [lessonItems, selectedLevelId]);
 
-  // All published lesson practice sets for the student's level, grouped by unitNumber (including Unit 0 Welcome for A2!)
+  // All published lesson practice sets for the student's level, grouped by unitNumber and sorted by Empower order (1A, 1B, 1C, 1D)
   const lessonSetsByUnit = useMemo(() => {
     const map = new Map<number, Quiz[]>();
     quizzes
@@ -167,7 +213,14 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
           isSameLevel(q.levelId, selectedLevelId) &&
           (q.practiceKind === 'lesson_practice' || Boolean(q.lessonCode))
       )
-      .sort((a, b) => (a.lessonCode || a.id).localeCompare(b.lessonCode || b.id))
+      .sort((a, b) =>
+        compareEmpowerLessonCodes(
+          a.lessonCode || a.id,
+          b.lessonCode || b.id,
+          a.unitNumber,
+          b.unitNumber
+        )
+      )
       .forEach((q) => {
         const uNum = Math.max(0, Number(q.unitNumber) || 0);
         if (!map.has(uNum)) map.set(uNum, []);
@@ -254,8 +307,14 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
   }, [computedMastery.byTag]);
 
   const unitReviewQuizzes = useMemo(
-    () => quizzes.filter((q) => q.practiceKind !== 'lesson_practice' && !q.lessonCode),
-    [quizzes]
+    () =>
+      quizzes.filter(
+        (q) =>
+          isSameLevel(q.levelId, selectedLevelId) &&
+          q.practiceKind !== 'lesson_practice' &&
+          !q.lessonCode
+      ),
+    [quizzes, selectedLevelId]
   );
 
   const unitSummaries = useMemo(
@@ -380,7 +439,9 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
           <div className="space-y-1">
             <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#E0596F]">
               Practice Hub · {formatLevelDisplayCode(selectedLevelId)}
-              {activeCohort ? ` · ${activeCohort.name}` : ''}
+              {activeCohort && isSameLevel(activeCohort.levelId, selectedLevelId)
+                ? ` · ${activeCohort.name}`
+                : ''}
             </p>
             <h2 className="font-heading text-xl sm:text-2xl font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
               Daily English Practice
@@ -391,7 +452,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {allowedLevels.length > 1 && (
+            {allowedLevels.length > 1 ? (
               <select
                 value={selectedLevelId}
                 onChange={(e) => setSelectedLevelId(e.target.value)}
@@ -400,10 +461,28 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
               >
                 {allowedLevels.map((lvl) => (
                   <option key={lvl.id} value={lvl.id}>
-                    {lvl.code} · {lvl.name}
+                    {formatLevelDisplayCode(lvl.code || lvl.id)} · {lvl.name}
                   </option>
                 ))}
               </select>
+            ) : (
+              <span
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3]"
+                title={t(
+                  'practiceLevels.singleLevelFixedHint',
+                  'Locked to your enrolled class level'
+                )}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>
+                  Level {formatLevelDisplayCode(selectedLevelId)}
+                  {activeCohort && isSameLevel(activeCohort.levelId, selectedLevelId)
+                    ? ` · ${activeCohort.name}`
+                    : currentLevel?.name
+                      ? ` · ${currentLevel.name}`
+                      : ''}
+                </span>
+              </span>
             )}
             {onOpenResults && (
               <button

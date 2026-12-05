@@ -44,6 +44,7 @@ import {
   isSpeakingQuestion,
   resolveSpeakingStatusForQuiz,
 } from '../utils/quizEngine';
+import { StudentPracticeLevelsCard } from './StudentPracticeLevelsCard';
 
 interface StaffResultsWorkspaceProps {
   role: 'owner' | 'admin' | 'teacher';
@@ -101,6 +102,7 @@ function heatTone(pct: number | null): string {
 
 export const StaffResultsWorkspace: React.FC<StaffResultsWorkspaceProps> = ({
   role,
+  actor,
   levels,
   classes,
   students,
@@ -1352,6 +1354,13 @@ export const StaffResultsWorkspace: React.FC<StaffResultsWorkspaceProps> = ({
           </div>
 
           {activeStudent && studentProfileData && (
+            <div className="space-y-5">
+              <StudentPracticeLevelsCard
+                student={activeStudent}
+                classes={classes}
+                actor={{ uid: actor.uid, email: actor.email, role }}
+                onNotify={onNotify}
+              />
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
               {/* Skill Mastery + Weak Tags + 1-click Assign */}
               <div className="lg:col-span-6 space-y-5">
@@ -1520,6 +1529,7 @@ export const StaffResultsWorkspace: React.FC<StaffResultsWorkspaceProps> = ({
                   )}
                 </div>
               </div>
+            </div>
             </div>
           )}
         </div>

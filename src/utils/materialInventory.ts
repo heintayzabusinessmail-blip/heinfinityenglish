@@ -148,14 +148,21 @@ function findBestSessionForMaterial(
   opts: { sessionId?: string; lessonCode?: string; unitNumber?: number }
 ): ClassSession | undefined {
   if (cohortSessions.length === 0) return undefined;
-  if (opts.sessionId) {
-    const exact = cohortSessions.find((s) => s.id === opts.sessionId);
-    if (exact) return exact;
-  }
   if (opts.lessonCode) {
     const upper = opts.lessonCode.toUpperCase();
     const byCode = cohortSessions.find((s) => (s.lessonCode || '').toUpperCase() === upper);
     if (byCode) return byCode;
+    if (opts.sessionId) {
+      const exactUnassigned = cohortSessions.find(
+        (s) => s.id === opts.sessionId && (!s.lessonCode || s.lessonCode.toUpperCase() === upper)
+      );
+      if (exactUnassigned) return exactUnassigned;
+    }
+    return undefined;
+  }
+  if (opts.sessionId) {
+    const exact = cohortSessions.find((s) => s.id === opts.sessionId);
+    if (exact) return exact;
   }
   if (typeof opts.unitNumber === 'number' && opts.unitNumber > 0) {
     const byUnit = cohortSessions.find((s) => Number(s.unitNumber || 0) === opts.unitNumber);

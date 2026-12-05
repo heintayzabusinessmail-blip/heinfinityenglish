@@ -39,8 +39,11 @@ import {
   ensureEmpowerStructureLoaded,
   formatLevelDisplayCode,
   getAllEmpowerStructureItems,
+  getCanonicalEmpowerUnitTitle,
+  getStructureItemByLessonCode,
   getStructureItemsForLevel,
   isSameLevel,
+  isStaleCrossLevelUnitTitle,
   SessionLessonAssignment,
 } from '../utils/levelTemplateEngine';
 import {
@@ -52,6 +55,9 @@ import {
 import {
   addExtraOrMakeupSession,
   assignLessonOrTopicToSession,
+  buildReorderSessionsToEmpowerPreview,
+  cleanStaleLessonTitles,
+  reorderClassSessionsToEmpowerOrder,
   rescheduleOrCancelSingleSession,
   saveClassLesson,
   swapSessionLessons,
@@ -496,6 +502,7 @@ export function EditClassScheduleAndLessonsModal({
   holidays,
   unpaidInvoices = [],
   actor,
+  initialShowEmpowerReorderPreview = false,
   onClose,
   onUpdated,
 }: {
@@ -513,6 +520,7 @@ export function EditClassScheduleAndLessonsModal({
   holidays: MyanmarHoliday[];
   unpaidInvoices?: Invoice[];
   actor: { uid: string; email: string; role: string; trustedTeacher?: boolean };
+  initialShowEmpowerReorderPreview?: boolean;
   onClose: () => void;
   onUpdated?: () => void;
 }) {
@@ -564,7 +572,12 @@ export function EditClassScheduleAndLessonsModal({
   } | null>(null);
   const [diagSessionId, setDiagSessionId] = useState<string | null>(null);
   const [fixingSessionId, setFixingSessionId] = useState<string | null>(null);
+  const [cleaningTitleSessionId, setCleaningTitleSessionId] = useState<string | null>(null);
   const [draggedSessionId, setDraggedSessionId] = useState<string | null>(null);
+  const [showEmpowerReorderPreview, setShowEmpowerReorderPreview] = useState(
+    Boolean(initialShowEmpowerReorderPreview)
+  );
+  const [applyingEmpowerReorder, setApplyingEmpowerReorder] = useState(false);
 
   // Add extra / make-up session state
   const [extraDate, setExtraDate] = useState('');
@@ -585,6 +598,7 @@ export function EditClassScheduleAndLessonsModal({
   useEffect(() => {
     if (!open || !cohort) return;
     ensureEmpowerStructureLoaded().then(() => setStructureTick((t) => t + 1));
+    setShowEmpowerReorderPreview(Boolean(initialShowEmpowerReorderPreview));
     setStartDate(cohort.startDate);
     setEndDate(cohort.endDate);
     setDurationPreset(
@@ -615,7 +629,7 @@ export function EditClassScheduleAndLessonsModal({
     setConfirmShortenRemove(false);
     setStatusBanner('');
     setErrorBanner('');
-  }, [open, cohort?.id]);
+  }, [open, cohort?.id, initialShowEmpowerReorderPreview]);
 
   const skipHolidayDates = useMemo(() => holidays.map((h) => h.date), [holidays]);
 
@@ -686,6 +700,24 @@ export function EditClassScheduleAndLessonsModal({
     () => (cohort ? getStructureItemsForLevel(cohort.levelId, allLessons) : []),
     [cohort, allLessons, structureTick]
   );
+
+  const empowerReorderPreviewRows = useMemo(() => {
+    if (!cohort) return [];
+    return buildReorderSessionsToEmpowerPreview({
+      cohort,
+      sessions: classSessions,
+      classLessons: classLessonsDocs,
+      lessonItems: existingClassLessons,
+      allLessons: contentStudioLessons,
+    });
+  }, [
+    cohort,
+    classSessions,
+    classLessonsDocs,
+    existingClassLessons,
+    contentStudioLessons,
+    structureTick,
+  ]);
 
   const todayIso = getMyanmarTodayIso();
   // Only ask confirmation when the user explicitly shortens the end date to fewer total sessions than currently scheduled
@@ -1266,7 +1298,7 @@ export function EditClassScheduleAndLessonsModal({
 
           {/* 3. Live Sessions & Per-Session "Set lesson" + Drag-and-Drop + Move/Cancel */}
           <div className="rounded-2xl bg-white p-5 border border-black/5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-[#1F1A1C]">
                   3. Class Sessions ({classSessions.length}) — Click &ldquo;Set lesson&rdquo; or Drag to Swap Lessons
@@ -1275,7 +1307,139 @@ export function EditClassScheduleAndLessonsModal({
                   You can set or change the lesson for any session any time (even after class), move or cancel a single session, or add a make-up class.
                 </p>
               </div>
+              {classSessions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowEmpowerReorderPreview((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#8A1F31] bg-[#FFF2EC] px-3.5 py-2 text-xs font-bold text-[#8A1F31] hover:bg-[#8A1F31] hover:text-white transition cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Re-order sessions to Empower order
+                </button>
+              )}
             </div>
+
+            {showEmpowerReorderPreview && (
+              <div className="rounded-2xl border-2 border-[#8A1F31]/30 bg-[#FFF2EC]/80 p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs sm:text-sm font-bold text-[#1F1A1C]">
+                      Preview: Re-order {cohort.name} ({formatLevelDisplayCode(cohort.levelId)}) to Empower course order
+                    </h4>
+                    <p className="text-[11px] text-[#1F1A1C]/75 mt-0.5">
+                      Sorts sessions by (Unit number, Lesson letter: Unit 1: 1A, 1B, 1C, 1D → Unit 2: 2A…). All customised slides &amp; materials stay attached to the <strong>same lesson code</strong> (nothing is lost or moved to the wrong lesson), and manually set custom sessions in flexible mode are left untouched.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={applyingEmpowerReorder}
+                      onClick={async () => {
+                        setApplyingEmpowerReorder(true);
+                        setErrorBanner('');
+                        try {
+                          const res = await reorderClassSessionsToEmpowerOrder({
+                            cohort,
+                            sessions: classSessions,
+                            classLessons: classLessonsDocs,
+                            lessonItems: existingClassLessons,
+                            allLessons: contentStudioLessons,
+                            actor: {
+                              uid: actor.uid,
+                              email: actor.email,
+                              role: (actor.role as any) || 'owner',
+                            },
+                          });
+                          setShowEmpowerReorderPreview(false);
+                          setStatusBanner(
+                            `Re-ordered ${res.updatedSessionsCount} session(s) to Empower order (Unit 1: 1A, 1B, 1C, 1D → Unit 2: 2A…) and kept ${res.relinkedClassLessonsCount} customised lesson copy/copies attached to their lesson code ✓`
+                          );
+                          onUpdated?.();
+                        } catch (err) {
+                          setErrorBanner(
+                            err instanceof Error
+                              ? err.message
+                              : 'Failed to re-order sessions to Empower order.'
+                          );
+                        } finally {
+                          setApplyingEmpowerReorder(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#8A1F31] px-4 py-2 text-xs font-bold text-white hover:bg-[#701827] disabled:opacity-40 cursor-pointer"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      {applyingEmpowerReorder ? 'Applying Empower order...' : 'Confirm & Apply Empower Order'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowEmpowerReorderPreview(false)}
+                      className="rounded-xl border border-black/15 bg-white px-3 py-2 text-xs font-bold text-[#1F1A1C] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-56 overflow-y-auto rounded-xl border border-black/10 bg-white divide-y divide-black/5 text-xs">
+                  {empowerReorderPreviewRows.map((row) => (
+                    <div
+                      key={row.sessionId}
+                      className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${
+                        row.changed ? 'bg-amber-50/70' : ''
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="font-bold text-[#8A1F31] w-20">
+                          Session #{row.sessionNumber}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#1F1A1C]/70">
+                          {row.date}
+                        </span>
+                        {row.skippedManualFlexible ? (
+                          <span className="rounded bg-neutral-100 px-2 py-0.5 text-[10px] font-bold text-neutral-700">
+                            Manual flexible topic kept: {row.previousLessonTitle}
+                          </span>
+                        ) : row.changed ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="line-through text-red-700/80 font-mono text-[11px]">
+                              {row.previousLessonCode || row.previousLessonTitle}
+                            </span>
+                            <span className="font-bold text-[#1F1A1C]">→</span>
+                            <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[11px] font-bold text-emerald-900">
+                              {row.nextLessonCode}
+                            </span>
+                            <span className="font-semibold text-[#1F1A1C]">
+                              {row.nextUnitTitle} · {row.nextLessonTitle}
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-black/5 px-1.5 py-0.5 font-mono text-[11px] font-bold text-[#1F1A1C]">
+                              {row.nextLessonCode}
+                            </span>
+                            <span className="text-[#1F1A1C]/80">
+                              {row.nextUnitTitle} · {row.nextLessonTitle}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {row.customBlocksCount > 0 && (
+                          <span className="rounded-md bg-[#FFF2EC] border border-[#8A1F31]/25 px-2 py-0.5 text-[10px] font-bold text-[#8A1F31]">
+                            {row.customBlocksCount} custom item(s) kept with {row.nextLessonCode}
+                          </span>
+                        )}
+                        {row.changed && (
+                          <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                            Will reorder
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="max-h-80 overflow-y-auto divide-y divide-black/5 rounded-2xl border border-black/10">
               {classSessions.length === 0 ? (
@@ -1378,16 +1542,48 @@ export function EditClassScheduleAndLessonsModal({
                       <div className="flex flex-wrap items-center gap-1.5">
                         {(() => {
                           const code = sess.lessonCode || `SESS-${sess.sessionNumber || idx + 1}`;
-                          const customCopy = classLessonsDocs.find(
-                            (cl) =>
-                              cl.classId === cohort.id &&
-                              (cl.sessionId === sess.id || (sess.lessonCode && cl.lessonCode === sess.lessonCode) || cl.lessonCode === code)
-                          );
+                          // Match class copy by lessonCode first when sess.lessonCode is present so custom materials stay with their lessonCode!
+                          const customCopy = sess.lessonCode
+                            ? classLessonsDocs.find(
+                                (cl) =>
+                                  cl.classId === cohort.id &&
+                                  (cl.lessonCode || '').toUpperCase() === sess.lessonCode!.toUpperCase()
+                              )
+                            : classLessonsDocs.find(
+                                (cl) =>
+                                  cl.classId === cohort.id &&
+                                  (cl.sessionId === sess.id || cl.lessonCode === code)
+                              );
                           const masterMatch = contentStudioLessons.find(
                             (m) =>
-                              (sess.studioLessonId && m.id === sess.studioLessonId) ||
-                              (sess.lessonCode && (m.lessonCode === sess.lessonCode || m.id === sess.lessonCode))
+                              (sess.lessonCode &&
+                                (m.lessonCode === sess.lessonCode || m.id === sess.lessonCode)) ||
+                              (sess.studioLessonId && m.id === sess.studioLessonId)
                           );
+                          const structureItem = getStructureItemByLessonCode(
+                            sess.lessonCode,
+                            contentStudioLessons
+                          );
+                          const canonicalUnitTitle = getCanonicalEmpowerUnitTitle(
+                            cohort.levelId,
+                            structureItem?.unitNumber || sess.unitNumber || 1,
+                            sess.lessonCode
+                          );
+                          const customStaleUnitCheck = isStaleCrossLevelUnitTitle(
+                            cohort.levelId,
+                            structureItem?.unitNumber || customCopy?.unitNumber || sess.unitNumber || 1,
+                            customCopy?.unitTitle,
+                            sess.lessonCode
+                          );
+                          const masterStaleUnitCheck = isStaleCrossLevelUnitTitle(
+                            cohort.levelId,
+                            structureItem?.unitNumber || masterMatch?.unitNumber || sess.unitNumber || 1,
+                            masterMatch?.unitTitle,
+                            sess.lessonCode
+                          );
+                          const hasStaleUnitMismatch =
+                            customStaleUnitCheck.isStale || masterStaleUnitCheck.isStale;
+
                           const activeBlocks =
                             customCopy && (customCopy.blocks || []).length > 0
                               ? customCopy.blocks
@@ -1397,9 +1593,10 @@ export function EditClassScheduleAndLessonsModal({
                           const matchingLegacyItems = allLessons.filter(
                             (li) =>
                               li.published &&
-                              (li.sessionId === sess.id ||
-                                (li.classId === cohort.id && (!li.lessonCode || li.lessonCode === sess.lessonCode)) ||
-                                (sess.lessonCode && li.lessonCode === sess.lessonCode && li.scope === 'level'))
+                              (sess.lessonCode && li.lessonCode
+                                ? li.lessonCode.toUpperCase() === sess.lessonCode.toUpperCase()
+                                : li.sessionId === sess.id ||
+                                  (li.classId === cohort.id && !li.lessonCode))
                           );
                           const enrolledUids = cohort.studentIds || [];
                           const totalStudents = enrolledUids.length;
@@ -1425,6 +1622,15 @@ export function EditClassScheduleAndLessonsModal({
                           }
                           if (!customCopy && masterMatch && masterMatch.status !== 'published') {
                             diagReasons.push(`Master lesson is "${masterMatch.status}" (not published).`);
+                          }
+                          if (hasStaleUnitMismatch) {
+                            diagReasons.push(
+                              `Stale cross-level unit title detected (${
+                                customStaleUnitCheck.isStale
+                                  ? `Class copy has "${customCopy?.unitTitle}" from Level ${customStaleUnitCheck.staleFromLevel}`
+                                  : `Master lesson has "${masterMatch?.unitTitle}" from Level ${masterStaleUnitCheck.staleFromLevel}`
+                              } instead of "${canonicalUnitTitle}"). Student Portal automatically displays "${canonicalUnitTitle}". Click "Clean stale title" below to update Firestore.`
+                            );
                           }
                           const hiddenBlocks = studentFacingBlocks.filter((b) =>
                             enrolledUids.length === 0
@@ -1457,11 +1663,11 @@ export function EditClassScheduleAndLessonsModal({
                                 type="button"
                                 onClick={() => setDiagSessionId(isDiagOpen ? null : sess.id)}
                                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold cursor-pointer transition ${
-                                  visibleToCount > 0 && visibleToCount === totalStudents
+                                  visibleToCount > 0 && visibleToCount === totalStudents && !hasStaleUnitMismatch
                                     ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
                                     : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
                                 }`}
-                                title="Check student view for this session"
+                                title="Why can't the student see this? Check student view & title sources"
                               >
                                 {visibleToCount > 0 ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
                                 Visible to:{' '}
@@ -1470,10 +1676,10 @@ export function EditClassScheduleAndLessonsModal({
                                   : `${visibleToCount} / ${totalStudents} student${totalStudents === 1 ? '' : 's'}`}
                               </button>
                               {isDiagOpen && (
-                                <div className="w-full basis-full mt-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-[11px] space-y-2">
+                                <div className="w-full basis-full mt-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-[11px] space-y-2.5">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <strong className="text-[#1F1A1C]">
-                                      Check student view · Session #{idx + 1} ({sess.date})
+                                      Why can&apos;t the student see this? · Session #{idx + 1} ({sess.date} · {sess.lessonCode || 'Custom'})
                                     </strong>
                                     <button
                                       type="button"
@@ -1483,6 +1689,116 @@ export function EditClassScheduleAndLessonsModal({
                                       Close
                                     </button>
                                   </div>
+
+                                  {/* Title & Unit Title Source Diagnostics */}
+                                  <div className="rounded-lg border border-black/10 bg-white p-2.5 space-y-1 text-[11px]">
+                                    <div className="font-bold text-[#1F1A1C]">
+                                      Lesson &amp; Unit Title Source Inspector ({sess.lessonCode || 'Session'})
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                                      <div className="rounded border border-black/10 bg-[#FCF8F7] p-2">
+                                        <span className="text-[10px] font-bold uppercase text-[#6E6468]">
+                                          1. Empower Structure (Canonical)
+                                        </span>
+                                        <p className="font-bold text-emerald-800 mt-0.5">
+                                          {canonicalUnitTitle}
+                                        </p>
+                                        <p className="text-[#1F1A1C]/80 truncate">
+                                          {structureItem
+                                            ? `${structureItem.shortLessonCode}: ${structureItem.lessonName}`
+                                            : sess.lessonTitle || sess.topic}
+                                        </p>
+                                      </div>
+                                      <div className="rounded border border-black/10 bg-[#FCF8F7] p-2">
+                                        <span className="text-[10px] font-bold uppercase text-[#6E6468]">
+                                          2. Master Lesson (contentTree)
+                                        </span>
+                                        <p
+                                          className={`font-bold mt-0.5 ${
+                                            masterStaleUnitCheck.isStale
+                                              ? 'text-red-700 line-through'
+                                              : 'text-[#1F1A1C]'
+                                          }`}
+                                        >
+                                          {masterMatch?.unitTitle || 'Not set (uses canonical)'}
+                                        </p>
+                                        <p className="text-[#1F1A1C]/80 truncate">
+                                          {masterMatch?.title || 'No master override'}
+                                        </p>
+                                      </div>
+                                      <div className="rounded border border-black/10 bg-[#FCF8F7] p-2">
+                                        <span className="text-[10px] font-bold uppercase text-[#6E6468]">
+                                          3. Class Copy (classLessons)
+                                        </span>
+                                        <p
+                                          className={`font-bold mt-0.5 ${
+                                            customStaleUnitCheck.isStale
+                                              ? 'text-red-700 line-through'
+                                              : 'text-[#8A1F31]'
+                                          }`}
+                                        >
+                                          {customCopy?.unitTitle ||
+                                            (customCopy ? canonicalUnitTitle : 'No class copy yet')}
+                                        </p>
+                                        <p className="text-[#1F1A1C]/80 truncate">
+                                          {customCopy?.title || 'Uses canonical title'}
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <div className="pt-1 text-[11px] text-[#1F1A1C]/85 flex flex-wrap items-center justify-between gap-2">
+                                      <span>
+                                        <strong>Shown to students:</strong>{' '}
+                                        <span className="font-bold text-[#8A1F31]">
+                                          {customCopy && !customStaleUnitCheck.isStale && customCopy.unitTitle
+                                            ? customCopy.unitTitle
+                                            : canonicalUnitTitle}
+                                        </span>{' '}
+                                        ·{' '}
+                                        <span className="font-semibold">
+                                          {customCopy?.title ||
+                                            (structureItem
+                                              ? `${structureItem.shortLessonCode}: ${structureItem.lessonName}`
+                                              : masterMatch?.title || sess.lessonTitle || sess.topic)}
+                                        </span>{' '}
+                                        ({customCopy ? 'Class copy priority — master duplicate ignored' : 'Master / Structure'})
+                                      </span>
+                                      {(hasStaleUnitMismatch || customCopy) && sess.lessonCode && (
+                                        <button
+                                          type="button"
+                                          disabled={cleaningTitleSessionId === sess.id}
+                                          onClick={async () => {
+                                            if (!sess.lessonCode) return;
+                                            setCleaningTitleSessionId(sess.id);
+                                            try {
+                                              const res = await cleanStaleLessonTitles({
+                                                cohort,
+                                                lessonCode: sess.lessonCode,
+                                                classLesson: customCopy,
+                                                masterLesson: masterMatch,
+                                                actor: {
+                                                  uid: actor.uid,
+                                                  email: actor.email,
+                                                  role: (actor.role as any) || 'owner',
+                                                },
+                                              });
+                                              setStatusBanner(
+                                                `Cleaned title for ${sess.lessonCode} to canonical "${res.canonicalUnitTitle}" ✓`
+                                              );
+                                              onUpdated?.();
+                                            } finally {
+                                              setCleaningTitleSessionId(null);
+                                            }
+                                          }}
+                                          className="rounded-lg bg-amber-800 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-amber-900 cursor-pointer"
+                                        >
+                                          {cleaningTitleSessionId === sess.id
+                                            ? 'Cleaning...'
+                                            : 'Clean stale unit title'}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+
                                   <div className="text-[#1F1A1C]/80">
                                     Linked materials: <strong>{studentFacingBlocks.length}</strong> block(s)
                                     {matchingLegacyItems.length > 0 ? ` + ${matchingLegacyItems.length} legacy item(s)` : ''}
@@ -1778,13 +2094,17 @@ export function EditClassScheduleAndLessonsModal({
             ) || null
           }
           existingClassLesson={
-            classLessonsDocs.find(
-              (cl) =>
-                cl.classId === cohort.id &&
-                ((prepareModalState.session.lessonCode &&
-                  cl.lessonCode === prepareModalState.session.lessonCode) ||
-                  cl.sessionId === prepareModalState.session.id)
-            ) || null
+            (prepareModalState.session.lessonCode
+              ? classLessonsDocs.find(
+                  (cl) =>
+                    cl.classId === cohort.id &&
+                    (cl.lessonCode || '').toUpperCase() ===
+                      prepareModalState.session.lessonCode!.toUpperCase()
+                )
+              : classLessonsDocs.find(
+                  (cl) =>
+                    cl.classId === cohort.id && cl.sessionId === prepareModalState.session.id
+                )) || null
           }
           classStudents={classStudents}
           quizzes={allQuizzes}

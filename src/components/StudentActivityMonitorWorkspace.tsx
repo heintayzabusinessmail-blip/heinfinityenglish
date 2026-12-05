@@ -65,6 +65,7 @@ import {
 } from '../services/firestoreService';
 import { getCountryFlag, getShortTimeZoneLabel } from '../utils/worldTime';
 import { useTranslation } from '../i18n';
+import { StudentPracticeLevelsCard } from './StudentPracticeLevelsCard';
 
 // ==========================================
 // Helper: Parse Timestamp or ISO to Epoch MS
@@ -1681,6 +1682,19 @@ export const StudentActivityMonitorWorkspace: React.FC<
             </div>
           )}
         </div>
+
+        {/* Practice Levels Section (Owner & Teacher) */}
+        <StudentPracticeLevelsCard
+          student={stu}
+          classes={classes}
+          enrollments={enrollments}
+          actor={{
+            uid: viewerProfile?.uid || viewerUid,
+            email: viewerProfile?.email || 'teacher@heinfinity.org',
+            role: viewerProfile?.role || (isOwnerOrAdmin ? 'owner' : 'teacher'),
+          }}
+          onNotify={(msg) => setStatusBanner(msg)}
+        />
 
         {/* 2. LIVE NOW Card (updates live when student is practising or online) */}
         <div
