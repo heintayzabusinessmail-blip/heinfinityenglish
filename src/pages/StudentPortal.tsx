@@ -1474,7 +1474,7 @@ export const StudentPortal: React.FC = () => {
     return () => unsubs.forEach((u) => u());
   }, [
     useLocalDemo,
-    effectiveProfile,
+    effectiveProfile?.uid,
     isGuardian,
     myLevelIds.join(','),
     enrolledClassIds.join(','),

@@ -5,7 +5,14 @@ import {
   GoogleAuthProvider,
   setPersistence,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, initializeFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import rawFirebaseConfig from '../../firebase-applet-config.json';
 
@@ -28,7 +35,18 @@ export const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 try {
-  initializeFirestore(app, { ignoreUndefinedProperties: true }, firebaseConfig.firestoreDatabaseId);
+  initializeFirestore(
+    app,
+    isBrowser
+      ? {
+          ignoreUndefinedProperties: true,
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        }
+      : { ignoreUndefinedProperties: true },
+    firebaseConfig.firestoreDatabaseId
+  );
 } catch {
   // Already initialized in current session
 }
@@ -72,11 +90,29 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || '';
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    code === 'resource-exhausted' ||
+    /quota limit exceeded|quota exceeded|resource-exhausted/i.test(msg)
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  if (isFirestoreQuotaError(error)) {
+    console.warn(`[Firestore Quota] Falling back to cached data for ${operationType} on ${path || 'query'}.`);
+    if (operationType === OperationType.LIST) {
+      return undefined as never;
+    }
+    throw new Error(
+      'Daily database read/write quota is temporarily full (resets at midnight Pacific Time). Cached data is shown.'
+    );
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -94,7 +130,10 @@ export function handleFirestoreError(
     operationType,
     path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  console.warn('Firestore Error: ', JSON.stringify(errInfo));
+  if (operationType === OperationType.LIST) {
+    return undefined as never;
+  }
   throw new Error(JSON.stringify(errInfo));
 }
 

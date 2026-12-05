@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { collection, doc, getDoc, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Video,
   ClipboardCheck,
@@ -625,28 +625,39 @@ export const TeacherPortal: React.FC = () => {
     );
     unsubs.push(
       onSnapshot(
-        collection(db, 'commentBank'),
+        query(collection(db, 'commentBank'), limit(200)),
         (snap) => setCommentBank(snap.docs.map((d) => d.data() as CommentBankItem)),
         () => undefined
       )
     );
+    setQuestionBank(demoData.questionBank || []);
     unsubs.push(
       onSnapshot(
-        collection(db, 'questionBank'),
-        (snap) => setQuestionBank(snap.docs.map((d) => d.data() as QuestionBankItem)),
+        query(collection(db, 'questionBank'), where('editedByOwner', '==', true), limit(300)),
+        (snap) => {
+          const edited = snap.docs.map((d) => d.data() as QuestionBankItem);
+          const map = new Map<string, QuestionBankItem>();
+          (demoData.questionBank || []).forEach((q) => map.set(q.id, q));
+          edited.forEach((q) => map.set(q.id, q));
+          setQuestionBank(Array.from(map.values()));
+        },
         () => undefined
       )
     );
     unsubs.push(
       onSnapshot(
-        collection(db, 'questionDrafts'),
+        query(collection(db, 'questionDrafts'), limit(150)),
         (snap) => setQuestionDrafts(snap.docs.map((d) => d.data() as QuestionBankItem)),
         () => undefined
       )
     );
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'quizAttempts'), where('teacherIds', 'array-contains', teacherUid)),
+        query(
+          collection(db, 'quizAttempts'),
+          where('teacherIds', 'array-contains', teacherUid),
+          limit(250)
+        ),
         (snap) =>
           setQuizAttempts(
             snap.docs

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { collection, doc, onSnapshot } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
   LayoutDashboard,
   Layers,
@@ -686,97 +686,141 @@ export const AdminDashboard: React.FC = () => {
     if (!effectiveProfile || useLocalDemo) return;
 
     const unsubs: (() => void)[] = [];
-    const bind = <T,>(col: string, setter: (items: T[]) => void) => {
+    const bind = <T,>(col: string, setter: (items: T[]) => void, maxDocs?: number) => {
+      const ref = maxDocs ? query(collection(db, col), limit(maxDocs)) : collection(db, col);
       unsubs.push(
         onSnapshot(
-          collection(db, col),
+          ref,
           (snap) => setter(snap.docs.map((d) => d.data() as T)),
           (err) => handleFirestoreError(err, OperationType.LIST, col)
         )
       );
     };
 
-    bind<UserProfile>('users', setUsers);
-    if (isOwner) bind<RoleInvite>('roles', setRoleInvites);
-    bind<Level>('levels', (items) => setLevels(items.sort((a, b) => a.order - b.order)));
-    bind<Course>('courses', setCourses);
-    bind<ClassCohort>('classes', setClasses);
-    bind<Enrollment>('enrollments', setEnrollments);
-    bind<WaitlistEntry>('waitlist', setWaitlist);
-    bind<Unit>('units', setUnits);
-    bind<LessonItem>('lessonItems', setLessonItems);
-    bind<UnitProgress>('unitProgress', setUnitProgress);
-    bind<ClassSession>('sessions', setSessions);
-    bind<AttendanceRecord>('attendance', setAttendance);
-    bind<AuditLogEntry>('auditLog', (items) =>
-      setAuditLog(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    bind<UserProfile>('users', setUsers, 500);
+    if (isOwner) bind<RoleInvite>('roles', setRoleInvites, 200);
+    bind<Level>('levels', (items) =>
+      setLevels(items.length > 0 ? items.sort((a, b) => a.order - b.order) : demoData.levels)
     );
-    bind<DeletionRequest>('deletionRequests', setDeletionRequests);
+    bind<Course>('courses', setCourses, 100);
+    bind<ClassCohort>('classes', setClasses, 200);
+    bind<Enrollment>('enrollments', setEnrollments, 500);
+    bind<WaitlistEntry>('waitlist', setWaitlist, 200);
+    bind<Unit>('units', (items) => setUnits(items.length > 0 ? items : demoData.units));
+    bind<LessonItem>('lessonItems', (items) =>
+      setLessonItems(items.length > 0 ? items : demoData.lessonItems)
+    );
+    bind<UnitProgress>('unitProgress', setUnitProgress, 500);
+    bind<ClassSession>('sessions', setSessions, 500);
+    bind<AttendanceRecord>('attendance', setAttendance, 500);
+    bind<AuditLogEntry>(
+      'auditLog',
+      (items) => setAuditLog(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
+      150
+    );
+    bind<DeletionRequest>('deletionRequests', setDeletionRequests, 100);
     // Phase 2 collections
-    bind<RubricConfig>('rubrics', setRubrics);
-    bind<Quiz>('quizzes', setQuizzes);
-    bind<Submission>('submissions', setSubmissions);
-    bind<Grade>('grades', setGrades);
-    bind<ReportCard>('reportCards', setReportCards);
-    bind<Certificate>('certificates', setCertificates);
+    bind<RubricConfig>('rubrics', setRubrics, 100);
+    bind<Quiz>('quizzes', (items) =>
+      setQuizzes(items.length > 0 ? items : demoData.quizzes)
+    );
+    bind<Submission>('submissions', setSubmissions, 300);
+    bind<Grade>('grades', setGrades, 500);
+    bind<ReportCard>('reportCards', setReportCards, 200);
+    bind<Certificate>('certificates', setCertificates, 200);
     // Phase 3 collections
-    bind<PricePlan>('pricePlans', setPricePlans);
-    bind<Coupon>('coupons', setCoupons);
-    bind<Invoice>('invoices', setInvoices);
-    bind<PaymentProof>('payments', setPayments);
-    bind<RefundRecord>('refunds', setRefunds);
-    bind<StoreCredit>('credits', setCredits);
-    bind<ExpenseRecord>('expenses', setExpenses);
-    if (isOwner) bind<PayrollRecord>('payroll', setPayroll);
+    bind<PricePlan>('pricePlans', setPricePlans, 100);
+    bind<Coupon>('coupons', setCoupons, 100);
+    bind<Invoice>('invoices', setInvoices, 300);
+    bind<PaymentProof>('payments', setPayments, 300);
+    bind<RefundRecord>('refunds', setRefunds, 100);
+    bind<StoreCredit>('credits', setCredits, 200);
+    bind<ExpenseRecord>('expenses', setExpenses, 200);
+    if (isOwner) bind<PayrollRecord>('payroll', setPayroll, 200);
     // Phase 4 collections
-    bind<Lead>('leads', (items) =>
-      setLeads(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    bind<Lead>(
+      'leads',
+      (items) => setLeads(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
+      250
     );
-    bind<TrialSlot>('trialSlots', setTrialSlots);
-    bind<RescheduleRequest>('rescheduleRequests', (items) =>
-      setRescheduleRequests(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    bind<TrialSlot>('trialSlots', setTrialSlots, 200);
+    bind<RescheduleRequest>(
+      'rescheduleRequests',
+      (items) => setRescheduleRequests(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
+      150
     );
-    bind<Announcement>('announcements', (items) =>
-      setAnnouncements(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    bind<Announcement>(
+      'announcements',
+      (items) => setAnnouncements(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
+      100
     );
-    bind<DirectMessage>('messages', (items) =>
-      setMessages(items.sort((a, b) => a.createdAt.localeCompare(b.createdAt)))
+    bind<DirectMessage>(
+      'messages',
+      (items) => setMessages(items.sort((a, b) => a.createdAt.localeCompare(b.createdAt))),
+      250
     );
-    bind<MessageTemplate>('templates', setTemplates);
+    bind<MessageTemplate>('templates', setTemplates, 100);
     // Phase 5A collections
-    bind<TrashItem>('trash', (items) =>
-      setTrash(items.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt)))
+    bind<TrashItem>(
+      'trash',
+      (items) => setTrash(items.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt))),
+      100
     );
-    bind<VersionSnapshot>('versionHistory', (items) =>
-      setVersionHistory(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    bind<VersionSnapshot>(
+      'versionHistory',
+      (items) => setVersionHistory(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
+      100
     );
-    bind<CommentBankItem>('commentBank', setCommentBank);
-    bind<ReusableRubric>('rubricLibrary', setRubricLibrary);
-    // Phase 5B collections (staff-only Question Bank, Drafts Tray & Attempts)
-    bind<QuestionBankItem>('questionBank', setQuestionBank);
-    bind<QuestionBankItem>('questionDrafts', setQuestionDrafts);
-    bind<QuizAttempt>('quizAttempts', (items) =>
-      setQuizAttempts(items.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)))
+    bind<CommentBankItem>('commentBank', setCommentBank, 200);
+    bind<ReusableRubric>('rubricLibrary', setRubricLibrary, 100);
+    // Phase 5B collections: hydrate 3,100-item starter Question Bank locally and stream only custom/edited questions
+    setQuestionBank(demoData.questionBank || []);
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'questionBank'), where('editedByOwner', '==', true), limit(300)),
+        (snap) => {
+          const edited = snap.docs.map((d) => d.data() as QuestionBankItem);
+          const map = new Map<string, QuestionBankItem>();
+          (demoData.questionBank || []).forEach((q) => map.set(q.id, q));
+          edited.forEach((q) => map.set(q.id, q));
+          setQuestionBank(Array.from(map.values()));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'questionBank')
+      )
+    );
+    bind<QuestionBankItem>('questionDrafts', setQuestionDrafts, 150);
+    bind<QuizAttempt>(
+      'quizAttempts',
+      (items) => setQuizAttempts(items.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))),
+      250
     );
     // Part 6A/6B Content Studio collections
-    bind<ContentLessonDoc>('contentTree', setContentLessons);
-    bind<LessonTemplateDoc>('lessonTemplates', setLessonTemplates);
-    bind<StudioAssessment>('assessments', setStudioAssessments);
-    bind<TestBlueprintDoc>('testBlueprints', setTestBlueprints);
-    bind<ImportJobDoc>('importJobs', (items) =>
-      setImportJobs(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+    bind<ContentLessonDoc>('contentTree', (items) =>
+      setContentLessons(items.length > 0 ? items : demoData.contentTree || [])
     );
-    bind<ContentApprovalDoc>('approvals', (items) =>
-      setApprovals(items.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)))
+    bind<LessonTemplateDoc>('lessonTemplates', setLessonTemplates, 100);
+    bind<StudioAssessment>('assessments', setStudioAssessments, 150);
+    bind<TestBlueprintDoc>('testBlueprints', setTestBlueprints, 100);
+    bind<ImportJobDoc>(
+      'importJobs',
+      (items) => setImportJobs(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
+      50
+    );
+    bind<ContentApprovalDoc>(
+      'approvals',
+      (items) => setApprovals(items.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))),
+      100
     );
     // Part 7 Practice Hub & Results mastery collection
-    bind<StudentMasteryDoc>('studentMastery', setStudentMastery);
-    bind<ClassLessonDoc>('classLessons', setClassLessonsDocs);
-    bind<HomeworkAssignment>('homework', setHomeworkList);
+    bind<StudentMasteryDoc>('studentMastery', setStudentMastery, 300);
+    bind<ClassLessonDoc>('classLessons', setClassLessonsDocs, 300);
+    bind<HomeworkAssignment>('homework', setHomeworkList, 300);
     if (isOwner) {
       bind<WebsiteCourse>('websiteCourses', (items) =>
         setWebsiteCourses(
-          [...items].sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999))
+          items.length > 0
+            ? [...items].sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999))
+            : DEFAULT_WEBSITE_COURSES
         )
       );
     }
@@ -841,11 +885,30 @@ export const AdminDashboard: React.FC = () => {
     if (useLocalDemo || !isOwner || !effectiveProfile?.uid || websiteCoursesSeededRef.current) {
       return;
     }
+    const SEEDED_KEY = 'heinfinity_website_courses_seeded_v1';
+    try {
+      if (localStorage.getItem(SEEDED_KEY) === '1') {
+        websiteCoursesSeededRef.current = true;
+        return;
+      }
+    } catch {
+      // ignore
+    }
     websiteCoursesSeededRef.current = true;
     void ensureWebsiteCoursesSeeded({
       uid: effectiveProfile.uid,
       email: effectiveProfile.email || '',
-    }).catch(() => undefined);
+    })
+      .then((courses) => {
+        if (courses.length > 0) {
+          try {
+            localStorage.setItem(SEEDED_KEY, '1');
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => undefined);
   }, [useLocalDemo, isOwner, effectiveProfile?.uid, effectiveProfile?.email]);
 
   // Automatic one-time repair of enrolments/rosters, future attendance cleanup, and 3-month schedule fix for Private class with Henary
@@ -859,6 +922,15 @@ export const AdminDashboard: React.FC = () => {
       autoMaintenanceRanRef.current
     ) {
       return;
+    }
+    const MAINT_KEY = 'heinfinity_auto_maintenance_done_v1';
+    try {
+      if (localStorage.getItem(MAINT_KEY) === '1') {
+        autoMaintenanceRanRef.current = true;
+        return;
+      }
+    } catch {
+      // ignore
     }
     autoMaintenanceRanRef.current = true;
     void (async () => {
@@ -886,6 +958,11 @@ export const AdminDashboard: React.FC = () => {
           } catch {
             // Ignore storage errors
           }
+        }
+        try {
+          localStorage.setItem(MAINT_KEY, '1');
+        } catch {
+          // ignore
         }
       } catch {
         // Silent maintenance

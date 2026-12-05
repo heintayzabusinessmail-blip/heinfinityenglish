@@ -13,6 +13,7 @@ import {
   authPersistenceReady,
   db,
   googleProvider,
+  isFirestoreQuotaError,
 } from '../firebase/config';
 import { buildDemoDataset, DemoDataset } from '../data/demoData';
 import {
@@ -55,6 +56,29 @@ export type PreviewRole = 'none' | 'owner' | 'teacher' | 'student' | 'guardian';
 export type OwnerViewMode = 'owner' | 'teacher';
 const OWNER_VIEW_MODE_KEY = 'heinfinity_owner_view_mode';
 export const POST_LOGIN_REDIRECT_KEY = 'heinfinity_post_login_redirect';
+
+const CACHED_PROFILE_PREFIX = 'heinfinity_cached_profile_v1_';
+
+function saveCachedUserProfile(p: UserProfile): void {
+  if (!p?.uid) return;
+  try {
+    localStorage.setItem(`${CACHED_PROFILE_PREFIX}${p.uid}`, JSON.stringify(p));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadCachedUserProfile(uid: string): UserProfile | null {
+  if (!uid) return null;
+  try {
+    const raw = localStorage.getItem(`${CACHED_PROFILE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserProfile;
+    return parsed && parsed.uid === uid ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 export function getDashboardPathForRole(
   role: UserRole | null | undefined,
@@ -388,12 +412,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!profile || isDemoSandbox) return;
     if (profile.role !== 'owner' && profile.role !== 'admin' && profile.role !== 'teacher') return;
     if (hghMigrationStartedRef.current) return;
+    const DONE_KEY = 'heinfinity_hgh_migration_done_v1';
+    try {
+      if (localStorage.getItem(DONE_KEY) === '1') {
+        hghMigrationStartedRef.current = true;
+        return;
+      }
+    } catch {
+      // ignore
+    }
     hghMigrationStartedRef.current = true;
     runOneTimeHghHomeworkMigration({
       uid: profile.uid,
       email: profile.email,
       displayName: profile.displayName,
-    }).catch(() => undefined);
+    })
+      .then(() => {
+        try {
+          localStorage.setItem(DONE_KEY, '1');
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => undefined);
   }, [profile, isDemoSandbox]);
 
   // Sync signed-in user's preferred language (or default to Myanmar for MM country / my browser)
@@ -595,23 +636,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
 
           resolvedInitialProfile = existingProfile;
+          saveCachedUserProfile(existingProfile);
           if (currentAuthUid === fbUser.uid) {
             setProfile(existingProfile);
           }
         }
       } catch (err) {
-        console.error('[Heinfinity Auth] Profile bootstrap/read error:', err);
         if (currentAuthUid !== fbUser.uid) return;
-        const fallbackRole: UserRole = isOwnerEmail ? 'owner' : 'pending';
-        const fallbackProfile = buildUserProfileFromAuth(fbUser, {
-          assignedRole: fallbackRole,
-          status: isOwnerEmail ? 'Active' : 'Pending',
-        });
+        const cachedProfile = loadCachedUserProfile(fbUser.uid);
+        const fallbackRole: UserRole = isOwnerEmail
+          ? 'owner'
+          : cachedProfile?.role || 'pending';
+        const fallbackProfile =
+          cachedProfile && (!isOwnerEmail || cachedProfile.role === 'owner')
+            ? cachedProfile
+            : buildUserProfileFromAuth(fbUser, {
+                assignedRole: fallbackRole,
+                status: isOwnerEmail ? 'Active' : cachedProfile?.status || 'Pending',
+              });
         resolvedInitialProfile = fallbackProfile;
+        saveCachedUserProfile(fallbackProfile);
         setProfile((prev) => prev || fallbackProfile);
-        setAuthError(
-          err instanceof Error ? err.message : 'Unable to initialize your profile. Please retry.'
-        );
+        if (isFirestoreQuotaError(err)) {
+          console.warn('[Heinfinity Auth] Firestore quota reached during profile read; using cached profile.');
+          setAuthError(null);
+        } else {
+          console.warn('[Heinfinity Auth] Profile bootstrap/read warning:', err);
+          setAuthError(
+            err instanceof Error ? err.message : 'Unable to initialize your profile. Please retry.'
+          );
+        }
       }
 
       if (currentAuthUid !== fbUser.uid) return;
@@ -627,7 +681,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               isOwnerEmail && (raw.role !== 'owner' || raw.status !== 'Active')
                 ? { ...raw, role: 'owner', status: 'Active' }
                 : raw;
-            setProfile(p);
+            saveCachedUserProfile(p);
+            setProfile((prev) => {
+              if (
+                prev &&
+                prev.uid === p.uid &&
+                prev.role === p.role &&
+                prev.status === p.status &&
+                prev.displayName === p.displayName &&
+                prev.language === p.language &&
+                prev.timeZone === p.timeZone &&
+                prev.updatedAt === p.updatedAt
+              ) {
+                return prev;
+              }
+              return p;
+            });
 
             // Load admin security settings ONLY if owner/admin
             if ((p.role === 'owner' || p.role === 'admin') && !unsubSec) {
@@ -644,12 +713,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               );
             }
           } else if (resolvedInitialProfile) {
-            setProfile(resolvedInitialProfile);
+            setProfile((prev) => prev || resolvedInitialProfile);
           }
           setLoading(false);
         },
         (error) => {
-          console.error(`[Heinfinity Auth] Live profile listener error on users/${fbUser.uid}:`, error);
+          console.warn(`[Heinfinity Auth] Live profile listener warning on users/${fbUser.uid}:`, error);
           if (resolvedInitialProfile) {
             setProfile((prev) => prev || resolvedInitialProfile);
           }
@@ -1001,47 +1070,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [effectiveProfile?.displayName, effectiveProfile?.uid, isDemoSandbox, profile]
   );
 
-  // Automatic one-time Firestore seeding on first Owner sign-in (checks settings/seed first)
+  // Static starter bundle is already pre-loaded from /public/seed/ CSVs on mount;
+  // never trigger automatic 3,900-doc Firestore batch writes on page load (manual sync remains available in Content Studio).
   useEffect(() => {
     if (isDemoSandbox || !profile || profile.role !== 'owner') return;
     if (ownerAutoSeedTriggeredRef.current === profile.uid) return;
     ownerAutoSeedTriggeredRef.current = profile.uid;
-
-    let cancelled = false;
-    syncStarterBankToFirestore({
-      actor: { uid: profile.uid, displayName: profile.displayName || 'Teacher Hein' },
-      forceResync: false,
-      onProgress: (p) => {
-        if (!cancelled) setStarterSeedProgress(p);
-      },
-    })
-      .then((res) => {
-        if (cancelled) return;
-        setDemoData((prev) => mergeStarterBundleIntoDemo(prev, res.bundle));
-        setStarterBundleLoaded(true);
-        if (res.skippedAlreadySeeded) {
-          setStarterSeedProgress(null);
-        } else {
-          window.setTimeout(() => {
-            if (!cancelled) setStarterSeedProgress(null);
-          }, 5500);
-        }
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        console.error('Automatic starter bank sync failed:', err);
-        setStarterSeedProgress({
-          phase: 'error',
-          label: 'Automatic starter seed paused — you can retry in Content Studio.',
-          detail: err instanceof Error ? err.message : undefined,
-          completed: 0,
-          total: 1,
-        });
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    setStarterSeedProgress(null);
   }, [isDemoSandbox, profile]);
 
   return (

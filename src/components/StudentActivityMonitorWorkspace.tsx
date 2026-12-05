@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
+  limit,
   onSnapshot,
   query,
   where,
@@ -654,14 +655,15 @@ export const StudentActivityMonitorWorkspace: React.FC<
     if (!viewerUid || viewerUid.startsWith('demo_')) return;
 
     const presenceQuery = isOwnerOrAdmin
-      ? collection(db, 'presence')
-      : query(collection(db, 'presence'), where('teacherIds', 'array-contains', viewerUid));
+      ? query(collection(db, 'presence'), limit(200))
+      : query(collection(db, 'presence'), where('teacherIds', 'array-contains', viewerUid), limit(200));
 
     const eventsQuery = isOwnerOrAdmin
-      ? collection(db, 'activityEvents')
+      ? query(collection(db, 'activityEvents'), limit(250))
       : query(
           collection(db, 'activityEvents'),
-          where('teacherIds', 'array-contains', viewerUid)
+          where('teacherIds', 'array-contains', viewerUid),
+          limit(250)
         );
 
     const unsubPresence = onSnapshot(

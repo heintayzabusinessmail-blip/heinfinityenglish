@@ -983,12 +983,27 @@ export function evaluatePracticeReleaseForClass(params: {
 // Firestore Auto-Seed & Safe Re-Sync (max 400 writes per batch)
 // ==========================================
 
+const LOCAL_STARTER_SEED_KEY = 'heinfinity_starter_seed_complete_v1';
+
 export async function getFirestoreSeedStatus(): Promise<SeedStatusDoc | null> {
   try {
     const snap = await getDoc(doc(db, 'settings', 'seed'));
-    return snap.exists() ? (snap.data() as SeedStatusDoc) : null;
-  } catch {
+    if (snap.exists()) {
+      const data = snap.data() as SeedStatusDoc;
+      if (isStarterSeedComplete(data)) {
+        try {
+          localStorage.setItem(LOCAL_STARTER_SEED_KEY, String(STARTER_SEED_VERSION));
+        } catch {
+          // ignore
+        }
+      }
+      return data;
+    }
     return null;
+  } catch (err) {
+    // CRITICAL: When daily read quota is exceeded or offline, do NOT return null (which would trigger 3,900 writes
+    // that then fail in firestore.rules with "Missing or insufficient permissions" because rule get(/users/uid) cannot read!)
+    throw err;
   }
 }
 
@@ -1021,7 +1036,7 @@ async function commitSingleSliceWithFallback(slice: BatchWriteOp[]): Promise<voi
   } catch (err) {
     if (slice.length <= 1) {
       const op = slice[0];
-      console.error(`Starter seed write failed on ${op.col}/${op.id}:`, err);
+      console.warn(`Starter seed write skipped/failed on ${op.col}/${op.id}:`, err);
       throw err;
     }
     // Split into smaller sub-batches if a batch hits a Firestore rule evaluation or payload limit
@@ -1083,8 +1098,34 @@ export async function syncStarterBankToFirestore(params: {
   });
 
   if (!forceResync && !customCsvTexts) {
-    const status = await getFirestoreSeedStatus();
-    if (isStarterSeedComplete(status)) {
+    try {
+      if (localStorage.getItem(LOCAL_STARTER_SEED_KEY) === String(STARTER_SEED_VERSION)) {
+        const bundle = await loadStaticStarterBundle(actor);
+        return {
+          skippedAlreadySeeded: true,
+          bundle,
+          writtenCount: 0,
+          preservedOwnerEdits: 0,
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    try {
+      const status = await getFirestoreSeedStatus();
+      if (isStarterSeedComplete(status)) {
+        const bundle = await loadStaticStarterBundle(actor);
+        return {
+          skippedAlreadySeeded: true,
+          bundle,
+          writtenCount: 0,
+          preservedOwnerEdits: 0,
+        };
+      }
+    } catch {
+      // If reading settings/seed fails (e.g. daily read quota reached), use the local static bundle
+      // and do NOT attempt 3,900 writes (which would fail in firestore.rules with "Missing or insufficient permissions").
       const bundle = await loadStaticStarterBundle(actor);
       return {
         skippedAlreadySeeded: true,

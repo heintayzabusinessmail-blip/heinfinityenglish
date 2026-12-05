@@ -313,7 +313,7 @@ export const LandingPage: React.FC = () => {
         }
       },
       (err) => {
-        console.error('[LandingPage] Failed to load websiteCourses from Firestore:', err);
+        console.warn('[LandingPage] Using cached/default websiteCourses (Firestore unavailable or quota reached):', err);
         const cached = getCachedWebsiteCourses().filter(
           (c) => c.visible && c.status === 'published'
         );
