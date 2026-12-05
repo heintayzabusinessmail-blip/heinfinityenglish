@@ -72,6 +72,7 @@ import {
   GoogleShareCheckResult,
   isGoogleDriveOrSlidesUrl,
 } from '../utils/myanmar';
+import { getCanonicalEmpowerUnitTitle } from '../utils/levelTemplateEngine';
 
 /**
  * Safe rich-text renderer using pure React elements (zero dangerouslySetInnerHTML).
@@ -2021,6 +2022,7 @@ interface LessonBlockStudentViewProps {
   allowedDomains?: string[];
   deviceFrame?: 'desktop' | 'phone';
   isPreview?: boolean;
+  hideHeader?: boolean;
   existingSubmissions?: Submission[];
   onLaunchQuiz?: (quiz: Quiz) => void;
   onPracticeProgress?: (payload: PracticeUnitMessage) => Promise<UnitProgress | null>;
@@ -2046,6 +2048,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
   allowedDomains = [],
   deviceFrame = 'desktop',
   isPreview = false,
+  hideHeader = false,
   existingSubmissions = [],
   onLaunchQuiz,
   onPracticeProgress,
@@ -2178,21 +2181,30 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
       ? 'max-w-[390px] mx-auto rounded-[28px] border-2 border-[#DECFC9] dark:border-[#3A3236] bg-[#FCF8F7] dark:bg-[#151214] p-4 shadow-lg'
       : 'w-full space-y-5';
 
+  const canonicalUnitDisplay =
+    lesson.unitTitle ||
+    getCanonicalEmpowerUnitTitle(lesson.levelId, lesson.unitNumber || 1, lesson.lessonCode);
+  const realSkillTag =
+    lesson.skill && lesson.skill.trim().toLowerCase() !== 'mixed' ? lesson.skill.trim() : '';
+
   return (
     <div className={containerClass}>
-      <div className="space-y-1 pb-4 border-b border-[#EFE5E3] dark:border-[#2E272B]">
-        <div className="text-xs text-[#6E6468] dark:text-[#A99EA2]">
-          {lesson.lessonCode ? `${lesson.lessonCode} · ` : ''}
-          {lesson.levelId} · Unit {lesson.unitNumber} · {lesson.skill}
-          {lesson.dueAt ? ` · Due ${lesson.dueAt.replace('T', ' ')} MMT` : ''}
+      {!hideHeader && (
+        <div className="space-y-1 pb-4 border-b border-[#EFE5E3] dark:border-[#2E272B]">
+          <div className="text-xs text-[#6E6468] dark:text-[#A99EA2]">
+            {lesson.lessonCode ? `${lesson.lessonCode} · ` : ''}
+            {lesson.levelId} · {canonicalUnitDisplay}
+            {realSkillTag ? ` · ${realSkillTag}` : ''}
+            {lesson.dueAt ? ` · Due ${lesson.dueAt.replace('T', ' ')} MMT` : ''}
+          </div>
+          <h2 className="text-xl sm:text-2xl font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+            {lesson.title}
+          </h2>
+          {lesson.summary && (
+            <p className="text-sm text-[#6E6468] dark:text-[#A99EA2]">{lesson.summary}</p>
+          )}
         </div>
-        <h2 className="text-xl sm:text-2xl font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-          {lesson.title}
-        </h2>
-        {lesson.summary && (
-          <p className="text-sm text-[#6E6468] dark:text-[#A99EA2]">{lesson.summary}</p>
-        )}
-      </div>
+      )}
 
       {practiceSavedBanner && (
         <div className="mt-3 px-3.5 py-2.5 rounded-xl bg-[#EEF7F1] border border-[#2E8B57]/30 text-xs font-medium text-[#1E633D] flex items-center gap-2">

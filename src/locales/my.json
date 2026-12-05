@@ -429,7 +429,11 @@
     "todaysLessonMaterials": "ယနေ့ သင်ခန်းစာဖိုင်များ",
     "nextLessonMaterials": "လာမည့် သင်ခန်းစာဖိုင်များ",
     "openFullLesson": "သင်ခန်းစာ အပြည့်အစုံ ဖွင့်မည်",
-    "classSelectorLabel": "အတန်း"
+    "classSelectorLabel": "အတန်း",
+    "todaysLiveClass": "ယနေ့ တိုက်ရိုက်အတန်း",
+    "yourNextLiveClass": "သင်၏ နောက်တိုက်ရိုက်အတန်း",
+    "morePracticeFromUnit": "Unit {{unit}} မှ အခြားလေ့ကျင့်ခန်းများ",
+    "upcomingNextLesson": "လာမည့် · နောက်သင်ခန်းစာ"
   },
   "quiz": {
     "start": "စတင်မည်",

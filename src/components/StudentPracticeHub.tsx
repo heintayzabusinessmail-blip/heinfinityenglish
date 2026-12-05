@@ -52,6 +52,7 @@ import {
 } from '../utils/levelTemplateEngine';
 import { evaluatePracticeReleaseForClass } from '../services/starterSeedService';
 import { DEFAULT_SCHOOL_TIMEZONE, formatDeadlineInTimeZone } from '../utils/worldTime';
+import { deduplicatePracticeQuizzes } from '../utils/sessionLessonResolver';
 
 interface StudentPracticeHubProps {
   studentId: string;
@@ -99,8 +100,8 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
   levels,
   units,
   lessonItems = [],
-  quizzes,
-  attempts,
+  quizzes: rawQuizzes,
+  attempts: rawAttempts,
   unitProgress,
   submissions,
   masteryDoc,
@@ -113,6 +114,16 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
   onOpenResults,
 }) => {
   const { t } = useTranslation();
+  const dedupedQuizzes = useMemo(() => deduplicatePracticeQuizzes(rawQuizzes), [rawQuizzes]);
+  const quizzes = dedupedQuizzes.quizzes;
+  const attempts = useMemo(
+    () =>
+      rawAttempts.map((a) => {
+        const canonicalId = dedupedQuizzes.aliasToCanonicalId[a.quizId];
+        return canonicalId && canonicalId !== a.quizId ? { ...a, quizId: canonicalId } : a;
+      }),
+    [rawAttempts, dedupedQuizzes.aliasToCanonicalId]
+  );
   // Enforce strict level lock: enrolled students ONLY see levels in their activeLevelIds (enrolledLevelIds)
   const primaryClassLevelId = activeCohort?.levelId || activeLevelId || 'B2';
 

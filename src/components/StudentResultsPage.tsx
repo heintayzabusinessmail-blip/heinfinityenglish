@@ -37,6 +37,11 @@ import {
   QuizSpeakingStatusInfo,
   resolveSpeakingStatusForQuiz,
 } from '../utils/quizEngine';
+import {
+  compareEmpowerLessonCodes,
+  getCanonicalEmpowerUnitTitle,
+} from '../utils/levelTemplateEngine';
+import { deduplicatePracticeQuizzes } from '../utils/sessionLessonResolver';
 
 interface StudentResultsPageProps {
   studentId: string;
@@ -86,15 +91,28 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
   levelId,
   levels,
   units = [],
-  quizzes,
+  quizzes: rawQuizzes,
   questionBank = [],
-  attempts,
+  attempts: rawAttempts,
   unitProgress,
   submissions,
   masteryDoc,
   onStartQuiz,
 }) => {
   const [showReportModal, setShowReportModal] = useState(false);
+
+  const dedupedQuizzes = useMemo(() => deduplicatePracticeQuizzes(rawQuizzes), [rawQuizzes]);
+  const quizzes = dedupedQuizzes.quizzes;
+  const attempts = useMemo(
+    () =>
+      rawAttempts.map((a) => {
+        const canonicalId = dedupedQuizzes.aliasToCanonicalId[a.quizId];
+        if (!canonicalId || canonicalId === a.quizId) return a;
+        const kept = quizzes.find((q) => q.id === canonicalId);
+        return { ...a, quizId: canonicalId, quizTitle: kept?.title || a.quizTitle };
+      }),
+    [rawAttempts, dedupedQuizzes.aliasToCanonicalId, quizzes]
+  );
 
   const currentLevel = useMemo(
     () => levels.find((l) => isSameLevel(l.id, levelId)) || levels[0],
@@ -167,7 +185,14 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
           isSameLevel(q.levelId, levelId) &&
           (q.practiceKind === 'lesson_practice' || Boolean(q.lessonCode))
       )
-      .sort((a, b) => (a.lessonCode || a.id).localeCompare(b.lessonCode || b.id));
+      .sort((a, b) =>
+        compareEmpowerLessonCodes(
+          a.lessonCode || a.id,
+          b.lessonCode || b.id,
+          a.unitNumber,
+          b.unitNumber
+        )
+      );
 
     const unitMap = new Map<
       number,
@@ -187,10 +212,16 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
     for (const qz of levelLessonSets) {
       const uNum = Math.max(0, Number(qz.unitNumber) || 0);
       if (!unitMap.has(uNum)) {
+        const canonicalTitle =
+          uNum === 0
+            ? 'Welcome'
+            : getCanonicalEmpowerUnitTitle(levelId, uNum, qz.lessonCode)
+                .replace(/^Unit\s+\d+\s*[·:—-]\s*/i, '')
+                .trim();
         const uDoc = units.find((u) => isSameLevel(u.levelId, levelId) && u.unitNumber === uNum);
         unitMap.set(uNum, {
           unitNumber: uNum,
-          unitTitle: uDoc?.title || (uNum === 0 ? 'Welcome' : `Unit ${uNum}`),
+          unitTitle: canonicalTitle || uDoc?.title || (uNum === 0 ? 'Welcome' : `Unit ${uNum}`),
           lessons: [],
         });
       }

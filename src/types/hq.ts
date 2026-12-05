@@ -342,6 +342,7 @@ export interface ClassSession {
   practiceReleaseMode?: 'follow_schedule' | 'follow_session_date' | 'open_now' | 'hidden';
   meetingUrl?: string;
   lessonNotes?: string;
+  manuallyAssigned?: boolean;
   attendanceConfirmed?: boolean;
   status: 'Scheduled' | 'Live' | 'Completed' | 'Cancelled';
 }

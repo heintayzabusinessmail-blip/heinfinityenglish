@@ -22,6 +22,10 @@ import {
   normalizeUtcIsoString,
 } from '../utils/worldTime';
 import {
+  deduplicatePracticeQuizzes,
+  extractCanonicalLessonCode,
+} from '../utils/sessionLessonResolver';
+import {
   Announcement,
   AppNotification,
   AttendanceRecord,
@@ -6429,10 +6433,12 @@ export async function assignLessonOrTopicToSession(params: {
     lessonCode,
     lessonLevelId,
     lessonTitle,
+    unitNumber: matched?.unitNumber || session.unitNumber,
     practiceSetId,
     studioLessonId,
     sessionKind,
     practiceReleaseMode,
+    manuallyAssigned: true,
   };
   if (!lessonCode) delete rawSession.lessonCode;
   if (!lessonLevelId) delete rawSession.lessonLevelId;
@@ -9857,5 +9863,383 @@ export async function updateStudentPracticeLevels(params: {
     throw error;
   }
 }
+
+export interface DuplicatePracticeQuizEntry {
+  id: string;
+  title: string;
+  questionCount: number;
+  attemptsToMove: number;
+  submissionsToMove: number;
+}
+
+export interface DuplicatePracticeMergeGroup {
+  levelId: string;
+  lessonCode: string;
+  keptQuizId: string;
+  keptQuizTitle: string;
+  keptQuestionCount: number;
+  duplicateQuizzes: DuplicatePracticeQuizEntry[];
+}
+
+export interface DuplicateClassLessonBlockEntry {
+  classLessonId: string;
+  classId: string;
+  className: string;
+  lessonCode: string;
+  duplicateBlockCount: number;
+}
+
+export interface DuplicateLessonItemQuizEntry {
+  lessonItemId: string;
+  classId: string;
+  lessonCode: string;
+  title: string;
+  canonicalQuizId: string;
+}
+
+export interface DuplicatePracticeScanReport {
+  scannedAt: string;
+  totalQuizzesScanned: number;
+  duplicateQuizGroups: DuplicatePracticeMergeGroup[];
+  duplicateClassLessonBlocks: DuplicateClassLessonBlockEntry[];
+  duplicateLessonItems: DuplicateLessonItemQuizEntry[];
+  totalDuplicateQuizzes: number;
+  totalAttemptsToMigrate: number;
+  totalSubmissionsToMigrate: number;
+}
+
+/**
+ * Preview-only scan for duplicate lesson practice sets across quizzes, classLessons, and lessonItems.
+ * Selects the canonical seed set (`${lessonCode}-PRAC`) as the kept set and counts every student
+ * attempt & submission that will be safely migrated without losing any student results.
+ */
+export async function scanDuplicatePracticeSets(): Promise<DuplicatePracticeScanReport> {
+  const [quizzesSnap, attemptsSnap, submissionsSnap, classLessonsSnap, lessonItemsSnap] =
+    await Promise.all([
+      getDocs(collection(db, 'quizzes')),
+      getDocs(collection(db, 'quizAttempts')),
+      getDocs(collection(db, 'submissions')),
+      getDocs(collection(db, 'classLessons')),
+      getDocs(collection(db, 'lessonItems')),
+    ]);
+
+  const allQuizzes = quizzesSnap.docs.map((d) => ({ ...(d.data() as Quiz), id: d.id }));
+  const allAttempts = attemptsSnap.docs.map((d) => ({ ...(d.data() as QuizAttempt), id: d.id }));
+  const allSubmissions = submissionsSnap.docs.map((d) => ({
+    ...(d.data() as Submission),
+    id: d.id,
+  }));
+  const allClassLessons = classLessonsSnap.docs.map((d) => ({
+    ...(d.data() as ClassLessonDoc),
+    id: d.id,
+  }));
+  const allLessonItems = lessonItemsSnap.docs.map((d) => ({
+    ...(d.data() as LessonItem),
+    id: d.id,
+  }));
+
+  const deduped = deduplicatePracticeQuizzes(allQuizzes);
+  const quizById = new Map(allQuizzes.map((q) => [q.id, q]));
+
+  const attemptsCountByQuizId = new Map<string, number>();
+  for (const a of allAttempts) {
+    attemptsCountByQuizId.set(a.quizId, (attemptsCountByQuizId.get(a.quizId) || 0) + 1);
+  }
+  const submissionsCountByQuizId = new Map<string, number>();
+  for (const s of allSubmissions) {
+    if (s.quizId) {
+      submissionsCountByQuizId.set(s.quizId, (submissionsCountByQuizId.get(s.quizId) || 0) + 1);
+    }
+  }
+
+  const duplicateQuizGroups: DuplicatePracticeMergeGroup[] = [];
+  let totalDuplicateQuizzes = 0;
+  let totalAttemptsToMigrate = 0;
+  let totalSubmissionsToMigrate = 0;
+
+  for (const [keptId, allIds] of Object.entries(deduped.canonicalToAllIds)) {
+    const dupIds = allIds.filter((id) => id !== keptId);
+    if (dupIds.length === 0) continue;
+    const keptQuiz = quizById.get(keptId);
+    if (!keptQuiz) continue;
+    const lessonCode =
+      extractCanonicalLessonCode(keptQuiz.lessonCode || keptQuiz.practiceCode || keptQuiz.id) ||
+      keptQuiz.lessonCode ||
+      keptId;
+
+    const duplicateQuizzes: DuplicatePracticeQuizEntry[] = dupIds
+      .map((did) => {
+        const dq = quizById.get(did);
+        if (!dq) return null;
+        const attemptsToMove = attemptsCountByQuizId.get(did) || 0;
+        const submissionsToMove = submissionsCountByQuizId.get(did) || 0;
+        totalAttemptsToMigrate += attemptsToMove;
+        totalSubmissionsToMigrate += submissionsToMove;
+        return {
+          id: dq.id,
+          title: dq.title,
+          questionCount: dq.questions?.length || 0,
+          attemptsToMove,
+          submissionsToMove,
+        };
+      })
+      .filter((x): x is DuplicatePracticeQuizEntry => Boolean(x));
+
+    if (duplicateQuizzes.length > 0) {
+      totalDuplicateQuizzes += duplicateQuizzes.length;
+      duplicateQuizGroups.push({
+        levelId: keptQuiz.levelId,
+        lessonCode,
+        keptQuizId: keptQuiz.id,
+        keptQuizTitle: keptQuiz.title,
+        keptQuestionCount: keptQuiz.questions?.length || 0,
+        duplicateQuizzes,
+      });
+    }
+  }
+
+  // Detect classLessons with duplicate quiz blocks for the same lessonCode / canonical quizId
+  const duplicateClassLessonBlocks: DuplicateClassLessonBlockEntry[] = [];
+  for (const cl of allClassLessons) {
+    const blocks = cl.blocks || [];
+    const seenQuizKeys = new Set<string>();
+    let dupCount = 0;
+    for (const blk of blocks) {
+      if (blk.type !== 'quiz' && blk.type !== 'quiz_embed') continue;
+      const code = extractCanonicalLessonCode(blk.quizId || blk.url || blk.title || cl.lessonCode);
+      const rawQid = blk.quizId || (code ? `${code}-PRAC` : '');
+      const canonical = (deduped.aliasToCanonicalId[rawQid] || rawQid || code).toUpperCase();
+      if (!canonical) continue;
+      if (seenQuizKeys.has(canonical)) {
+        dupCount += 1;
+      } else {
+        seenQuizKeys.add(canonical);
+      }
+    }
+    if (dupCount > 0) {
+      duplicateClassLessonBlocks.push({
+        classLessonId: cl.id,
+        classId: cl.classId,
+        className: cl.className || cl.classId,
+        lessonCode: cl.lessonCode || '',
+        duplicateBlockCount: dupCount,
+      });
+    }
+  }
+
+  // Detect redundant published quiz lessonItems duplicating a canonical seed quiz
+  const canonicalQuizByLessonCode = new Map<string, Quiz>();
+  for (const q of deduped.quizzes) {
+    const code = extractCanonicalLessonCode(q.lessonCode || q.practiceCode || q.id);
+    if (code) canonicalQuizByLessonCode.set(code, q);
+  }
+  const duplicateLessonItems: DuplicateLessonItemQuizEntry[] = [];
+  for (const li of allLessonItems) {
+    if (li.published === false) continue;
+    if (li.type !== 'Quiz' && li.type !== 'Progress test') continue;
+    const code = extractCanonicalLessonCode(li.lessonCode || li.practiceSetId || li.url || li.title);
+    if (!code) continue;
+    const canonical = canonicalQuizByLessonCode.get(code);
+    if (!canonical) continue;
+    const liTarget = (li.practiceSetId || '').trim();
+    const isPointingToDuplicateOrMissing =
+      !liTarget ||
+      liTarget !== canonical.id ||
+      allLessonItems.filter(
+        (other) =>
+          other.published !== false &&
+          (other.type === 'Quiz' || other.type === 'Progress test') &&
+          other.classId === li.classId &&
+          extractCanonicalLessonCode(other.lessonCode || other.practiceSetId || other.url || other.title) ===
+            code
+      ).length > 1;
+    if (isPointingToDuplicateOrMissing) {
+      duplicateLessonItems.push({
+        lessonItemId: li.id,
+        classId: li.classId || '',
+        lessonCode: code,
+        title: li.title,
+        canonicalQuizId: canonical.id,
+      });
+    }
+  }
+
+  return {
+    scannedAt: new Date().toISOString(),
+    totalQuizzesScanned: allQuizzes.length,
+    duplicateQuizGroups: duplicateQuizGroups.sort((a, b) =>
+      a.lessonCode.localeCompare(b.lessonCode)
+    ),
+    duplicateClassLessonBlocks,
+    duplicateLessonItems,
+    totalDuplicateQuizzes,
+    totalAttemptsToMigrate,
+    totalSubmissionsToMigrate,
+  };
+}
+
+/**
+ * Safely merges duplicate practice sets into their canonical seed set (`${lessonCode}-PRAC`):
+ * - Migrates ALL quizAttempts and submissions to the kept set (ZERO results lost)
+ * - Repoints sessions & lessonItems to the kept set
+ * - Removes duplicate quiz blocks in classLessons (keeps slides/audio/PDFs untouched)
+ * - Moves duplicate quiz documents to Trash (restorable for 30 days)
+ */
+export async function mergeDuplicatePracticeSets(
+  report: DuplicatePracticeScanReport,
+  actor: { uid: string; email: string; role: string }
+): Promise<{
+  mergedQuizzesCount: number;
+  migratedAttemptsCount: number;
+  migratedSubmissionsCount: number;
+  cleanedClassLessonsCount: number;
+  updatedLessonItemsCount: number;
+}> {
+  const nowIso = new Date().toISOString();
+  const expiresIso = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  let mergedQuizzesCount = 0;
+  let migratedAttemptsCount = 0;
+  let migratedSubmissionsCount = 0;
+  let cleanedClassLessonsCount = 0;
+  let updatedLessonItemsCount = 0;
+
+  const dupToKept = new Map<string, { keptId: string; keptTitle: string }>();
+  for (const grp of report.duplicateQuizGroups) {
+    for (const dq of grp.duplicateQuizzes) {
+      dupToKept.set(dq.id, { keptId: grp.keptQuizId, keptTitle: grp.keptQuizTitle });
+    }
+  }
+
+  if (dupToKept.size > 0) {
+    const [attemptsSnap, submissionsSnap, sessionsSnap, quizzesSnap] = await Promise.all([
+      getDocs(collection(db, 'quizAttempts')),
+      getDocs(collection(db, 'submissions')),
+      getDocs(collection(db, 'sessions')),
+      getDocs(collection(db, 'quizzes')),
+    ]);
+
+    // 1. Migrate quizAttempts
+    for (const d of attemptsSnap.docs) {
+      const data = d.data() as QuizAttempt;
+      const target = dupToKept.get(data.quizId);
+      if (!target) continue;
+      await updateDoc(doc(db, 'quizAttempts', d.id), {
+        quizId: target.keptId,
+        quizTitle: target.keptTitle,
+      });
+      migratedAttemptsCount += 1;
+    }
+
+    // 2. Migrate submissions
+    for (const d of submissionsSnap.docs) {
+      const data = d.data() as Submission;
+      if (!data.quizId) continue;
+      const target = dupToKept.get(data.quizId);
+      if (!target) continue;
+      await updateDoc(doc(db, 'submissions', d.id), {
+        quizId: target.keptId,
+      });
+      migratedSubmissionsCount += 1;
+    }
+
+    // 3. Repoint sessions.practiceSetId
+    for (const d of sessionsSnap.docs) {
+      const data = d.data() as ClassSession;
+      if (!data.practiceSetId) continue;
+      const target = dupToKept.get(data.practiceSetId);
+      if (!target) continue;
+      await updateDoc(doc(db, 'sessions', d.id), {
+        practiceSetId: target.keptId,
+        updatedAt: nowIso,
+      });
+    }
+
+    // 4. Move duplicate quiz docs to Trash (30-day restore) and delete duplicates
+    const quizMap = new Map(quizzesSnap.docs.map((d) => [d.id, d.data() as Quiz]));
+    for (const [dupId, target] of dupToKept.entries()) {
+      const orig = quizMap.get(dupId);
+      if (!orig) continue;
+      const trashId = makeId('trash');
+      await setDoc(doc(db, 'trash', trashId), {
+        id: trashId,
+        sourceCollection: 'quizzes',
+        originalId: dupId,
+        title: `${orig.title} (merged into ${target.keptId})`,
+        payload: orig,
+        deletedByUid: actor.uid,
+        deletedByEmail: actor.email,
+        deletedAt: nowIso,
+        expiresAt: expiresIso,
+      });
+      await deleteDoc(doc(db, 'quizzes', dupId));
+      mergedQuizzesCount += 1;
+    }
+  }
+
+  // 5. Deduplicate quiz blocks inside classLessons (never touching slides/audio/PDFs/notes)
+  for (const entry of report.duplicateClassLessonBlocks) {
+    const snap = await getDoc(doc(db, 'classLessons', entry.classLessonId));
+    if (!snap.exists()) continue;
+    const cl = snap.data() as ClassLessonDoc;
+    const seen = new Set<string>();
+    const cleanedBlocks: LessonBlock[] = [];
+    for (const blk of cl.blocks || []) {
+      if (blk.type !== 'quiz' && blk.type !== 'quiz_embed') {
+        cleanedBlocks.push(blk);
+        continue;
+      }
+      const code = extractCanonicalLessonCode(blk.quizId || blk.url || blk.title || cl.lessonCode);
+      const rawQid = blk.quizId || (code ? `${code}-PRAC` : '');
+      const remapped = dupToKept.get(rawQid)?.keptId || rawQid || (code ? `${code}-PRAC` : '');
+      const key = (remapped || code).toUpperCase();
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      cleanedBlocks.push(
+        remapped ? { ...blk, quizId: remapped } : blk
+      );
+    }
+    await updateDoc(doc(db, 'classLessons', entry.classLessonId), {
+      blocks: cleanedBlocks,
+      updatedAt: nowIso,
+    });
+    cleanedClassLessonsCount += 1;
+  }
+
+  // 6. Standardize redundant quiz lessonItems so they point cleanly to canonicalQuizId (or hide exact duplicates)
+  const seenItemKeys = new Set<string>();
+  for (const item of report.duplicateLessonItems) {
+    const key = `${item.classId}::${item.lessonCode}`;
+    if (seenItemKeys.has(key)) {
+      await updateDoc(doc(db, 'lessonItems', item.lessonItemId), {
+        published: false,
+        practiceSetId: item.canonicalQuizId,
+      });
+    } else {
+      seenItemKeys.add(key);
+      await updateDoc(doc(db, 'lessonItems', item.lessonItemId), {
+        practiceSetId: item.canonicalQuizId,
+      });
+    }
+    updatedLessonItemsCount += 1;
+  }
+
+  await writeAuditLog(
+    actor,
+    'MERGE_DUPLICATE_PRACTICE_SETS',
+    'quizzes',
+    'bulk_merge',
+    'Duplicate Practice Sets',
+    `Merged ${mergedQuizzesCount} duplicate quiz(zes), migrated ${migratedAttemptsCount} attempt(s) & ${migratedSubmissionsCount} submission(s), deduplicated ${cleanedClassLessonsCount} classLesson(s) & ${updatedLessonItemsCount} lessonItem(s).`
+  ).catch(() => undefined);
+
+  return {
+    mergedQuizzesCount,
+    migratedAttemptsCount,
+    migratedSubmissionsCount,
+    cleanedClassLessonsCount,
+    updatedLessonItemsCount,
+  };
+}
+
 
 

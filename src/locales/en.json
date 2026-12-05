@@ -429,7 +429,11 @@
     "todaysLessonMaterials": "Today's lesson materials",
     "nextLessonMaterials": "Next lesson materials",
     "openFullLesson": "Open full lesson",
-    "classSelectorLabel": "Class"
+    "classSelectorLabel": "Class",
+    "todaysLiveClass": "Today's live class",
+    "yourNextLiveClass": "Your next live class",
+    "morePracticeFromUnit": "More practice from Unit {{unit}}",
+    "upcomingNextLesson": "Upcoming · Next lesson"
   },
   "quiz": {
     "start": "Start",

@@ -44,6 +44,8 @@ import {
   BarChart3,
   Presentation,
   Headphones,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
@@ -203,6 +205,13 @@ import {
   ParsedStarterBundle,
 } from '../services/starterSeedService';
 import { stripQuizKeysForStudent } from '../utils/b2BankLoader';
+import {
+  deduplicatePracticeQuizzes,
+  getHomeFocusAndUpcomingSessions,
+  getSessionLesson,
+  normalizeClassSessionsForStudent,
+  SessionLessonResolverContext,
+} from '../utils/sessionLessonResolver';
 
 type StudentTab =
   | 'guide'
@@ -442,6 +451,7 @@ export const StudentPortal: React.FC = () => {
     }
   });
   const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const [showMoreUnitPractice, setShowMoreUnitPractice] = useState<boolean>(false);
   const [activeStudioLessonContext, setActiveStudioLessonContext] = useState<{
     lesson: ContentLessonDoc;
     session?: ClassSession;
@@ -1532,10 +1542,9 @@ export const StudentPortal: React.FC = () => {
     };
   }, [classes, sessions, quizzes, useLocalDemo, demoData.quizzes]);
 
-  // Strict Level Lock: enrolled students receive published quizzes for their enrolled level(s)
-  // PLUS any cross-level practice sets explicitly assigned to their class/sessions by their teacher.
-  // Also seamlessly merges static starter bundle quizzes for the student's level(s) so all 10-question lesson practices & unit sets are always ready!
-  const levelLockedQuizzes = useMemo(() => {
+  // Strict Level Lock + Deduplication: ONE canonical practice set per lesson (preferring ${lessonCode}-PRAC),
+  // while preserving aliasToCanonicalId so student attempts on older duplicate IDs are NEVER lost.
+  const deduplicatedQuizResult = useMemo(() => {
     const byId = new Map<string, Quiz>();
     const assignedSetIds = new Set<string>();
     classes.forEach((c) => {
@@ -1569,8 +1578,25 @@ export const StudentPortal: React.FC = () => {
         : quizzes.filter((q) => myLevelIds.some((id) => isSameLevel(id, q.levelId)));
     base.forEach((q) => byId.set(q.id, q));
     classAssignedQuizzes.forEach((q) => byId.set(q.id, q));
-    return Array.from(byId.values());
+    return deduplicatePracticeQuizzes(Array.from(byId.values()));
   }, [starterBundle, quizzes, myLevelIds, classAssignedQuizzes, classes, sessions]);
+
+  const levelLockedQuizzes = deduplicatedQuizResult.quizzes;
+  const quizAliasToCanonicalId = deduplicatedQuizResult.aliasToCanonicalId;
+
+  // Remap attempts from any older duplicate quizId -> canonical kept quizId so NO student results are lost
+  const canonicalQuizAttempts = useMemo(() => {
+    return quizAttempts.map((a) => {
+      const canonicalId = quizAliasToCanonicalId[a.quizId];
+      if (!canonicalId || canonicalId === a.quizId) return a;
+      const canonicalQuiz = levelLockedQuizzes.find((q) => q.id === canonicalId);
+      return {
+        ...a,
+        quizId: canonicalId,
+        quizTitle: canonicalQuiz?.title || a.quizTitle,
+      };
+    });
+  }, [quizAttempts, quizAliasToCanonicalId, levelLockedQuizzes]);
 
   // Always synchronize selectedLevelId with activeClass.levelId when activeClass loads or changes,
   // or when selectedLevelId is not in myLevelIds!
@@ -1690,150 +1716,82 @@ export const StudentPortal: React.FC = () => {
 
   const todayMmt = getMyanmarTodayIso();
 
-  // 2. SESSION ORDER = EMPOWER ORDER (for classes with lessonPlanMode "empower_order"):
-  // Normalize class sessions so any Empower-ordered class strictly follows Unit 1: 1A, 1B, 1C, 1D -> Unit 2: 2A...
-  // and never mixes in lessons from another level.
+  // ONE shared session normalizer (honors Teacher manual overrides & Empower order, filters strictly by class level)
   const normalizedSessions = useMemo(() => {
-    if (sessions.length === 0) return [];
-    const cohortById = new Map<string, ClassCohort>(classes.map((c) => [c.id, c]));
-    const byClass = new Map<string, ClassSession[]>();
-    const unassignedSessions: ClassSession[] = [];
-
-    for (const s of sessions) {
-      const cohort = cohortById.get(s.classId);
-      if (cohort) {
-        // Strict level filter: ignore any session accidentally tagged with a different level code
-        const inferredCodeLvl = inferLevelFromLessonCode(s.lessonCode, cohort.levelId);
-        if (inferredCodeLvl && !isSameLevel(inferredCodeLvl, cohort.levelId)) {
-          continue;
-        }
-      }
-      if (!s.classId) {
-        unassignedSessions.push(s);
-        continue;
-      }
-      const list = byClass.get(s.classId) || [];
-      list.push(s);
-      byClass.set(s.classId, list);
-    }
-
-    const result: ClassSession[] = [...unassignedSessions];
-
-    for (const [cid, classSessList] of byClass.entries()) {
-      const cohort = cohortById.get(cid);
-      const activeList = classSessList
-        .filter((s) => s.status !== 'Cancelled')
-        .sort((a, b) => `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`));
-      const cancelledList = classSessList.filter((s) => s.status === 'Cancelled');
-
-      const isEmpowerOrderMode =
-        !cohort ||
-        (cohort.lessonPlanMode !== 'flexible' && cohort.lessonPlanMode !== 'no_lesson_link');
-
-      if (!isEmpowerOrderMode || !cohort) {
-        result.push(
-          ...activeList.map((s, idx) => ({ ...s, sessionNumber: idx + 1 })),
-          ...cancelledList
-        );
-        continue;
-      }
-
-      // Build canonical Empower lesson sequence for this class's level
-      const includeOptional = cohort.includeOptionalLessons ?? true;
-      const selectedSet =
-        cohort.selectedLessonCodes && cohort.selectedLessonCodes.length > 0
-          ? new Set(cohort.selectedLessonCodes.map((c) => c.toUpperCase()))
-          : null;
-
-      const structureItems = getStructureItemsForLevel(cohort.levelId, publishedStudioLessons)
-        .filter((item) => {
-          if (selectedSet) return selectedSet.has(item.lessonCode.toUpperCase());
-          if (!includeOptional && !item.countsAsClassDay) return false;
-          return true;
-        })
-        .sort((a, b) =>
-          compareEmpowerLessonCodes(
-            a.lessonCode,
-            b.lessonCode,
-            a.unitNumber,
-            b.unitNumber,
-            a.order,
-            b.order
-          )
-        );
-
-      // Also sort existing session lesson payloads by compareEmpowerLessonCodes as immediate synchronous fallback
-      const existingLessonPayloads = activeList
-        .filter((s) => Boolean(s.lessonCode))
-        .map((s) => ({
-          lessonCode: s.lessonCode!,
-          unitNumber: s.unitNumber || 1,
-          lessonTitle: s.lessonTitle || s.topic,
-          topic: s.topic,
-          practiceSetId: s.practiceSetId || s.lessonCode!,
-          studioLessonId: s.studioLessonId || s.lessonCode!,
-        }))
-        .sort((a, b) =>
-          compareEmpowerLessonCodes(a.lessonCode, b.lessonCode, a.unitNumber, b.unitNumber)
-        );
-
-      const reorderedActive = activeList.map((sess, idx) => {
-        const sessionNumber = idx + 1;
-        const structItem = structureItems[idx];
-        const fallbackPayload = existingLessonPayloads[idx];
-
-        if (structItem) {
-          const shortTitle = `${structItem.shortLessonCode}: ${structItem.lessonName}`;
-          return {
-            ...sess,
-            sessionNumber,
-            levelId: cohort.levelId,
-            lessonLevelId: cohort.levelId,
-            unitNumber: structItem.unitNumber,
-            lessonCode: structItem.lessonCode,
-            lessonTitle: shortTitle,
-            topic: `Unit ${structItem.unitNumber} · ${shortTitle}`,
-            practiceSetId: structItem.practiceSetId || structItem.lessonCode,
-            studioLessonId: structItem.lessonCode,
-          };
-        }
-
-        if (fallbackPayload) {
-          return {
-            ...sess,
-            sessionNumber,
-            levelId: cohort.levelId,
-            lessonLevelId: cohort.levelId,
-            unitNumber: fallbackPayload.unitNumber,
-            lessonCode: fallbackPayload.lessonCode,
-            lessonTitle: fallbackPayload.lessonTitle,
-            topic: fallbackPayload.topic,
-            practiceSetId: fallbackPayload.practiceSetId,
-            studioLessonId: fallbackPayload.studioLessonId,
-          };
-        }
-
-        return {
-          ...sess,
-          sessionNumber,
-          levelId: cohort.levelId,
-          lessonLevelId: cohort.levelId,
-        };
-      });
-
-      result.push(...reorderedActive, ...cancelledList);
-    }
-
-    return result;
+    void empowerStructureReady;
+    return normalizeClassSessionsForStudent({
+      sessions,
+      classes,
+      publishedStudioLessons,
+    });
   }, [sessions, classes, publishedStudioLessons, empowerStructureReady]);
 
-  const upcomingSessions = useMemo(() => {
-    return [...normalizedSessions]
-      .filter((s) => (s.status === 'Live' || s.status === 'Scheduled') && s.date >= todayMmt)
-      .sort((a, b) => `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`));
-  }, [normalizedSessions, todayMmt]);
+  // ONE shared context passed to getSessionLesson() across Home, Lessons, Schedule, Practice, and the live banner
+  const sessionResolverCtx: SessionLessonResolverContext = useMemo(
+    () => ({
+      sessions: normalizedSessions,
+      classes,
+      classLessonsDocs,
+      publishedStudioLessons,
+      lessonItems,
+      quizzes: levelLockedQuizzes,
+      quizAliasToCanonicalId,
+      targetStudentId,
+      completedLessonSet,
+      attendance,
+      quizAttempts: canonicalQuizAttempts,
+      recentlyUpdatedLessonKeys,
+      userTimeZone,
+      schoolTimeZone,
+    }),
+    [
+      normalizedSessions,
+      classes,
+      classLessonsDocs,
+      publishedStudioLessons,
+      lessonItems,
+      levelLockedQuizzes,
+      quizAliasToCanonicalId,
+      targetStudentId,
+      completedLessonSet,
+      attendance,
+      canonicalQuizAttempts,
+      recentlyUpdatedLessonKeys,
+      userTimeZone,
+      schoolTimeZone,
+    ]
+  );
 
-  const nextSession = upcomingSessions[0] || null;
+  // ONE shared resolver for Home focus (Today or auto-advanced Next; Done/ended NEVER appears as Today) & Upcoming
+  const homeSessions = useMemo(
+    () => getHomeFocusAndUpcomingSessions(activeClass?.id, sessionResolverCtx),
+    [activeClass?.id, sessionResolverCtx]
+  );
+
+  const focusResolved = homeSessions.todayOrNext;
+  const upcomingResolved = homeSessions.upcomingAfterFocus;
+  const nextSession = focusResolved?.session || null;
+
+  useEffect(() => {
+    setShowMoreUnitPractice(false);
+  }, [focusResolved?.session.id]);
+
+  // Enrich Schedule sessions via the exact same getSessionLesson() so Home, Lessons, and Schedule match 100%
+  const scheduleSessions = useMemo(() => {
+    return normalizedSessions.map((s) => {
+      if (s.status === 'Cancelled') return s;
+      const resolved = getSessionLesson(s.classId, s.id, sessionResolverCtx);
+      if (!resolved) return s;
+      return {
+        ...s,
+        sessionNumber: resolved.sessionNumber,
+        unitNumber: resolved.unitNumber,
+        lessonCode: resolved.lessonCode || s.lessonCode,
+        lessonTitle: resolved.title,
+        topic: resolved.displayTitle,
+      };
+    });
+  }, [normalizedSessions, sessionResolverCtx]);
 
   // Never include impossible future-dated attendance records in student KPIs or tables
   const pastAttendance = useMemo(
@@ -1901,19 +1859,24 @@ export const StudentPortal: React.FC = () => {
         ? Math.round(forLevel.reduce((sum, u) => sum + u.bestScorePct, 0) / forLevel.length)
         : 0;
     const avgFromAttempts =
-      quizAttempts.length > 0
-        ? Math.round(quizAttempts.reduce((sum, a) => sum + a.scorePct, 0) / quizAttempts.length)
+      canonicalQuizAttempts.length > 0
+        ? Math.round(
+            canonicalQuizAttempts.reduce((sum, a) => sum + a.scorePct, 0) /
+              canonicalQuizAttempts.length
+          )
         : 0;
     const avgBest = avgFromUnits || avgFromAttempts;
 
     if (plannedSessionsForClass.length > 0) {
-      const completedAttemptSetIds = new Set(quizAttempts.map((a) => a.quizId));
+      const completedAttemptSetIds = new Set(canonicalQuizAttempts.map((a) => a.quizId));
       const completedLessonCodes = new Set(
-        quizAttempts
+        canonicalQuizAttempts
           .map((a) => levelLockedQuizzes.find((q) => q.id === a.quizId)?.lessonCode)
           .filter(Boolean) as string[]
       );
       const completedPlannedCount = plannedSessionsForClass.filter((s) => {
+        if (s.lessonCode && completedLessonSet.has(s.lessonCode)) return true;
+        if (completedLessonSet.has(s.id)) return true;
         if (s.practiceSetId && completedAttemptSetIds.has(s.practiceSetId)) return true;
         if (s.lessonCode && completedLessonCodes.has(s.lessonCode)) return true;
         if (
@@ -1932,7 +1895,7 @@ export const StudentPortal: React.FC = () => {
         totalUnits: totalPlanned,
         pct,
         avgBest,
-        count: forLevel.length + quizAttempts.length,
+        count: forLevel.length + canonicalQuizAttempts.length,
       };
     }
 
@@ -1952,8 +1915,9 @@ export const StudentPortal: React.FC = () => {
     activeLevelId,
     levelUnits.length,
     plannedSessionsForClass,
-    quizAttempts,
+    canonicalQuizAttempts,
     levelLockedQuizzes,
+    completedLessonSet,
   ]);
 
   // Handle "Join class" -> automatic Present / Late attendance!
@@ -3106,13 +3070,20 @@ export const StudentPortal: React.FC = () => {
           </div>
         )}
 
-        {activeTab === 'lessons' &&
+        {(activeTab === 'lessons' || activeTab === 'overview') &&
           liveLessonUpdateBannerItem &&
           !dismissedLessonUpdateKeys.includes(liveLessonUpdateBannerItem.updateKey) &&
           Date.now() - liveLessonUpdateBannerItem.updatedAtMs <= 10 * 60 * 1000 &&
-          (!liveLessonUpdateBannerItem.classId ||
-            !activeClass ||
-            liveLessonUpdateBannerItem.classId === activeClass.id) &&
+          ((liveLessonUpdateBannerItem.classId &&
+            activeClass &&
+            liveLessonUpdateBannerItem.classId === activeClass.id) ||
+            (!liveLessonUpdateBannerItem.classId &&
+              Boolean(liveLessonUpdateBannerItem.lessonCode) &&
+              homeSessions.allResolved.some(
+                (r) =>
+                  r.lessonCode.toUpperCase() ===
+                  liveLessonUpdateBannerItem.lessonCode.toUpperCase()
+              ))) &&
           (!liveLessonUpdateBannerItem.levelId ||
             isSameLevel(
               liveLessonUpdateBannerItem.levelId,
@@ -3123,7 +3094,15 @@ export const StudentPortal: React.FC = () => {
                 <Sparkles className="w-4 h-4 shrink-0" />
                 <span>
                   {t('student.updatedJustNow') || 'Updated just now'}:{' '}
-                  {liveLessonUpdateBannerItem.title}
+                  {(() => {
+                    const targetCode = (liveLessonUpdateBannerItem.lessonCode || '').toUpperCase();
+                    const matched = targetCode
+                      ? homeSessions.allResolved.find(
+                          (r) => r.lessonCode.toUpperCase() === targetCode
+                        )
+                      : null;
+                    return matched ? matched.displayTitle : liveLessonUpdateBannerItem.title;
+                  })()}
                 </span>
               </div>
               <div className="flex items-center gap-3">
@@ -3133,14 +3112,31 @@ export const StudentPortal: React.FC = () => {
                     const targetCode = (liveLessonUpdateBannerItem.lessonCode || '').toUpperCase();
                     dismissLessonUpdateKey(liveLessonUpdateBannerItem.updateKey);
                     setLiveLessonUpdateBannerItem(null);
-                    if (targetCode) {
-                      const el = document.getElementById(`student-lesson-card-${targetCode}`);
-                      if (el) {
-                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        const openBtn = el.querySelector<HTMLButtonElement>('[data-open-lesson-btn="true"]');
-                        if (openBtn) {
-                          openBtn.click();
-                        }
+                    const matched = targetCode
+                      ? homeSessions.allResolved.find(
+                          (r) => r.lessonCode.toUpperCase() === targetCode
+                        )
+                      : null;
+                    if (matched) {
+                      setActiveStudioLessonContext({
+                        lesson: matched.lessonDoc,
+                        session: matched.session,
+                        classCohort: matched.cohort || activeClass,
+                      });
+                      if (activeTab !== 'lessons') {
+                        selectStudentTab('lessons');
+                      }
+                    } else {
+                      if (activeTab !== 'lessons') {
+                        selectStudentTab('lessons');
+                      }
+                      if (targetCode) {
+                        setTimeout(() => {
+                          const el = document.getElementById(`student-lesson-card-${targetCode}`);
+                          if (el) {
+                            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          }
+                        }, 150);
                       }
                     }
                   }}
@@ -3222,7 +3218,7 @@ export const StudentPortal: React.FC = () => {
             units={units}
             lessonItems={lessonItems}
             quizzes={levelLockedQuizzes}
-            attempts={quizAttempts}
+            attempts={canonicalQuizAttempts}
             unitProgress={unitProgress}
             submissions={submissions}
             masteryDoc={studentMasteryDoc}
@@ -3257,7 +3253,7 @@ export const StudentPortal: React.FC = () => {
             units={units}
             lessonItems={lessonItems}
             quizzes={levelLockedQuizzes}
-            attempts={quizAttempts}
+            attempts={canonicalQuizAttempts}
             unitProgress={unitProgress}
             submissions={submissions}
             masteryDoc={studentMasteryDoc}
@@ -3278,48 +3274,63 @@ export const StudentPortal: React.FC = () => {
           <div className="space-y-6">
             {/* Next Class + Progress Ring Grid */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-              {/* Next Class Card */}
+              {/* Next Class Card — powered by shared getSessionLesson() */}
               <div className="lg:col-span-8 hq-card p-6 flex flex-col justify-between gap-5">
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div>
                     <div className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
-                      Your next live class
+                      {focusResolved?.sessionStatus === 'Today'
+                        ? t('student.todaysLiveClass', "Today's live class")
+                        : t('student.yourNextLiveClass', 'Your next live class')}
                     </div>
                     <h2 className="text-xl sm:text-2xl font-semibold mt-1">
-                      {nextSession ? nextSession.className : 'No class scheduled yet'}
+                      {focusResolved
+                        ? focusResolved.cohort?.name || focusResolved.session.className
+                        : 'No class scheduled yet'}
                     </h2>
                   </div>
-                  {nextSession && <StatusChip label={nextSession.status} />}
+                  {focusResolved && (
+                    <StatusChip
+                      label={focusResolved.sessionStatus}
+                      tone={focusResolved.sessionStatus === 'Today' ? 'crimson' : 'gold'}
+                    />
+                  )}
                 </div>
 
-                {nextSession ? (
+                {focusResolved ? (
                   <>
                     <div className="space-y-2.5 text-sm">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-[#8A1F31] dark:text-[#E0596F]">
-                          {nextSession.topic}
+                        <span className="px-2 py-0.5 rounded-md bg-[#8A1F31] text-white text-xs font-bold tabular-nums">
+                          Session #{focusResolved.sessionNumber}
+                        </span>
+                        <span className="text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3]">
+                          {focusResolved.unitTitle}
                         </span>
                         <span className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
-                          · Level {nextSession.levelId}
+                          · Level {formatLevelDisplayCode(focusResolved.levelId)}
                         </span>
                       </div>
+                      <div className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                        {focusResolved.displayTitle}
+                      </div>
                       <SessionLocalTimeDisplay
-                        startAtUtc={nextSession.startAtUtc}
-                        endAtUtc={nextSession.endAtUtc}
-                        date={nextSession.date}
-                        startTimeMmt={nextSession.startTimeMmt}
-                        endTimeMmt={nextSession.endTimeMmt}
-                        sourceTimeZone={nextSession.createdInTimeZone || schoolTimeZone}
+                        startAtUtc={focusResolved.session.startAtUtc}
+                        endAtUtc={focusResolved.session.endAtUtc}
+                        date={focusResolved.session.date}
+                        startTimeMmt={focusResolved.session.startTimeMmt}
+                        endTimeMmt={focusResolved.session.endTimeMmt}
+                        sourceTimeZone={focusResolved.session.createdInTimeZone || schoolTimeZone}
                         targetTimeZone={userTimeZone}
                         schoolTimeZone={schoolTimeZone}
                         contextLabel="your time"
                         showReminders
                         showCalendarButtons
                         compactCalendar={false}
-                        eventUid={`sess-${nextSession.id}`}
-                        eventTitle={`${nextSession.className} — ${nextSession.topic}`}
-                        eventDescription={`Live class at Heinfinity English (${nextSession.levelId})`}
-                        eventLocation={nextSession.meetingUrl || 'Online'}
+                        eventUid={`sess-${focusResolved.session.id}`}
+                        eventTitle={`${focusResolved.cohort?.name || focusResolved.session.className} — ${focusResolved.displayTitle}`}
+                        eventDescription={`Live class at Heinfinity English (${formatLevelDisplayCode(focusResolved.levelId)})`}
+                        eventLocation={focusResolved.session.meetingUrl || 'Online'}
                       />
                     </div>
 
@@ -3328,7 +3339,7 @@ export const StudentPortal: React.FC = () => {
                         {!isGuardian && (
                           <button
                             type="button"
-                            onClick={() => handleJoinSession(nextSession)}
+                            onClick={() => handleJoinSession(focusResolved.session)}
                             className="hq-btn-primary"
                           >
                             <Video className="w-4 h-4" />
@@ -3437,7 +3448,7 @@ export const StudentPortal: React.FC = () => {
                   <div className="font-heading text-base font-semibold">
                     {progressSummary.isClassPlanned && activeClass
                       ? activeClass.name
-                      : `Level ${activeLevelId}`}{' '}
+                      : `Level ${formatLevelDisplayCode(activeLevelId)}`}{' '}
                     progress
                   </div>
                   <div className="text-xs text-[#6E6468] dark:text-[#A89CA0] tabular-nums mt-0.5">
@@ -3450,208 +3461,273 @@ export const StudentPortal: React.FC = () => {
               </div>
             </div>
 
-            {/* Today's / Next Lesson Materials Card (with embedded Google Slides + audio + PDFs + practice + homework) */}
-            {(() => {
-              const focusSession =
-                nextSession ||
-                [...sessions]
-                  .filter((s) => s.status !== 'Cancelled')
-                  .sort((a, b) => `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`))[0] ||
-                null;
-              if (!focusSession) return null;
-
-              const focusCohort = classes.find((c) => c.id === focusSession.classId);
-              const focusClassLesson =
-                classLessonsDocs.find(
-                  (cl) =>
-                    cl.classId === focusSession.classId &&
-                    (cl.sessionId === focusSession.id ||
-                      (focusSession.lessonCode &&
-                        cl.lessonCode &&
-                        cl.lessonCode.toUpperCase() === focusSession.lessonCode.toUpperCase()))
-                ) || null;
-              const focusMaster =
-                (focusSession.studioLessonId
-                  ? publishedStudioLessons.find((l) => l.id === focusSession.studioLessonId)
-                  : undefined) ||
-                (focusSession.lessonCode
-                  ? publishedStudioLessons.find(
-                      (l) =>
-                        l.lessonCode?.toUpperCase() === focusSession.lessonCode?.toUpperCase() ||
-                        l.id === sanitizeId(`studio_${focusSession.lessonCode}`)
-                    )
-                  : undefined) ||
-                null;
-              const focusItems = lessonItems.filter((li) => {
-                if (li.published === false) return false;
-                if (
-                  li.assignedStudentIds &&
-                  li.assignedStudentIds.length > 0 &&
-                  !li.assignedStudentIds.includes(targetStudentId)
-                ) {
-                  return false;
-                }
-                if (li.sessionId && li.sessionId === focusSession.id) return true;
-                if (focusSession.lessonCode && li.lessonCode && li.lessonCode.toUpperCase() === focusSession.lessonCode.toUpperCase()) return true;
-                if (li.classId === focusSession.classId && Number(li.unitNumber || 1) === Number(focusSession.unitNumber || 1)) return true;
-                return false;
-              });
-
-              const baseFocusBlocks: LessonBlock[] =
-                focusClassLesson && focusClassLesson.isCustomised
-                  ? [...(focusClassLesson.blocks || [])]
-                  : focusMaster && focusMaster.blocks.length > 0
-                    ? [...focusMaster.blocks]
-                    : focusClassLesson && focusClassLesson.blocks.length > 0
-                      ? [...focusClassLesson.blocks]
-                      : [];
-
-              const mergedFocusBlocks: LessonBlock[] = [...baseFocusBlocks];
-              const seenUrls = new Set(
-                mergedFocusBlocks.map((b) => (b.url || '').trim().toLowerCase()).filter(Boolean)
-              );
-              const seenSourceIds = new Set(
-                mergedFocusBlocks.map((b) => b.sourceItemId).filter(Boolean)
-              );
-
-              focusItems.forEach((li, idx) => {
-                const nUrl = (li.url || '').trim().toLowerCase();
-                if (seenSourceIds.has(li.id) || (nUrl && seenUrls.has(nUrl))) return;
-                if (nUrl) seenUrls.add(nUrl);
-                const mappedType: LessonBlock['type'] =
-                  li.type === 'Slides'
-                    ? 'slides'
-                    : li.type === 'Video'
-                      ? 'video'
-                      : li.type === 'PDF-worksheet'
-                        ? 'file'
-                        : li.type === 'Practice website'
-                          ? 'practice_website'
-                          : li.type === 'Homework'
-                            ? 'assignment'
-                            : 'quiz';
-                mergedFocusBlocks.push({
-                  id: `home_li_${li.id}_${idx}`,
-                  type: mappedType,
-                  title: li.title,
-                  url: li.url,
-                  caption: li.instructions || undefined,
-                  text: li.instructions || undefined,
-                  dueDateIso: li.dueDate || focusSession.date,
-                  visibilityWindow: 'always',
-                  assignTo: 'all_students',
-                });
-              });
-
-              const homeVisibleMediaBlocks = mergedFocusBlocks.filter((b) => {
-                if (b.type === 'teacher_note' || b.type === 'divider') return false;
-                const ev = evaluateBlockVisibilityForStudent({
-                  block: b,
-                  session: focusSession,
-                  studentUid: targetStudentId,
-                  studentTimeZone: userTimeZone,
-                });
-                return ev.visibleNow && ['slides', 'video', 'audio', 'file', 'pdf', 'practice_website', 'practice_embed', 'quiz', 'quiz_embed', 'assignment'].includes(b.type);
-              });
-
-              if (homeVisibleMediaBlocks.length === 0) return null;
-
-              const homeLessonDoc: ContentLessonDoc = normalizeLessonRecord<ContentLessonDoc>({
-                id: focusClassLesson?.id || focusMaster?.id || sanitizeId(`home_${focusSession.id}`),
-                nodeType: 'lesson',
-                levelId: focusSession.levelId || activeLevelId,
-                courseId: focusMaster?.courseId || '',
-                unitNumber: focusSession.unitNumber || focusClassLesson?.unitNumber || 1,
-                lessonCode: focusClassLesson?.lessonCode || focusMaster?.lessonCode || focusSession.lessonCode || '',
-                title: focusClassLesson?.title || focusMaster?.title || focusSession.lessonTitle || focusSession.topic,
-                summary: focusClassLesson?.summary || focusMaster?.summary || '',
-                skill: focusClassLesson?.skill || focusMaster?.skill || 'Mixed',
-                order: 1,
-                status: 'published',
-                blocks: homeVisibleMediaBlocks,
-                visibilityScope: 'chosen_classes',
-                assignedClassIds: [focusSession.classId],
-                assignedStudentIds: focusSession.studentIds || [],
-                points: 0,
-                attemptsAllowed: 0,
-                completionRequirement: 'view',
-                tags: [],
-                authorUid: focusClassLesson?.updatedByUid || focusMaster?.authorUid || '',
-                authorName: focusClassLesson?.updatedByName || focusMaster?.authorName || 'Teacher Hein',
-                teacherIds: focusSession.teacherIds || [],
-                createdAt: focusSession.date,
-                updatedAt: focusClassLesson?.updatedAt || focusMaster?.updatedAt || focusSession.date,
-              }).record;
-
-              const isTodaySession = focusSession.date === todayMmt;
-              const isRecentlyUpdatedFocus = Boolean(
-                (focusClassLesson &&
-                  recentlyUpdatedLessonKeys[focusClassLesson.id] &&
-                  Date.now() - recentlyUpdatedLessonKeys[focusClassLesson.id] < 5 * 60 * 1000) ||
-                  (recentlyUpdatedLessonKeys[focusSession.id] &&
-                    Date.now() - recentlyUpdatedLessonKeys[focusSession.id] < 5 * 60 * 1000) ||
-                  (focusSession.lessonCode &&
-                    recentlyUpdatedLessonKeys[focusSession.lessonCode] &&
-                    Date.now() - recentlyUpdatedLessonKeys[focusSession.lessonCode] < 5 * 60 * 1000)
-              );
-
-              return (
-                <div className="hq-card p-5 sm:p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
-                          <Presentation className="w-3.5 h-3.5" />
-                          {isTodaySession
-                            ? t('student.todaysLessonMaterials') || "Today's lesson materials"
-                            : t('student.nextLessonMaterials') || "Today's / next lesson materials"}
+            {/* Today's / Next Lesson Materials Card — powered strictly by shared getSessionLesson() */}
+            {focusResolved && (
+              <div className="hq-card p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#8A1F31] dark:text-[#FF8FA3]">
+                        <Presentation className="w-3.5 h-3.5" />
+                        {focusResolved.sessionStatus === 'Today'
+                          ? t('student.todaysLessonMaterials') || "Today's lesson materials"
+                          : t('student.nextLessonMaterials') || 'Next lesson materials'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-[#8A1F31] text-white text-[11px] font-bold tabular-nums">
+                        Session #{focusResolved.sessionNumber}
+                      </span>
+                      <span className="text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3]">
+                        {focusResolved.unitTitle}
+                      </span>
+                      {focusResolved.lessonCode && (
+                        <span className="px-2 py-0.5 rounded bg-[#FFF2EC] dark:bg-white/10 border border-[#8A1F31]/20 font-mono text-[11px] font-bold text-[#8A1F31] dark:text-[#FFD23F]">
+                          {focusResolved.lessonCode}
                         </span>
-                        {isRecentlyUpdatedFocus && (
-                          <span className="px-2 py-0.5 rounded-md bg-[#EEF7F1] text-[#1E633D] text-[11px] font-semibold">
-                            {t('student.updatedJustNow') || 'Updated just now'}
-                          </span>
-                        )}
-                      </div>
-                      <h3 className="text-lg font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] mt-0.5">
-                        {focusSession.sessionNumber ? `Session #${focusSession.sessionNumber} · ` : ''}
-                        {homeLessonDoc.title}
-                      </h3>
-                      <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
-                        {focusCohort?.name || focusSession.className} · {focusSession.date} ({focusSession.startTimeMmt})
-                      </p>
+                      )}
+                      {focusResolved.skill && (
+                        <span className="px-2 py-0.5 rounded bg-[#FAF5F4] dark:bg-white/10 border border-[#EFE5E3] dark:border-white/15 text-[11px] font-semibold text-[#6E6468] dark:text-[#CFC3C7]">
+                          {focusResolved.skill}
+                        </span>
+                      )}
+                      {focusResolved.isRecentlyUpdated && (
+                        <span className="px-2 py-0.5 rounded-md bg-[#EEF7F1] text-[#1E633D] text-[11px] font-semibold">
+                          {t('student.updatedJustNow') || 'Updated just now'}
+                        </span>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveStudioLessonContext({
-                          lesson: homeLessonDoc,
-                          session: focusSession,
-                          classCohort: focusCohort,
-                        });
-                        setActiveStudioLesson(homeLessonDoc);
-                      }}
-                      className="hq-btn-secondary text-xs cursor-pointer"
-                    >
-                      <BookOpen className="w-3.5 h-3.5" />
-                      {t('student.openFullLesson') || 'Open full lesson'}
-                    </button>
+                    <h3 className="text-lg font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                      {focusResolved.displayTitle}
+                    </h3>
+                    <div className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                      {focusResolved.cohort?.name || focusResolved.session.className}
+                    </div>
+                    <SessionLocalTimeDisplay
+                      startAtUtc={focusResolved.session.startAtUtc}
+                      endAtUtc={focusResolved.session.endAtUtc}
+                      date={focusResolved.session.date}
+                      startTimeMmt={focusResolved.session.startTimeMmt}
+                      endTimeMmt={focusResolved.session.endTimeMmt}
+                      sourceTimeZone={focusResolved.session.createdInTimeZone || schoolTimeZone}
+                      targetTimeZone={userTimeZone}
+                      schoolTimeZone={schoolTimeZone}
+                      contextLabel="your time"
+                      compactCalendar
+                    />
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveStudioLessonContext({
+                        lesson: focusResolved.lessonDoc,
+                        session: focusResolved.session,
+                        classCohort: focusResolved.cohort || activeClass,
+                      });
+                    }}
+                    className="hq-btn-secondary text-xs cursor-pointer shrink-0"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    {t('student.openFullLesson') || 'Open full lesson'}
+                  </button>
+                </div>
 
+                {focusResolved.homeMaterialBlocks.length > 0 ? (
                   <LessonBlockStudentView
-                    lesson={homeLessonDoc}
+                    lesson={{
+                      ...focusResolved.lessonDoc,
+                      blocks: focusResolved.homeMaterialBlocks,
+                    }}
+                    hideHeader
                     quizzes={levelLockedQuizzes}
                     studentName={displayName}
                     studentUid={targetStudentId}
                     studentTimeZone={userTimeZone}
-                    session={focusSession}
-                    classNameLabel={focusCohort?.name || focusSession.className}
+                    schoolTimeZone={schoolTimeZone}
+                    session={focusResolved.session}
+                    classNameLabel={focusResolved.cohort?.name || focusResolved.session.className}
                     allowedDomains={generalSettings.allowedPracticeDomains}
                     existingSubmissions={submissions}
-                    onLaunchQuiz={(qz) => setActiveQuiz(qz)}
+                    onLaunchQuiz={(qz) => {
+                      if (softLock.locked) {
+                        setPaymentBanner(
+                          'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.'
+                        );
+                        return;
+                      }
+                      setActiveQuiz(
+                        stripQuizKeysForStudent({
+                          ...qz,
+                          mode: 'practice',
+                          displayMode: 'one_per_page',
+                        })
+                      );
+                    }}
+                  />
+                ) : (
+                  <div className="rounded-xl border border-dashed border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-white/5 p-4 text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                    {focusResolved.scheduledOpenMessage ||
+                      'Lesson slides and study materials for this session will appear here as soon as your teacher opens them.'}
+                  </div>
+                )}
+
+                {/* Collapsed "More practice from Unit X" section (1A, 1C, 1D when today is 1B) */}
+                {focusResolved.moreUnitPracticeQuizzes.length > 0 && (
+                  <div className="pt-2 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+                    <button
+                      type="button"
+                      onClick={() => setShowMoreUnitPractice((prev) => !prev)}
+                      className="w-full flex items-center justify-between gap-2 py-2 px-3 rounded-xl bg-[#FAF5F4] dark:bg-white/5 hover:bg-[#FFF2EC] dark:hover:bg-white/10 text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] transition cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        {showMoreUnitPractice ? (
+                          <ChevronDown className="w-4 h-4 text-[#8A1F31]" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4 text-[#8A1F31]" />
+                        )}
+                        {t('student.morePracticeFromUnit', {
+                          unit: focusResolved.unitNumber,
+                          defaultValue: `More practice from Unit ${focusResolved.unitNumber}`,
+                        })}
+                      </span>
+                      <span className="text-[11px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                        {focusResolved.moreUnitPracticeQuizzes.length}{' '}
+                        {focusResolved.moreUnitPracticeQuizzes.length === 1 ? 'set' : 'sets'}
+                      </span>
+                    </button>
+
+                    {showMoreUnitPractice && (
+                      <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {focusResolved.moreUnitPracticeQuizzes.map((qz) => {
+                          const bestAttempt = canonicalQuizAttempts
+                            .filter((a) => a.quizId === qz.id)
+                            .sort((a, b) => b.scorePct - a.scorePct)[0];
+                          return (
+                            <div
+                              key={qz.id}
+                              className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#181417] p-3 flex items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] truncate">
+                                  {qz.title}
+                                </div>
+                                <div className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
+                                  {qz.questions.length} questions
+                                  {bestAttempt ? ` · Best: ${bestAttempt.scorePct}%` : ''}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (softLock.locked) {
+                                    setPaymentBanner(
+                                      'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.'
+                                    );
+                                    return;
+                                  }
+                                  setActiveQuiz(
+                                    stripQuizKeysForStudent({
+                                      ...qz,
+                                      mode: 'practice',
+                                      displayMode: 'one_per_page',
+                                    })
+                                  );
+                                }}
+                                className="hq-btn-secondary text-xs shrink-0 cursor-pointer"
+                              >
+                                <Play className="w-3.5 h-3.5" />
+                                Practice
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Upcoming / Next Lesson Card on Home — powered by the exact same shared getSessionLesson() */}
+            {upcomingResolved && (
+              <div className="hq-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#6E6468] dark:text-[#A89CA0]">
+                      {t('student.upcomingNextLesson', 'Upcoming · Next lesson')}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-[#FAF5F4] dark:bg-white/10 border border-[#EFE5E3] dark:border-white/15 text-[11px] font-bold text-[#8A1F31] dark:text-[#FF8FA3] tabular-nums">
+                      Session #{upcomingResolved.sessionNumber}
+                    </span>
+                    <StatusChip label={upcomingResolved.sessionStatus} tone="gold" />
+                    <span className="text-xs font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
+                      {upcomingResolved.unitTitle}
+                    </span>
+                    {upcomingResolved.lessonCode && (
+                      <span className="px-2 py-0.5 rounded bg-[#FFF2EC] dark:bg-white/10 border border-[#8A1F31]/20 font-mono text-[11px] font-bold text-[#8A1F31] dark:text-[#FFD23F]">
+                        {upcomingResolved.lessonCode}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="text-base font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                    {upcomingResolved.displayTitle}
+                  </h3>
+                  <SessionLocalTimeDisplay
+                    startAtUtc={upcomingResolved.session.startAtUtc}
+                    endAtUtc={upcomingResolved.session.endAtUtc}
+                    date={upcomingResolved.session.date}
+                    startTimeMmt={upcomingResolved.session.startTimeMmt}
+                    endTimeMmt={upcomingResolved.session.endTimeMmt}
+                    sourceTimeZone={upcomingResolved.session.createdInTimeZone || schoolTimeZone}
+                    targetTimeZone={userTimeZone}
+                    schoolTimeZone={schoolTimeZone}
+                    contextLabel="your time"
+                    compactCalendar
                   />
                 </div>
-              );
-            })()}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveStudioLessonContext({
+                        lesson: upcomingResolved.lessonDoc,
+                        session: upcomingResolved.session,
+                        classCohort: upcomingResolved.cohort || activeClass,
+                      });
+                    }}
+                    className="hq-btn-secondary text-xs cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    Open lesson
+                  </button>
+                  {upcomingResolved.matchedPracticeQuiz &&
+                    upcomingResolved.session.practiceReleaseMode !== 'hidden' &&
+                    (upcomingResolved.session.practiceReleaseMode === 'open_now' ||
+                      upcomingResolved.cohort?.defaultReleaseMode === 'open_now') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (softLock.locked) {
+                            setPaymentBanner(
+                              'Quizzes are temporarily paused while an overdue invoice is pending.'
+                            );
+                            return;
+                          }
+                          setActiveQuiz(
+                            stripQuizKeysForStudent({
+                              ...upcomingResolved.matchedPracticeQuiz!,
+                              mode: 'practice',
+                              displayMode: 'one_per_page',
+                            })
+                          );
+                        }}
+                        className="hq-btn-secondary text-xs cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Practice ({upcomingResolved.matchedPracticeQuiz.questions.length} Qs)
+                      </button>
+                    )}
+                </div>
+              </div>
+            )}
 
             {/* KPI Summary Row */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -3876,7 +3952,7 @@ export const StudentPortal: React.FC = () => {
           </div>
         )}
 
-        {/* TAB 2: LESSONS & STUDY MATERIALS (B5: Follows Class Session Plan + Live Sync) */}
+        {/* TAB 2: LESSONS & STUDY MATERIALS (Powered by the exact same shared getSessionLesson() as Home & Schedule) */}
         {activeTab === 'lessons' && (() => {
           const selectedCohort = activeClass;
           const cohortLevelId = selectedCohort?.levelId || activeLevelId;
@@ -3896,383 +3972,6 @@ export const StudentPortal: React.FC = () => {
                 .sort((a, b) =>
                   `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
                 );
-
-          // Resolve effective ContentLessonDoc for a given session (Class copy > Master lesson > Starter/LessonItem synthesis)
-          // Rule 3: ONE VERSION OF EACH LESSON FOR EACH LEVEL (match by lessonCode first so custom materials stay attached to their lessonCode!)
-          const resolveSessionLessonDoc = (
-            sess: ClassSession,
-            sessionIdx: number
-          ): {
-            lessonDoc: ContentLessonDoc;
-            classLesson: ClassLessonDoc | null;
-            cleanedUnitTitle: string;
-            sourceMode: 'customised' | 'master' | 'teacher_prepared';
-            isRecentlyUpdated: boolean;
-          } => {
-            const sessCodeUpper = (sess.lessonCode || '').trim().toUpperCase();
-            const classLesson =
-              (sessCodeUpper
-                ? classLessonsDocs.find(
-                    (cl) =>
-                      cl.classId === sess.classId &&
-                      isSameLevel(
-                        inferLevelFromLessonCode(cl.lessonCode, cl.levelId || cohortLevelId),
-                        cohortLevelId
-                      ) &&
-                      (cl.lessonCode || '').trim().toUpperCase() === sessCodeUpper
-                  )
-                : classLessonsDocs.find(
-                    (cl) =>
-                      cl.classId === sess.classId &&
-                      isSameLevel(cl.levelId || cohortLevelId, cohortLevelId) &&
-                      cl.sessionId === sess.id &&
-                      !cl.lessonCode
-                  )) || null;
-
-            const masterLesson =
-              (sessCodeUpper
-                ? publishedStudioLessons.find(
-                    (l) =>
-                      isSameLevel(l.levelId, cohortLevelId) &&
-                      ((l.lessonCode || '').trim().toUpperCase() === sessCodeUpper ||
-                        l.id === sanitizeId(`studio_${sess.lessonCode}`))
-                  )
-                : undefined) ||
-              (sess.studioLessonId
-                ? publishedStudioLessons.find(
-                    (l) =>
-                      isSameLevel(l.levelId, cohortLevelId) && l.id === sess.studioLessonId
-                  )
-                : undefined) ||
-              null;
-
-            // Find matching lessonItems for this session/lessonCode/unit (enforce published, levelId, & assignedStudentIds)
-            const matchingItems = lessonItems.filter((li) => {
-              if (li.published === false) return false;
-              if (li.levelId && !isSameLevel(li.levelId, cohortLevelId)) return false;
-              if (
-                li.lessonCode &&
-                !isSameLevel(inferLevelFromLessonCode(li.lessonCode, cohortLevelId), cohortLevelId)
-              ) {
-                return false;
-              }
-              if (
-                li.assignedStudentIds &&
-                li.assignedStudentIds.length > 0 &&
-                !li.assignedStudentIds.includes(targetStudentId)
-              ) {
-                return false;
-              }
-              if (sessCodeUpper && li.lessonCode) {
-                return li.lessonCode.trim().toUpperCase() === sessCodeUpper;
-              }
-              if (!sessCodeUpper && li.sessionId && li.sessionId === sess.id) return true;
-              if (
-                li.classId === sess.classId &&
-                !li.sessionId &&
-                !li.lessonCode &&
-                !sessCodeUpper &&
-                Number(li.unitNumber || 1) === Number(sess.unitNumber || 1)
-              ) {
-                return true;
-              }
-              return false;
-            });
-
-            // Synthesize blocks from session notes, matching lessonItems, and matched practice set
-            const synthesizedBlocks: LessonBlock[] = [];
-            const matchedPracticeQuiz =
-              (sessCodeUpper &&
-                levelLockedQuizzes.find(
-                  (q) =>
-                    isSameLevel(q.levelId, cohortLevelId) &&
-                    ((q.lessonCode || '').toUpperCase() === sessCodeUpper ||
-                      q.id.toUpperCase() === `${sessCodeUpper}-PRAC` ||
-                      (q.practiceCode || '').toUpperCase() === `${sessCodeUpper}-PRAC`)
-                )) ||
-              (sess.practiceSetId &&
-                levelLockedQuizzes.find(
-                  (q) =>
-                    isSameLevel(q.levelId, cohortLevelId) &&
-                    (q.id === sess.practiceSetId || q.practiceCode === sess.practiceSetId)
-                )) ||
-              null;
-
-            if (sess.lessonNotes && sess.lessonNotes.trim()) {
-              synthesizedBlocks.push({
-                id: `blk_notes_${sess.id}`,
-                type: 'text',
-                title: 'Lesson Notes',
-                text: sess.lessonNotes.trim(),
-                visibilityWindow: 'always',
-                assignTo: 'all_students',
-                sourceItemId: `sess_note_${sess.id}`,
-              });
-            }
-
-            matchingItems.forEach((li, idx) => {
-              // If releaseDate is in the future, show a clean scheduled lock window
-              const releaseMs = li.releaseDate
-                ? Date.parse(
-                    /^\d{4}-\d{2}-\d{2}$/.test(li.releaseDate.trim())
-                      ? `${li.releaseDate.trim()}T00:00:00+06:30`
-                      : li.releaseDate.trim()
-                  )
-                : NaN;
-              const isFutureRelease = Number.isFinite(releaseMs) && releaseMs > Date.now();
-              const visWindow: LessonBlock['visibilityWindow'] = isFutureRelease ? 'after_class' : 'always';
-
-              if (li.type === 'Slides') {
-                synthesizedBlocks.push({
-                  id: `blk_li_sl_${li.id}_${idx}`,
-                  type: 'slides',
-                  title: li.title,
-                  url: li.url,
-                  caption: li.instructions || '',
-                  visibilityWindow: visWindow,
-                  assignTo: 'all_students',
-                  sourceItemId: li.id,
-                });
-              } else if (li.type === 'Video') {
-                synthesizedBlocks.push({
-                  id: `blk_li_vid_${li.id}_${idx}`,
-                  type: 'video',
-                  title: li.title,
-                  url: li.url,
-                  caption: li.instructions || '',
-                  visibilityWindow: visWindow,
-                  assignTo: 'all_students',
-                  sourceItemId: li.id,
-                });
-              } else if (li.type === 'PDF-worksheet') {
-                synthesizedBlocks.push({
-                  id: `blk_li_pdf_${li.id}_${idx}`,
-                  type: 'file',
-                  title: li.title,
-                  url: li.url,
-                  caption: li.instructions || '',
-                  visibilityWindow: visWindow,
-                  assignTo: 'all_students',
-                  sourceItemId: li.id,
-                });
-              } else if (li.type === 'Practice website') {
-                synthesizedBlocks.push({
-                  id: `blk_li_pw_${li.id}_${idx}`,
-                  type: 'practice_website',
-                  title: li.title,
-                  url: li.url,
-                  caption: li.instructions || '',
-                  visibilityWindow: visWindow,
-                  assignTo: 'all_students',
-                  sourceItemId: li.id,
-                });
-              } else if (li.type === 'Homework') {
-                synthesizedBlocks.push({
-                  id: `blk_li_hw_${li.id}_${idx}`,
-                  type: 'assignment',
-                  title: li.title,
-                  text: li.instructions || li.title,
-                  dueDateIso: li.dueDate || sess.date,
-                  points: 20,
-                  visibilityWindow: visWindow,
-                  assignTo: 'all_students',
-                  sourceItemId: li.id,
-                });
-              } else if (li.type === 'Quiz' || li.type === 'Progress test') {
-                synthesizedBlocks.push({
-                  id: `blk_li_qz_${li.id}_${idx}`,
-                  type: 'quiz',
-                  title: li.title,
-                  quizId: li.practiceSetId || undefined,
-                  url: li.url || undefined,
-                  visibilityWindow: visWindow,
-                  assignTo: 'all_students',
-                  sourceItemId: li.id,
-                });
-              }
-            });
-
-            if (matchedPracticeQuiz) {
-              synthesizedBlocks.push({
-                id: `blk_prac_${sess.id}`,
-                type: 'quiz',
-                title: `Practice Set · ${matchedPracticeQuiz.title}`,
-                quizId: matchedPracticeQuiz.id,
-                text: `Complete the ${matchedPracticeQuiz.questions.length}-question interactive practice set for this lesson.`,
-                visibilityWindow:
-                  sess.practiceReleaseMode === 'hidden'
-                    ? 'hidden'
-                    : sess.practiceReleaseMode === 'follow_session_date' ||
-                        sess.practiceReleaseMode === 'follow_schedule'
-                      ? 'during_class'
-                      : 'always',
-                assignTo: 'all_students',
-              });
-            }
-
-            const effectiveLessonCode =
-              sess.lessonCode || classLesson?.lessonCode || masterLesson?.lessonCode || '';
-            const structureItem = getStructureItemByLessonCode(
-              effectiveLessonCode,
-              publishedStudioLessons
-            );
-
-            const rawUnitNum =
-              structureItem?.unitNumber ||
-              sess.unitNumber ||
-              classLesson?.unitNumber ||
-              masterLesson?.unitNumber ||
-              matchingItems[0]?.unitNumber ||
-              1;
-
-            // Always resolve unitTitle from canonical Empower structure for this class's level (or non-stale classLesson.unitTitle)
-            // so "Unit 1 · Communicating" (B1) NEVER appears on a B2 lesson ("Unit 1 · Outstanding people")!
-            const canonicalUnitTitle = getCanonicalEmpowerUnitTitle(
-              cohortLevelId,
-              rawUnitNum,
-              effectiveLessonCode
-            );
-            const clStaleCheck = isStaleCrossLevelUnitTitle(
-              cohortLevelId,
-              rawUnitNum,
-              classLesson?.unitTitle,
-              effectiveLessonCode
-            );
-            const cleanedUnit =
-              classLesson?.unitTitle && !clStaleCheck.isStale
-                ? cleanUnitTitle(rawUnitNum, classLesson.unitTitle)
-                : canonicalUnitTitle;
-
-            const useCustom =
-              Boolean(classLesson) &&
-              (classLesson?.isCustomised ||
-                selectedCohort?.lessonMode === 'customised_per_class' ||
-                selectedCohort?.lessonMode === 'teacher_prepared_only');
-
-            const primaryBlocks: LessonBlock[] =
-              useCustom && classLesson
-                ? [...(classLesson.blocks || [])]
-                : masterLesson && masterLesson.blocks.length > 0
-                  ? [...masterLesson.blocks]
-                  : classLesson && classLesson.blocks.length > 0
-                    ? [...classLesson.blocks]
-                    : [];
-
-            // Always merge any non-duplicate blocks from legacy lessonItems / session.lessonNotes / matchedPracticeQuiz
-            // so nothing set up earlier is ever silently hidden behind a master/class lesson!
-            const chosenBlocks: LessonBlock[] = [...primaryBlocks];
-            const existingSourceIds = new Set(
-              chosenBlocks.map((b) => b.sourceItemId).filter(Boolean)
-            );
-            const existingUrls = new Set(
-              chosenBlocks.map((b) => (b.url || '').trim().toLowerCase()).filter(Boolean)
-            );
-            const existingQuizIds = new Set(
-              chosenBlocks.map((b) => b.quizId).filter(Boolean)
-            );
-            const existingTitleTypes = new Set(
-              chosenBlocks.map((b) => `${b.type}::${(b.title || '').trim().toLowerCase()}`)
-            );
-
-            synthesizedBlocks.forEach((sb) => {
-              const normUrl = (sb.url || '').trim().toLowerCase();
-              const titleTypeKey = `${sb.type}::${(sb.title || '').trim().toLowerCase()}`;
-              if (sb.sourceItemId && existingSourceIds.has(sb.sourceItemId)) return;
-              if (normUrl && existingUrls.has(normUrl)) return;
-              if (sb.quizId && existingQuizIds.has(sb.quizId)) return;
-              if (!normUrl && !sb.quizId && existingTitleTypes.has(titleTypeKey)) return;
-              if (sb.sourceItemId) existingSourceIds.add(sb.sourceItemId);
-              if (normUrl) existingUrls.add(normUrl);
-              if (sb.quizId) existingQuizIds.add(sb.quizId);
-              existingTitleTypes.add(titleTypeKey);
-              chosenBlocks.push(sb);
-            });
-
-            const canonicalStructureLessonTitle = structureItem
-              ? `${structureItem.shortLessonCode} · ${structureItem.lessonName}`
-              : '';
-
-            const effectiveDoc: ContentLessonDoc = normalizeLessonRecord<ContentLessonDoc>({
-              id:
-                classLesson?.id ||
-                masterLesson?.id ||
-                sanitizeId(`sess_lesson_${sess.classId}_${sess.id}`),
-              nodeType: 'lesson',
-              levelId: cohortLevelId,
-              courseId: masterLesson?.courseId || '',
-              unitNumber: rawUnitNum,
-              unitTitle: cleanedUnit,
-              lessonNumber: sessionIdx + 1,
-              lessonCode: effectiveLessonCode,
-              title:
-                (useCustom && classLesson?.title ? classLesson.title : '') ||
-                canonicalStructureLessonTitle ||
-                masterLesson?.title ||
-                classLesson?.title ||
-                sess.lessonTitle ||
-                sess.topic ||
-                `Session ${sessionIdx + 1}`,
-              summary:
-                classLesson?.summary ||
-                masterLesson?.summary ||
-                (effectiveLessonCode ? `${cleanedUnit} · ${sess.topic}` : cleanedUnit),
-              canDoStatements:
-                (useCustom ? classLesson?.canDoStatements : masterLesson?.canDoStatements) ||
-                classLesson?.canDoStatements ||
-                masterLesson?.canDoStatements ||
-                [],
-              warmUpText:
-                (useCustom ? classLesson?.warmUpText : masterLesson?.warmUpText) ||
-                classLesson?.warmUpText ||
-                masterLesson?.warmUpText ||
-                sess.lessonNotes ||
-                '',
-              skill: masterLesson?.skill || 'Mixed',
-              tags: masterLesson?.tags || [],
-              status: 'published',
-              visibilityScope: 'selected_classes',
-              assignedClassIds: [sess.classId],
-              assignedStudentIds: sess.studentIds || [],
-              points: masterLesson?.points || 0,
-              attemptsAllowed: masterLesson?.attemptsAllowed || 0,
-              completionRequirement: masterLesson?.completionRequirement || 'view',
-              blocks: chosenBlocks,
-              version: classLesson?.version || masterLesson?.version || 1,
-              authorUid: classLesson?.updatedByUid || masterLesson?.authorUid || '',
-              authorName: classLesson?.updatedByName || masterLesson?.authorName || 'Teacher Hein',
-              teacherIds: sess.teacherIds || [],
-              locked: false,
-              order: sessionIdx + 1,
-              createdAt: classLesson?.createdAt || masterLesson?.createdAt || sess.date,
-              updatedAt: classLesson?.updatedAt || masterLesson?.updatedAt || sess.date,
-            }).record;
-
-            const now = Date.now();
-            const TEN_MIN = 10 * 60 * 1000;
-            const isRecentlyUpdated = Boolean(
-              (classLesson &&
-                recentlyUpdatedLessonKeys[classLesson.id] &&
-                now - recentlyUpdatedLessonKeys[classLesson.id] <= TEN_MIN) ||
-                (effectiveDoc.lessonCode &&
-                  recentlyUpdatedLessonKeys[effectiveDoc.lessonCode] &&
-                  now - recentlyUpdatedLessonKeys[effectiveDoc.lessonCode] <= TEN_MIN) ||
-                (masterLesson &&
-                  recentlyUpdatedLessonKeys[masterLesson.id] &&
-                  now - recentlyUpdatedLessonKeys[masterLesson.id] <= TEN_MIN)
-            );
-
-            return {
-              lessonDoc: effectiveDoc,
-              classLesson,
-              cleanedUnitTitle: cleanedUnit,
-              sourceMode: useCustom
-                ? 'customised'
-                : selectedCohort?.lessonMode === 'teacher_prepared_only'
-                  ? 'teacher_prepared'
-                  : 'master',
-              isRecentlyUpdated,
-            };
-          };
 
           const handleToggleLessonDone = async (lessonKey: string, currentlyDone: boolean) => {
             if (isGuardian || !effectiveProfile) return;
@@ -4339,98 +4038,25 @@ export const StudentPortal: React.FC = () => {
               {/* CLASS SESSION PLAN IN ORDER */}
               {classSessionsForPlan.length > 0 ? (
                 <div className="space-y-3.5">
-                  {classSessionsForPlan.map((sess, idx) => {
-                    const { lessonDoc, cleanedUnitTitle, sourceMode, isRecentlyUpdated } =
-                      resolveSessionLessonDoc(sess, idx);
-                    const sessionStage = getCurrentSessionStage(sess, Date.now());
+                  {classSessionsForPlan.map((sess) => {
+                    const resolved = getSessionLesson(sess.classId, sess.id, sessionResolverCtx);
+                    if (!resolved) return null;
+                    const {
+                      lessonDoc,
+                      unitTitle: cleanedUnitTitle,
+                      sourceMode,
+                      isRecentlyUpdated,
+                      matchedPracticeQuiz,
+                      isMarkedDone,
+                      sessionStatus,
+                      availableChips,
+                      lockedLaterBlocks,
+                      scheduledOpenMessage,
+                      lessonGoals,
+                      sessionNumber,
+                      displayTitle,
+                    } = resolved;
                     const doneKey = sess.lessonCode || sess.id;
-                    const attRec = attendance.find(
-                      (a) => a.sessionId === sess.id && a.studentId === targetStudentId
-                    );
-                    const matchedPracticeQuiz =
-                      (sess.practiceSetId &&
-                        levelLockedQuizzes.find(
-                          (q) =>
-                            q.id === sess.practiceSetId || q.practiceCode === sess.practiceSetId
-                        )) ||
-                      (lessonDoc.lessonCode &&
-                        levelLockedQuizzes.find(
-                          (q) =>
-                            q.lessonCode === lessonDoc.lessonCode ||
-                            q.id === `${lessonDoc.lessonCode}-PRAC` ||
-                            q.practiceCode === `${lessonDoc.lessonCode}-PRAC`
-                        )) ||
-                      null;
-                    const hasPracticeAttempt = matchedPracticeQuiz
-                      ? quizAttempts.some((a) => a.quizId === matchedPracticeQuiz.id)
-                      : false;
-
-                    const isMarkedDone =
-                      completedLessonSet.has(doneKey) ||
-                      completedLessonSet.has(sess.id) ||
-                      completedLessonSet.has(lessonDoc.id) ||
-                      hasPracticeAttempt;
-
-                    const sessionStatus: 'Today' | 'Done' | 'Missed' | 'Upcoming' =
-                      sess.date === todayMmt && !isMarkedDone
-                        ? 'Today'
-                        : isMarkedDone ||
-                            (sess.date < todayMmt &&
-                              (attRec?.status === 'Present' ||
-                                attRec?.status === 'Late' ||
-                                sess.status === 'Completed'))
-                          ? 'Done'
-                          : sess.date < todayMmt && attRec?.status === 'Absent'
-                            ? 'Missed'
-                            : sess.date < todayMmt
-                              ? 'Done'
-                              : 'Upcoming';
-
-                    // Evaluate which blocks are visible now vs scheduled for later
-                    const studentBlocks = lessonDoc.blocks.filter((b) => b.type !== 'teacher_note');
-                    const visibleNowBlocks: LessonBlock[] = [];
-                    const lockedLaterBlocks: { block: LessonBlock; message: string }[] = [];
-
-                    for (const blk of studentBlocks) {
-                      const ev = evaluateBlockVisibilityForStudent({
-                        block: blk,
-                        session: sess,
-                        studentUid: targetStudentId,
-                        studentTimeZone: userTimeZone,
-                        simulatedStage: sessionStage,
-                      });
-                      if (ev.visibleNow) {
-                        visibleNowBlocks.push(blk);
-                      } else if (ev.assignedToStudent && ev.lockedMessage) {
-                        lockedLaterBlocks.push({ block: blk, message: ev.lockedMessage });
-                      }
-                    }
-
-                    // Compute available content chips
-                    const availableChips: string[] = [];
-                    if (
-                      visibleNowBlocks.some((b) => b.type === 'slides') ||
-                      lessonDoc.blocks.some((b) => b.type === 'slides' && (!b.visibilityWindow || b.visibilityWindow === 'always'))
-                    ) {
-                      availableChips.push('Slides');
-                    }
-                    if (visibleNowBlocks.some((b) => b.type === 'video')) availableChips.push('Video');
-                    if (visibleNowBlocks.some((b) => b.type === 'audio')) availableChips.push('Audio');
-                    if (visibleNowBlocks.some((b) => b.type === 'file')) availableChips.push('Worksheet');
-                    if (visibleNowBlocks.some((b) => b.type === 'vocabulary')) availableChips.push('Vocabulary');
-                    if (
-                      matchedPracticeQuiz ||
-                      visibleNowBlocks.some((b) => b.type === 'quiz' || b.type === 'practice_website')
-                    ) {
-                      availableChips.push('Practice');
-                    }
-                    if (visibleNowBlocks.some((b) => b.type === 'assignment')) {
-                      availableChips.push('Homework');
-                    }
-
-                    const scheduledOpenMessage = lockedLaterBlocks[0]?.message || null;
-                    const lessonGoals =
-                      lessonDoc.blocks.find((b) => b.type === 'goals')?.goals?.filter(Boolean) || [];
 
                     return (
                       <div
@@ -4453,7 +4079,7 @@ export const StudentPortal: React.FC = () => {
                             {/* Top Badge Strip: Session #, Status, Unit, Live Sync */}
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white text-xs font-extrabold tabular-nums">
-                                Session #{idx + 1}
+                                Session #{sessionNumber}
                               </span>
                               <StatusChip
                                 label={sessionStatus}
@@ -4475,6 +4101,11 @@ export const StudentPortal: React.FC = () => {
                                   {lessonDoc.lessonCode}
                                 </span>
                               )}
+                              {resolved.skill && (
+                                <span className="px-2 py-0.5 rounded bg-[#FAF5F4] dark:bg-white/10 border border-[#EFE5E3] dark:border-white/15 text-[11px] font-semibold text-[#6E6468] dark:text-[#CFC3C7]">
+                                  {resolved.skill}
+                                </span>
+                              )}
                               {sourceMode === 'customised' && (
                                 <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-900 dark:text-amber-300 text-[11px] font-bold">
                                   Customised for this class
@@ -4490,9 +4121,7 @@ export const StudentPortal: React.FC = () => {
 
                             {/* Lesson Title */}
                             <h3 className="text-base sm:text-lg font-extrabold text-[#1B1B1F] dark:text-white leading-snug">
-                              {lessonDoc.lessonCode
-                                ? `${lessonDoc.lessonCode} · ${lessonDoc.title.replace(new RegExp(`^${lessonDoc.lessonCode}\\s*[·:—-]\\s*`, 'i'), '')}`
-                                : lessonDoc.title}
+                              {displayTitle}
                             </h3>
 
                             {/* Session Date & Time in Student's Local Time + Myanmar Time */}
@@ -4569,7 +4198,7 @@ export const StudentPortal: React.FC = () => {
                               onClick={() => {
                                 setActiveStudioLessonContext({
                                   lesson: lessonDoc,
-                                  session: sess,
+                                  session: resolved.session,
                                   classCohort: selectedCohort,
                                 });
                                 void recordActivity(
@@ -4599,7 +4228,9 @@ export const StudentPortal: React.FC = () => {
                             {matchedPracticeQuiz &&
                               sess.practiceReleaseMode !== 'hidden' &&
                               (sess.practiceReleaseMode === 'open_now' ||
-                                sess.date <= todayMmt ||
+                                sessionStatus === 'Today' ||
+                                sessionStatus === 'Done' ||
+                                sessionStatus === 'Missed' ||
                                 selectedCohort?.defaultReleaseMode === 'open_now') && (
                                 <button
                                   type="button"
@@ -4860,7 +4491,7 @@ export const StudentPortal: React.FC = () => {
             })()}
             submissions={submissions}
             quizzes={levelLockedQuizzes}
-            quizAttempts={quizAttempts}
+            quizAttempts={canonicalQuizAttempts}
             userTimeZone={userTimeZone}
             schoolTimeZone={schoolTimeZone}
             onGoToPractice={() => selectStudentTab('practice')}
@@ -5796,7 +5427,7 @@ export const StudentPortal: React.FC = () => {
             mode={isGuardian ? 'guardian' : 'student'}
             currentUser={linkedStudent || effectiveProfile}
             classes={classes}
-            sessions={normalizedSessions}
+            sessions={scheduleSessions}
             trialSlots={[]}
             rescheduleRequests={rescheduleRequests}
             holidays={publicSiteConfig.holidays}

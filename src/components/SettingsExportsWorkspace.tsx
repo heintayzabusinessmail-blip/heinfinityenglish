@@ -39,6 +39,8 @@ import { DEFAULT_LANDING_CONFIG } from '../data/placementBank';
 import {
   DataHealthFinding,
   deleteMessageTemplate,
+  DuplicatePracticeScanReport,
+  mergeDuplicatePracticeSets,
   removeDataHealthFindings,
   repairAllEnrollmentsAndRosters,
   saveGeneralSettings,
@@ -46,6 +48,7 @@ import {
   savePublicSiteConfig,
   saveTranslationsSettings,
   scanDataHealth,
+  scanDuplicatePracticeSets,
 } from '../services/firestoreService';
 import {
   DEFAULT_SCHOOL_TIMEZONE,
@@ -560,6 +563,53 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
     repairedCount: number;
     details: string[];
   } | null>(null);
+  const [scanningDupPractice, setScanningDupPractice] = useState(false);
+  const [mergingDupPractice, setMergingDupPractice] = useState(false);
+  const [dupPracticeReport, setDupPracticeReport] =
+    useState<DuplicatePracticeScanReport | null>(null);
+  const [dupPracticeMergeSummary, setDupPracticeMergeSummary] = useState<string | null>(null);
+
+  const handleScanDuplicatePracticeSets = async () => {
+    if (isDemoSandbox) {
+      onToast('Exit demo mode first to scan real Firestore practice sets.');
+      return;
+    }
+    setScanningDupPractice(true);
+    setDupPracticeMergeSummary(null);
+    try {
+      const report = await scanDuplicatePracticeSets();
+      setDupPracticeReport(report);
+      const totalIssues =
+        report.totalDuplicateQuizzes +
+        report.duplicateClassLessonBlocks.length +
+        report.duplicateLessonItems.length;
+      onToast(
+        totalIssues === 0
+          ? 'No duplicate practice sets found — every lesson has one canonical practice set!'
+          : `Preview ready: ${report.totalDuplicateQuizzes} duplicate quiz(zes), ${report.duplicateClassLessonBlocks.length} lesson block(s), ${report.duplicateLessonItems.length} item(s).`
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Duplicate practice scan failed.');
+    } finally {
+      setScanningDupPractice(false);
+    }
+  };
+
+  const handleApplyDuplicatePracticeMerge = async () => {
+    if (!dupPracticeReport || isDemoSandbox) return;
+    setMergingDupPractice(true);
+    try {
+      const res = await mergeDuplicatePracticeSets(dupPracticeReport, actor);
+      const summary = `Merged ${res.mergedQuizzesCount} duplicate quiz(zes), safely moved ${res.migratedAttemptsCount} student attempt(s) & ${res.migratedSubmissionsCount} submission(s), cleaned ${res.cleanedClassLessonsCount} class lesson(s) & ${res.updatedLessonItemsCount} lesson item(s).`;
+      setDupPracticeMergeSummary(summary);
+      setDupPracticeReport(null);
+      onToast(summary);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Merge failed.');
+    } finally {
+      setMergingDupPractice(false);
+    }
+  };
 
   const handleRunDataHealthCheck = async () => {
     if (isDemoSandbox) {
@@ -1105,6 +1155,164 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
                       <li key={i}>{d}</li>
                     ))}
                   </ul>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Card 2B: Duplicate Practice Sets — Preview & Safe Merge */}
+          <div className="hq-card p-6 space-y-4 text-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-heading text-lg flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-[#8A1F31]" />
+                  Duplicate practice sets — preview &amp; safe merge
+                </h3>
+                <p className="text-xs text-[#6E6468] dark:text-[#A99EA2] mt-0.5 max-w-2xl">
+                  Finds duplicate lesson practice sets (e.g. two copies of <code className="font-mono">L5-B2-U01-1A</code>), keeps the canonical seed set (<code className="font-mono">…-PRAC</code>), shows a full preview first, and migrates every student attempt and submission so zero student results are ever lost.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={scanningDupPractice || mergingDupPractice}
+                onClick={() => void handleScanDuplicatePracticeSets()}
+                className="hq-btn-secondary text-xs shrink-0"
+              >
+                <Search className={`w-3.5 h-3.5 ${scanningDupPractice ? 'animate-spin' : ''}`} />
+                {scanningDupPractice ? 'Scanning…' : 'Preview duplicates'}
+              </button>
+            </div>
+
+            {dupPracticeMergeSummary && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 text-emerald-900 dark:text-emerald-200 font-semibold">
+                {dupPracticeMergeSummary}
+              </div>
+            )}
+
+            {dupPracticeReport && (
+              <div className="space-y-3 rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-sm text-[#1F1A1C] dark:text-[#F4EDEF]">
+                      Preview ({dupPracticeReport.totalQuizzesScanned} practice sets scanned)
+                    </div>
+                    <div className="text-[11px] text-[#6E6468] dark:text-[#A99EA2]">
+                      {dupPracticeReport.totalDuplicateQuizzes} duplicate quiz doc(s) ·{' '}
+                      {dupPracticeReport.totalAttemptsToMigrate} student attempt(s) &amp;{' '}
+                      {dupPracticeReport.totalSubmissionsToMigrate} submission(s) to migrate safely ·{' '}
+                      {dupPracticeReport.duplicateClassLessonBlocks.length} class lesson block cleanup(s) ·{' '}
+                      {dupPracticeReport.duplicateLessonItems.length} redundant quiz item(s)
+                    </div>
+                  </div>
+
+                  {dupPracticeReport.totalDuplicateQuizzes +
+                    dupPracticeReport.duplicateClassLessonBlocks.length +
+                    dupPracticeReport.duplicateLessonItems.length >
+                    0 && (
+                    <button
+                      type="button"
+                      disabled={mergingDupPractice}
+                      onClick={() => void handleApplyDuplicatePracticeMerge()}
+                      className="hq-btn-primary text-xs shrink-0"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {mergingDupPractice ? 'Merging…' : 'Apply merge (keep all student results)'}
+                    </button>
+                  )}
+                </div>
+
+                {dupPracticeReport.duplicateQuizGroups.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-[11px]">
+                      <thead>
+                        <tr className="border-b border-[#EFE5E3] dark:border-[#2E272B] text-[#6E6468]">
+                          <th className="py-1.5 pr-3">Lesson</th>
+                          <th className="py-1.5 pr-3">Kept canonical set</th>
+                          <th className="py-1.5 pr-3">Duplicate(s) to merge</th>
+                          <th className="py-1.5">Student results moved</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {dupPracticeReport.duplicateQuizGroups.map((g) => (
+                          <tr
+                            key={`${g.levelId}_${g.lessonCode}`}
+                            className="border-b border-[#EFE5E3]/60 dark:border-[#2E272B]/60"
+                          >
+                            <td className="py-2 pr-3 font-mono font-bold text-[#8A1F31]">
+                              {g.lessonCode}
+                            </td>
+                            <td className="py-2 pr-3">
+                              <div className="font-semibold">{g.keptQuizTitle}</div>
+                              <div className="font-mono text-[10px] text-[#6E6468]">
+                                {g.keptQuizId} ({g.keptQuestionCount} Qs)
+                              </div>
+                            </td>
+                            <td className="py-2 pr-3 space-y-1">
+                              {g.duplicateQuizzes.map((dq) => (
+                                <div key={dq.id}>
+                                  <span className="font-semibold">{dq.title}</span>{' '}
+                                  <span className="font-mono text-[10px] text-[#6E6468]">
+                                    ({dq.id} · {dq.questionCount} Qs)
+                                  </span>
+                                </div>
+                              ))}
+                            </td>
+                            <td className="py-2 font-semibold text-emerald-700 dark:text-emerald-300">
+                              {g.duplicateQuizzes.reduce((s, d) => s + d.attemptsToMove, 0)} attempt(s),{' '}
+                              {g.duplicateQuizzes.reduce((s, d) => s + d.submissionsToMove, 0)} submission(s)
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {dupPracticeReport.duplicateClassLessonBlocks.length > 0 && (
+                  <div className="text-[11px] space-y-1">
+                    <div className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                      Duplicate quiz blocks inside class lessons:
+                    </div>
+                    <ul className="list-disc pl-5 space-y-0.5 text-[#6E6468] dark:text-[#A99EA2]">
+                      {dupPracticeReport.duplicateClassLessonBlocks.map((b) => (
+                        <li key={b.classLessonId}>
+                          <strong>{b.className}</strong> ·{' '}
+                          <code className="font-mono">{b.lessonCode || b.classLessonId}</code> — remove{' '}
+                          {b.duplicateBlockCount} duplicate quiz block(s)
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {dupPracticeReport.duplicateLessonItems.length > 0 && (
+                  <div className="text-[11px] space-y-1">
+                    <div className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                      Redundant quiz lesson items to align to canonical set:
+                    </div>
+                    <ul className="list-disc pl-5 space-y-0.5 text-[#6E6468] dark:text-[#A99EA2]">
+                      {dupPracticeReport.duplicateLessonItems.slice(0, 20).map((li) => (
+                        <li key={li.lessonItemId}>
+                          <code className="font-mono">{li.lessonCode}</code> · {li.title} →{' '}
+                          <code className="font-mono">{li.canonicalQuizId}</code>
+                        </li>
+                      ))}
+                      {dupPracticeReport.duplicateLessonItems.length > 20 && (
+                        <li>
+                          …and {dupPracticeReport.duplicateLessonItems.length - 20} more item(s).
+                        </li>
+                      )}
+                    </ul>
+                  </div>
+                )}
+
+                {dupPracticeReport.totalDuplicateQuizzes +
+                  dupPracticeReport.duplicateClassLessonBlocks.length +
+                  dupPracticeReport.duplicateLessonItems.length ===
+                  0 && (
+                  <div className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                    All practice sets are clean — no duplicates found!
+                  </div>
                 )}
               </div>
             )}

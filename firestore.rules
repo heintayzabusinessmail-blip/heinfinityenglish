@@ -467,8 +467,9 @@ service cloud.firestore {
           'startAtUtc', 'endAtUtc', 'createdInTimeZone', 'durationHours',
           'topic', 'lessonCode', 'lessonLevelId', 'lessonTitle', 'practiceSetId',
           'studioLessonId', 'sessionKind', 'practiceReleaseMode',
-          'unitNumber', 'isMakeup', 'isExtraOrMakeup',
-          'meetingUrl', 'lessonNotes', 'attendanceConfirmed', 'status'
+          'unitNumber', 'sessionNumber', 'isMakeup', 'isExtraOrMakeup',
+          'meetingUrl', 'lessonNotes', 'manuallyAssigned', 'attendanceConfirmed',
+          'status', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.classId)
@@ -493,11 +494,14 @@ service cloud.firestore {
         && (!('sessionKind' in data) || data.sessionKind in ['lesson', 'studio_lesson', 'custom_topic', 'review_conversation', 'review', 'makeup', 'extra'])
         && (!('practiceReleaseMode' in data) || data.practiceReleaseMode in ['follow_schedule', 'follow_session_date', 'open_now', 'hidden'])
         && isOptionalNumber(data, 'unitNumber')
+        && isOptionalNumber(data, 'sessionNumber')
         && isOptionalBool(data, 'isMakeup')
         && isOptionalBool(data, 'isExtraOrMakeup')
         && isOptionalString(data, 'meetingUrl', 500)
         && isOptionalString(data, 'lessonNotes', 2000)
+        && isOptionalBool(data, 'manuallyAssigned')
         && isOptionalBool(data, 'attendanceConfirmed')
+        && isOptionalString(data, 'updatedAt', 40)
         && data.status in ['Scheduled', 'Live', 'Completed', 'Cancelled'];
     }
 
@@ -2225,7 +2229,8 @@ service cloud.firestore {
             'topic', 'lessonNotes', 'attendanceConfirmed', 'status',
             'date', 'startTimeMmt', 'endTimeMmt', 'startAtUtc', 'endAtUtc', 'durationHours',
             'lessonCode', 'lessonLevelId', 'lessonTitle', 'practiceSetId',
-            'studioLessonId', 'sessionKind', 'practiceReleaseMode', 'studentIds'
+            'studioLessonId', 'sessionKind', 'practiceReleaseMode', 'studentIds',
+            'unitNumber', 'sessionNumber', 'manuallyAssigned', 'updatedAt'
           ])
         )
         || (
