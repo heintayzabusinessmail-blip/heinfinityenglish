@@ -175,6 +175,7 @@ import { StudentActivityMonitorWorkspace } from '../components/StudentActivityMo
 import { MaterialInventorySyncModal } from '../components/MaterialInventorySyncModal';
 import { CheckAllClassesModal } from '../components/CheckAllClassesModal';
 import { StaffHomeworkWorkspace } from '../components/StaffHomeworkWorkspace';
+import { buildNormalizedScheduleView, NormalizedScheduleSessionItem } from '../utils/sessionLessonResolver';
 
 type TeacherTab =
   | 'guide'
@@ -877,13 +878,48 @@ export const TeacherPortal: React.FC = () => {
     }
   }, [classes, newSessClassId]);
 
+  const normalizedTeacherSchedule = useMemo(
+    () =>
+      buildNormalizedScheduleView({
+        mode: 'teacher',
+        sessions,
+        classes,
+        attendance,
+        lessonItems,
+        classLessons: classLessonsDocs,
+        publishedStudioLessons: contentLessons,
+        viewerTimeZone: userTimeZone,
+        schoolTimeZone,
+      }),
+    [
+      sessions,
+      classes,
+      attendance,
+      lessonItems,
+      classLessonsDocs,
+      contentLessons,
+      userTimeZone,
+      schoolTimeZone,
+    ]
+  );
+
+  const normalizedSessionMap = useMemo(() => {
+    const map = new Map<string, NormalizedScheduleSessionItem>();
+    normalizedTeacherSchedule.items.forEach((item) => {
+      map.set(item.session.id, item);
+    });
+    return map;
+  }, [normalizedTeacherSchedule.items]);
+
   const sortedSessions = useMemo(
     () =>
-      [...sessions].sort((a, b) =>
-        `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
-      ),
-    [sessions]
+      normalizedTeacherSchedule.items
+        .filter((item) => !item.isOrphanOrTestClass && item.computedStatus !== 'Cancelled')
+        .map((item) => item.session),
+    [normalizedTeacherSchedule.items]
   );
+
+  const [showPastMySessions, setShowPastMySessions] = useState(false);
 
   // Default to TODAY's or the NEXT upcoming session (never a far-future session like 2027-05-17!)
   const defaultActiveSession = useMemo(() => {
@@ -1290,10 +1326,14 @@ export const TeacherPortal: React.FC = () => {
     const stuProfiles = enrolledStudentProfiles.filter((s) =>
       (sess.studentIds || []).includes(s.uid)
     );
+    const normViewerTz = normalizeTimeZone(userTimeZone);
+    const normSchoolTz = normalizeTimeZone(schoolTimeZone);
     const seen = new Set<string>();
     const labels: string[] = [];
     for (const stu of stuProfiles) {
-      const tz = normalizeTimeZone(stu.timeZone || schoolTimeZone);
+      if (!stu.timeZone) continue;
+      const tz = normalizeTimeZone(stu.timeZone);
+      if (tz === normViewerTz || tz === normSchoolTz) continue;
       if (seen.has(tz)) continue;
       seen.add(tz);
       const fmt = formatSessionLocalTime({
@@ -2432,71 +2472,151 @@ export const TeacherPortal: React.FC = () => {
             {/* Session List + Quick Scheduler */}
             <div className="lg:col-span-5 space-y-5">
               <div className="hq-card p-5 space-y-3">
-                <h2 className="text-lg font-semibold">My Sessions</h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-lg font-semibold">My Sessions</h2>
+                  <button
+                    type="button"
+                    onClick={() => selectTeacherTab('schedule')}
+                    className="text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3] hover:underline cursor-pointer"
+                  >
+                    Open full schedule →
+                  </button>
+                </div>
                 {sortedSessions.length === 0 ? (
                   <p className="text-xs text-[#6E6468] dark:text-neutral-400">
                     No sessions scheduled for your assigned classes yet.
                   </p>
                 ) : (
-                  <div className="space-y-2.5">
-                    {sortedSessions.map((sess) => {
+                  (() => {
+                    const upcomingItems = sortedSessions.filter((s) => {
+                      const norm = normalizedSessionMap.get(s.id);
+                      return norm ? !norm.isPast : s.date >= getMyanmarTodayIso();
+                    });
+                    const pastItems = sortedSessions
+                      .filter((s) => {
+                        const norm = normalizedSessionMap.get(s.id);
+                        return norm ? norm.isPast : s.date < getMyanmarTodayIso();
+                      })
+                      .reverse();
+
+                    const renderMySessionCard = (sess: ClassSession) => {
                       const selected = activeSession?.id === sess.id;
+                      const norm = normalizedSessionMap.get(sess.id);
+                      const statusLabel =
+                        norm?.computedStatus ||
+                        (sess.attendanceConfirmed ? 'Attended' : sess.status);
+                      const fmt = formatSessionLocalTime({
+                        startAtUtc: sess.startAtUtc,
+                        endAtUtc: sess.endAtUtc,
+                        date: sess.date,
+                        startTimeMmt: sess.startTimeMmt,
+                        endTimeMmt: sess.endTimeMmt,
+                        sourceTimeZone: sess.createdInTimeZone || schoolTimeZone,
+                        targetTimeZone: userTimeZone,
+                        schoolTimeZone,
+                        contextLabel: 'your time',
+                      });
+                      const stuTimes = getStudentTimesForSession(sess);
+                      const sameAsSchool =
+                        normalizeTimeZone(userTimeZone) === normalizeTimeZone(schoolTimeZone);
+
                       return (
                         <button
                           key={sess.id}
                           type="button"
                           onClick={() => setSelectedSessionId(sess.id)}
-                          className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                          className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
                             selected
                               ? 'bg-[#FFF6E0] dark:bg-[#B7791F]/15 border-[#1B1B1F]'
                               : 'bg-[#FFF2EC]/50 dark:bg-[#181417] border-[#1B1B1F]/25 dark:border-[#2E272B] hover:border-[#1B1B1F]'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <span className="font-bold text-sm truncate">{sess.className}</span>
-                            <StatusChip label={sess.attendanceConfirmed ? 'Confirmed' : sess.status} />
-                          </div>
-                          <div className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F] truncate">
-                            {sess.topic}
-                          </div>
-                          {(() => {
-                            const fmt = formatSessionLocalTime({
-                              startAtUtc: sess.startAtUtc,
-                              endAtUtc: sess.endAtUtc,
-                              date: sess.date,
-                              startTimeMmt: sess.startTimeMmt,
-                              endTimeMmt: sess.endTimeMmt,
-                              sourceTimeZone: sess.createdInTimeZone || schoolTimeZone,
-                              targetTimeZone: userTimeZone,
-                              schoolTimeZone,
-                              contextLabel: 'your time',
-                            });
-                            const stuTimes = getStudentTimesForSession(sess);
-                            const sameAsSchool =
-                              normalizeTimeZone(userTimeZone) === normalizeTimeZone(schoolTimeZone);
-                            return (
-                              <div className="mt-1 space-y-0.5">
-                                <div className="text-[11px] font-medium text-[#1F1A1C] dark:text-[#F4EDEF] tabular-nums flex items-center gap-1.5">
-                                  <Clock className="w-3.5 h-3.5 text-[#8A1F31] shrink-0" />
-                                  <span>{fmt.primary}</span>
-                                </div>
-                                {!sameAsSchool && (
-                                  <div className="text-[10px] text-[#6E6468] dark:text-neutral-400 pl-5">
-                                    {fmt.schoolSecondary}
-                                  </div>
-                                )}
-                                {stuTimes.length > 0 && (
-                                  <div className="text-[10px] text-[#8A1F31] dark:text-[#FF9EB0] pl-5">
-                                    Student&apos;s time: {stuTimes.join(' · ')}
-                                  </div>
-                                )}
+                          {/* Line 1: Time in viewer's timezone + Myanmar time */}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="text-xs font-extrabold text-[#1F1A1C] dark:text-[#F4EDEF] tabular-nums flex items-center gap-1.5">
+                                <Clock className="w-3.5 h-3.5 text-[#8A1F31] shrink-0" />
+                                <span className="truncate">{fmt.primary}</span>
                               </div>
-                            );
-                          })()}
+                              {!sameAsSchool && (
+                                <div className="text-[10px] text-[#6E6468] dark:text-neutral-400 pl-5">
+                                  {fmt.schoolSecondary}
+                                </div>
+                              )}
+                              {stuTimes.length > 0 && (
+                                <div className="text-[10px] text-[#8A1F31] dark:text-[#FF9EB0] pl-5">
+                                  Student&apos;s time: {stuTimes.join(' · ')}
+                                </div>
+                              )}
+                            </div>
+                            <StatusChip label={statusLabel} />
+                          </div>
+
+                          {/* Line 2: Class name + Level tag + Session # */}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-xs text-[#1B1B1F] dark:text-white">
+                              {norm?.className || sess.className}
+                            </span>
+                            {norm?.levelDisplay && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#8A1F31]/10 text-[#8A1F31] dark:text-[#FF9EB0] text-[10px] font-extrabold">
+                                {norm.levelDisplay}
+                              </span>
+                            )}
+                            {norm && norm.sessionNumber > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#1B1B1F]/10 dark:bg-white/10 text-[10px] font-bold">
+                                Session #{norm.sessionNumber}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Line 3: Lesson code tag + clean title once */}
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F]">
+                            {norm?.lessonCode && (
+                              <span className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-black/30 border border-[#8A1F31]/20 font-mono text-[10px] font-bold">
+                                {norm.lessonCode}
+                              </span>
+                            )}
+                            <span className="truncate">{norm?.cleanLessonTitle || sess.topic}</span>
+                          </div>
                         </button>
                       );
-                    })}
-                  </div>
+                    };
+
+                    return (
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-[#6E6468] dark:text-neutral-400">
+                          <span>Upcoming ({upcomingItems.length})</span>
+                          <span>Past ({pastItems.length})</span>
+                        </div>
+                        {upcomingItems.length > 0 ? (
+                          <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                            {upcomingItems.slice(0, 10).map(renderMySessionCard)}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                            No upcoming sessions scheduled.
+                          </p>
+                        )}
+                        {pastItems.length > 0 && (
+                          <div className="pt-2 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+                            <button
+                              type="button"
+                              onClick={() => setShowPastMySessions((p) => !p)}
+                              className="w-full flex items-center justify-between text-xs font-bold text-[#6E6468] dark:text-neutral-300 hover:text-[#8A1F31] py-1 cursor-pointer"
+                            >
+                              <span>Past sessions ({pastItems.length})</span>
+                              <span>{showPastMySessions ? 'Hide ▲' : 'Show ▼'}</span>
+                            </button>
+                            {showPastMySessions && (
+                              <div className="mt-2 space-y-2 max-h-[320px] overflow-y-auto pr-1">
+                                {pastItems.map(renderMySessionCard)}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()
                 )}
               </div>
 
@@ -3579,6 +3699,24 @@ export const TeacherPortal: React.FC = () => {
             holidays={publicSiteConfig.holidays}
             teachers={[effectiveProfile]}
             students={enrolledStudentProfiles}
+            attendance={attendance}
+            homework={homeworkList}
+            lessonItems={lessonItems}
+            classLessons={classLessonsDocs}
+            publishedStudioLessons={contentLessons}
+            onOpenCheckAllClasses={() => {
+              setCheckAllClassesInitialId(undefined);
+              setCheckAllClassesModalOpen(true);
+            }}
+            onOpenLesson={(sess) => {
+              const cohort = classes.find((c) => c.id === sess.classId);
+              if (cohort) {
+                setPrepareSessionTarget({ cohort, session: sess });
+              } else {
+                setSelectedSessionId(sess.id);
+                selectTeacherTab('attendance');
+              }
+            }}
             schoolTimeZone={schoolTimeZone}
             displayTimeZone={userTimeZone}
             isDemoSandbox={useLocalDemo}

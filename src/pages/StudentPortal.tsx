@@ -5729,54 +5729,57 @@ export const StudentPortal: React.FC = () => {
 
         {/* PHASE 4: STUDENT / GUARDIAN SCHEDULE, MYANMAR HOLIDAYS & MAKE-UP REQUESTS */}
         {activeTab === 'schedule' && effectiveProfile && (
-          <div className="space-y-4">
-            {classes.length > 1 && (
-              <div className="hq-card p-4 flex flex-wrap items-center justify-between gap-3">
-                <span className="text-xs font-bold text-[#6E6468] dark:text-[#A89CA0]">
-                  {t('student.classSelectorLabel', 'Class')}:
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {classes.map((cls) => (
-                    <button
-                      key={cls.id}
-                      type="button"
-                      onClick={() => selectStudentClass(cls.id)}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                        activeClass?.id === cls.id
-                          ? 'bg-[#8A1F31] text-white border-[#8A1F31] shadow-xs'
-                          : 'bg-white dark:bg-[#1F1A1D] text-[#1B1B1F] dark:text-white border-[#EFE5E3] dark:border-[#2E272B] hover:border-[#8A1F31]'
-                      }`}
-                    >
-                      {cls.name} (Level {formatLevelDisplayCode(cls.levelId)})
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            <CalendarWorkspace
-              mode={isGuardian ? 'guardian' : 'student'}
-              currentUser={linkedStudent || effectiveProfile}
-              classes={activeClass ? [activeClass] : classes}
-              sessions={
-                activeClass
-                  ? scheduleSessions.filter((s) => s.classId === activeClass.id)
-                  : scheduleSessions
+          <CalendarWorkspace
+            mode={isGuardian ? 'guardian' : 'student'}
+            currentUser={linkedStudent || effectiveProfile}
+            classes={classes}
+            sessions={scheduleSessions}
+            trialSlots={[]}
+            rescheduleRequests={rescheduleRequests}
+            holidays={publicSiteConfig.holidays}
+            attendance={attendance}
+            lessonItems={lessonItems}
+            classLessons={classLessonsDocs}
+            publishedStudioLessons={publishedStudioLessons}
+            completedLessonSet={completedLessonSet}
+            selectedClassId={selectedClassId}
+            onSelectClass={(classId) => {
+              if (classId && classId !== 'all') {
+                selectStudentClass(classId);
               }
-              trialSlots={[]}
-              rescheduleRequests={rescheduleRequests}
-              holidays={publicSiteConfig.holidays}
-              schoolTimeZone={schoolTimeZone}
-              displayTimeZone={userTimeZone}
-              isDemoSandbox={useLocalDemo}
-              onDemoAddReschedule={(req) =>
-                setDemoData((prev) => ({
-                  ...prev,
-                  rescheduleRequests: [req, ...prev.rescheduleRequests],
-                }))
+            }}
+            onOpenLesson={(sess) => {
+              const resolved = getSessionLesson(sess.classId, sess.id, sessionResolverCtx);
+              if (resolved) {
+                setActiveStudioLessonContext({
+                  lesson: resolved.lessonDoc,
+                  session: resolved.session,
+                  classCohort: classes.find((c) => c.id === sess.classId),
+                });
+                void recordActivity(
+                  'opened_lesson',
+                  `Opened lesson ${resolved.lessonDoc.lessonCode || resolved.lessonDoc.title}`,
+                  { lessonCode: resolved.lessonDoc.lessonCode }
+                );
+              } else {
+                if (sess.classId) selectStudentClass(sess.classId);
+                selectStudentTab('lessons');
               }
-              onToast={(msg) => setJoinBanner(msg)}
-            />
-          </div>
+            }}
+            onJoinLiveClass={(sess) => {
+              void handleJoinSession(sess);
+            }}
+            schoolTimeZone={schoolTimeZone}
+            displayTimeZone={userTimeZone}
+            isDemoSandbox={useLocalDemo}
+            onDemoAddReschedule={(req) =>
+              setDemoData((prev) => ({
+                ...prev,
+                rescheduleRequests: [req, ...prev.rescheduleRequests],
+              }))
+            }
+            onToast={(msg) => setJoinBanner(msg)}
+          />
         )}
 
         {/* PHASE 4: STUDENT / GUARDIAN ANNOUNCEMENTS & DIRECT MESSAGES */}

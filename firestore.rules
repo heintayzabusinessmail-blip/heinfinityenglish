@@ -512,7 +512,7 @@ service cloud.firestore {
         && isOptionalBool(data, 'manuallyAssigned')
         && isOptionalBool(data, 'attendanceConfirmed')
         && isOptionalString(data, 'updatedAt', 40)
-        && data.status in ['Scheduled', 'Live', 'Completed', 'Cancelled'];
+        && data.status in ['Scheduled', 'Live', 'Completed', 'Not marked', 'Cancelled'];
     }
 
     function isValidAttendance(data) {
@@ -2210,10 +2210,7 @@ service cloud.firestore {
         || ('guardianIds' in existing() && request.auth.uid in existing().guardianIds)
         || (
           exists(/databases/$(database)/documents/classes/$(existing().classId))
-          && (
-            request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
-            || get(/databases/$(database)/documents/classes/$(existing().classId)).data.joinCodeActive == true
-          )
+          && request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
         )
       );
       allow list: if isVerified() && (
@@ -2223,10 +2220,7 @@ service cloud.firestore {
         || ('guardianIds' in resource.data && request.auth.uid in resource.data.guardianIds)
         || (
           exists(/databases/$(database)/documents/classes/$(resource.data.classId))
-          && (
-            request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
-            || get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.joinCodeActive == true
-          )
+          && request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
         )
       );
       allow create: if isOwner() || (isValidId(sessionId) && isStaff() && isValidSession(incoming()));

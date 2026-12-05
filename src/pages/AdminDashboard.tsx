@@ -274,6 +274,7 @@ import { StaffResultsWorkspace } from '../components/StaffResultsWorkspace';
 import { MaterialInventorySyncModal } from '../components/MaterialInventorySyncModal';
 import { CheckAllClassesModal } from '../components/CheckAllClassesModal';
 import { StaffHomeworkWorkspace } from '../components/StaffHomeworkWorkspace';
+import { buildNormalizedScheduleView } from '../utils/sessionLessonResolver';
 import { fetchAndBuildAttachedB2Bank } from '../utils/b2BankLoader';
 import { buildAutoScheduleForLevel } from '../utils/levelTemplateEngine';
 import { computeOwnerPracticeDashboardMetrics } from '../utils/practiceHub';
@@ -5156,48 +5157,104 @@ export const AdminDashboard: React.FC = () => {
               <div className="hq-card p-6 space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-lg font-semibold">Today&apos;s &amp; upcoming classes</h2>
-                  <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
-                    {getCityLabelForTimeZone(activeAdminTimeZone)} ({getTimeZoneOffsetSummary(activeAdminTimeZone)})
-                  </span>
-                </div>
-                {sessions.length === 0 ? (
-                  <p className="text-xs text-[#6E6468] dark:text-neutral-400">
-                    No sessions yet. Click <strong>Seed Demo Data</strong> above to populate sample Myanmar cohorts.
-                  </p>
-                ) : (
-                  <div className="space-y-2.5">
-                    {sessions.slice(0, 5).map((s) => (
-                      <div
-                        key={s.id}
-                        className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FFF2EC]/50 dark:bg-[#181417]"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="font-bold text-sm truncate">{s.className}</div>
-                          <div className="text-xs text-[#6E6468] dark:text-neutral-400 truncate">
-                            {s.topic}
-                          </div>
-                          <SessionLocalTimeDisplay
-                            startAtUtc={s.startAtUtc}
-                            endAtUtc={s.endAtUtc}
-                            date={s.date}
-                            startTimeMmt={s.startTimeMmt}
-                            endTimeMmt={s.endTimeMmt}
-                            sourceTimeZone={s.createdInTimeZone || schoolTimeZone}
-                            targetTimeZone={activeAdminTimeZone}
-                            schoolTimeZone={schoolTimeZone}
-                            contextLabel={activeAdminContextLabel}
-                            showCalendarButtons
-                            compactCalendar
-                            eventUid={`sess-${s.id}`}
-                            eventTitle={`${s.className} — ${s.topic}`}
-                            eventLocation={s.meetingUrl || 'Online'}
-                          />
-                        </div>
-                        <StatusChip label={s.status} />
-                      </div>
-                    ))}
+                  <div className="flex items-center gap-3">
+                    <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                      {getCityLabelForTimeZone(activeAdminTimeZone)} ({getTimeZoneOffsetSummary(activeAdminTimeZone)})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => selectAdminTab('calendar')}
+                      className="text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3] hover:underline cursor-pointer"
+                    >
+                      Open schedule →
+                    </button>
                   </div>
-                )}
+                </div>
+                {(() => {
+                  const normalizedSchedule = buildNormalizedScheduleView({
+                    mode: 'owner',
+                    sessions,
+                    classes,
+                    attendance,
+                    lessonItems,
+                    classLessons: classLessonsDocs,
+                    publishedStudioLessons: contentLessons,
+                    viewerTimeZone: activeAdminTimeZone,
+                    schoolTimeZone,
+                  });
+                  const activeItems = normalizedSchedule.items.filter(
+                    (item) => !item.isOrphanOrTestClass && item.computedStatus !== 'Cancelled'
+                  );
+                  const upcomingOnly = activeItems.filter((item) => !item.isPast);
+                  const previewItems = (
+                    upcomingOnly.length > 0 ? upcomingOnly : [...activeItems].reverse()
+                  ).slice(0, 5);
+
+                  if (previewItems.length === 0) {
+                    return (
+                      <p className="text-xs text-[#6E6468] dark:text-neutral-400">
+                        No sessions yet. Click <strong>Seed Demo Data</strong> above to populate sample Myanmar cohorts.
+                      </p>
+                    );
+                  }
+
+                  return (
+                    <div className="space-y-2.5">
+                      {previewItems.map((item) => {
+                        const s = item.session;
+                        return (
+                          <div
+                            key={s.id}
+                            className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FFF2EC]/50 dark:bg-[#181417]"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <SessionLocalTimeDisplay
+                                startAtUtc={s.startAtUtc}
+                                endAtUtc={s.endAtUtc}
+                                date={s.date}
+                                startTimeMmt={s.startTimeMmt}
+                                endTimeMmt={s.endTimeMmt}
+                                sourceTimeZone={s.createdInTimeZone || schoolTimeZone}
+                                targetTimeZone={activeAdminTimeZone}
+                                schoolTimeZone={schoolTimeZone}
+                                contextLabel={activeAdminContextLabel}
+                                showCalendarButtons
+                                compactCalendar
+                                eventUid={`sess-${s.id}`}
+                                eventTitle={`${item.className} — ${item.cleanLessonTitle}`}
+                                eventLocation={s.meetingUrl || 'Online'}
+                              />
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-sm text-[#1B1B1F] dark:text-white truncate">
+                                  {item.className}
+                                </span>
+                                {item.levelDisplay && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#8A1F31]/10 text-[#8A1F31] dark:text-[#FF9EB0] text-[10px] font-extrabold">
+                                    {item.levelDisplay}
+                                  </span>
+                                )}
+                                {item.sessionNumber > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#1B1B1F]/10 dark:bg-white/10 text-[10px] font-bold">
+                                    Session #{item.sessionNumber}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#6E6468] dark:text-neutral-300">
+                                {item.lessonCode && (
+                                  <span className="px-1.5 py-0.5 rounded bg-white dark:bg-black/30 border border-[#8A1F31]/20 font-mono text-[10px] font-bold text-[#8A1F31] dark:text-[#FFD23F]">
+                                    {item.lessonCode}
+                                  </span>
+                                )}
+                                <span className="truncate font-semibold">{item.cleanLessonTitle}</span>
+                              </div>
+                            </div>
+                            <StatusChip label={item.computedStatus} />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="hq-card p-5 space-y-3">
@@ -7628,6 +7685,23 @@ export const AdminDashboard: React.FC = () => {
             holidays={publicSiteConfig.holidays}
             teachers={teachersList}
             students={studentsList}
+            attendance={attendance}
+            homework={homeworkList}
+            lessonItems={lessonItems}
+            classLessons={classLessonsDocs}
+            publishedStudioLessons={contentLessons}
+            onOpenCheckAllClasses={() => {
+              setCheckAllClassesInitialId(undefined);
+              setCheckAllClassesModalOpen(true);
+            }}
+            onOpenLesson={(sess) => {
+              const cohort = classes.find((c) => c.id === sess.classId);
+              if (cohort) {
+                setScheduleModalCohort(cohort);
+              } else {
+                selectAdminTab('lessons');
+              }
+            }}
             schoolTimeZone={schoolTimeZone}
             displayTimeZone={activeAdminTimeZone}
             displayContextLabel={activeAdminContextLabel}

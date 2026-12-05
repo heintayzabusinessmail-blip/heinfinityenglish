@@ -344,7 +344,7 @@ export interface ClassSession {
   lessonNotes?: string;
   manuallyAssigned?: boolean;
   attendanceConfirmed?: boolean;
-  status: 'Scheduled' | 'Live' | 'Completed' | 'Cancelled';
+  status: 'Scheduled' | 'Live' | 'Completed' | 'Not marked' | 'Cancelled';
 }
 
 export type AttendanceStatus = 'Present' | 'Late' | 'Absent' | 'Excused';

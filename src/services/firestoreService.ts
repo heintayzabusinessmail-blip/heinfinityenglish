@@ -27,6 +27,10 @@ import {
   deduplicatePracticeQuizzes,
   DuplicateSessionMergeGroup,
   extractCanonicalLessonCode,
+  getSessionTimeBoundsMs,
+  isOrphanOrTestClass,
+  isPlaceholderSession,
+  normalizeClassNameKey,
 } from '../utils/sessionLessonResolver';
 import {
   Announcement,
@@ -10328,17 +10332,35 @@ export function buildCheckAllClassesAuditReport(params: {
 
   const reports: ClassAuditReport[] = [];
 
+  const activeClassIdSet = new Set(classes.map((c) => c.id));
   for (const cohort of classes) {
     const classLevel = cohort.levelId;
-    const rawClassSessions = sessions.filter(
-      (s) => s.classId === cohort.id && s.status !== 'Cancelled'
-    );
+    const cohortNormName = normalizeClassNameKey(cohort.name);
+    const rawClassSessions = sessions
+      .filter((s) => {
+        if (s.status === 'Cancelled') return false;
+        if (s.classId === cohort.id) return true;
+        if (
+          !activeClassIdSet.has(s.classId) &&
+          cohortNormName &&
+          normalizeClassNameKey(s.className) === cohortNormName
+        ) {
+          return true;
+        }
+        return false;
+      })
+      .map((s) =>
+        s.classId === cohort.id
+          ? s
+          : { ...s, classId: cohort.id, className: cohort.name, levelId: cohort.levelId }
+      );
 
     const { keptSessions, duplicateGroups } = deduplicateClassSessions({
       sessions: rawClassSessions,
       attendance,
       lessonItems,
       classLessons,
+      activeClassIds: activeClassIdSet,
     });
 
     const sortedClean = [...keptSessions].sort((a, b) =>
@@ -10755,7 +10777,23 @@ export async function applyClassAuditFixes(params: {
     updatedSessions += 1;
 
     for (const mergedId of row.mergedSessionIds) {
-      batch.delete(doc(db, 'sessions', mergedId));
+      const mergedSess = sessionMapById.get(mergedId);
+      if (mergedSess) {
+        batch.set(
+          doc(db, 'sessions', mergedId),
+          stripUndefinedDeep({
+            ...mergedSess,
+            status: 'Cancelled' as const,
+            updatedAt: nowIso,
+          }),
+          { merge: true }
+        );
+      } else {
+        batch.update(doc(db, 'sessions', mergedId), {
+          status: 'Cancelled',
+          updatedAt: nowIso,
+        });
+      }
       mergedDuplicateSessions += 1;
     }
   }
@@ -10860,6 +10898,630 @@ export async function applyClassAuditFixes(params: {
     cleanedStudentProfiles,
   };
 }
+
+// ==========================================
+// SCHEDULE CLEANUP AUDIT & FIX ("Clean schedule")
+// ==========================================
+
+export interface ScheduleCleanupActionRow {
+  id: string;
+  category: 'duplicate' | 'placeholder' | 'orphan' | 'stale_past_status';
+  classId: string;
+  className: string;
+  levelId: string;
+  date: string;
+  startTimeMmt: string;
+  beforeSummary: string;
+  afterSummary: string;
+  keptSessionId?: string;
+  closedSessionIds: string[];
+  updatedSessionPayload?: Partial<ClassSession>;
+  preservedItems: string[];
+}
+
+export interface ScheduleCleanupReport {
+  totalRawActiveSessions: number;
+  totalCleanActiveSessions: number;
+  duplicateSessionsCount: number;
+  placeholderSessionsCount: number;
+  orphanSessionsCount: number;
+  stalePastScheduledCount: number;
+  orphanClassIdsToArchive: string[];
+  actions: ScheduleCleanupActionRow[];
+  hasAnyChanges: boolean;
+}
+
+export function buildScheduleCleanupReport(params: {
+  classes: ClassCohort[];
+  sessions: ClassSession[];
+  attendance: AttendanceRecord[];
+  homework?: HomeworkAssignment[];
+  lessonItems?: LessonItem[];
+  classLessons?: ClassLessonDoc[];
+  allLessons?: ContentLessonDoc[];
+  schoolTimeZone?: string;
+  nowMs?: number;
+}): ScheduleCleanupReport {
+  const {
+    classes,
+    sessions,
+    attendance,
+    homework = [],
+    lessonItems = [],
+    classLessons = [],
+    allLessons = [],
+    schoolTimeZone = DEFAULT_SCHOOL_TIMEZONE,
+    nowMs = Date.now(),
+  } = params;
+
+  const activeRawSessions = sessions.filter(
+    (s) => s.status !== 'Cancelled' && (s.status as string) !== 'Archived'
+  );
+
+  // Identify valid active classes vs test/orphan classes (like "Pre-Inter")
+  const cohortById = new Map<string, ClassCohort>(classes.map((c) => [c.id, c]));
+  const primaryCohortByNormName = new Map<string, ClassCohort>();
+  const orphanClassIdsToArchive = new Set<string>();
+
+  for (const c of classes) {
+    if (isOrphanOrTestClass(c.id, c.name, c)) {
+      if (c.status !== 'Archived') {
+        orphanClassIdsToArchive.add(c.id);
+      }
+      continue;
+    }
+    const key = normalizeClassNameKey(c.name);
+    if (!key) continue;
+    if (!primaryCohortByNormName.has(key)) {
+      primaryCohortByNormName.set(key, c);
+    }
+  }
+
+  const validClassIdSet = new Set(
+    Array.from(primaryCohortByNormName.values()).map((c) => c.id)
+  );
+
+  const actions: ScheduleCleanupActionRow[] = [];
+  let duplicateSessionsCount = 0;
+  let placeholderSessionsCount = 0;
+  let orphanSessionsCount = 0;
+  let stalePastScheduledCount = 0;
+
+  const validSessionsByCohort = new Map<string, ClassSession[]>();
+
+  // 1. Separate orphan/test sessions (e.g. "Pre-Inter" or deleted classes) from valid class sessions
+  for (const s of activeRawSessions) {
+    const directCohort = cohortById.get(s.classId);
+    const nameCohort =
+      directCohort && !isOrphanOrTestClass(directCohort.id, directCohort.name, directCohort)
+        ? directCohort
+        : primaryCohortByNormName.get(normalizeClassNameKey(s.className));
+
+    const isOrphan =
+      !nameCohort || isOrphanOrTestClass(nameCohort.id, s.className || nameCohort.name, nameCohort);
+
+    if (isOrphan) {
+      orphanSessionsCount += 1;
+      const attCount = attendance.filter((a) => a.sessionId === s.id).length;
+      const preserved: string[] = [];
+      if (attCount > 0) preserved.push(`${attCount} attendance record(s) kept`);
+      if (s.lessonNotes?.trim()) preserved.push('Teacher notes kept');
+
+      actions.push({
+        id: `orphan_${s.id}`,
+        category: 'orphan',
+        classId: s.classId,
+        className: s.className || directCohort?.name || 'Orphan / Deleted Class',
+        levelId: s.levelId || directCohort?.levelId || 'B1',
+        date: s.date,
+        startTimeMmt: s.startTimeMmt,
+        beforeSummary: `${s.className || 'Orphan class'} — ${s.lessonCode ? `${s.lessonCode} · ` : ''}${s.lessonTitle || s.topic || 'Session'} (${s.status})`,
+        afterSummary: 'Archive / Mark Cancelled (hide from active schedule)',
+        closedSessionIds: [s.id],
+        preservedItems: preserved,
+      });
+      continue;
+    }
+
+    const reassociated: ClassSession =
+      s.classId === nameCohort.id
+        ? s
+        : {
+            ...s,
+            classId: nameCohort.id,
+            className: nameCohort.name,
+            levelId: nameCohort.levelId,
+          };
+
+    const list = validSessionsByCohort.get(nameCohort.id) || [];
+    list.push(reassociated);
+    validSessionsByCohort.set(nameCohort.id, list);
+  }
+
+  let totalCleanActiveSessions = 0;
+
+  // 2. For each valid class, deduplicate sessions, handle empty placeholders ("Session 1"), and fix stale past "Scheduled" statuses
+  for (const [cid, classSessList] of validSessionsByCohort.entries()) {
+    const cohort = cohortById.get(cid) || primaryCohortByNormName.get(normalizeClassNameKey(classSessList[0]?.className));
+    if (!cohort) continue;
+
+    const { keptSessions, duplicateGroups } = deduplicateClassSessions({
+      sessions: classSessList,
+      attendance,
+      lessonItems,
+      classLessons,
+      activeClassIds: validClassIdSet,
+    });
+
+    const dupByKeptId = new Map<string, DuplicateSessionMergeGroup>();
+    for (const dg of duplicateGroups) {
+      dupByKeptId.set(dg.keptSession.id, dg);
+      const mergedPlaceholders = dg.mergedSessions.filter((m) => isPlaceholderSession(m));
+      const mergedNonPlaceholders = dg.mergedSessions.filter((m) => !isPlaceholderSession(m));
+
+      placeholderSessionsCount += mergedPlaceholders.length;
+      duplicateSessionsCount += mergedNonPlaceholders.length + (mergedPlaceholders.length > 0 && mergedNonPlaceholders.length === 0 ? mergedPlaceholders.length : 0);
+
+      const allGroupIds = new Set([dg.keptSession.id, ...dg.mergedSessions.map((m) => m.id)]);
+      const attCount = attendance.filter((a) => allGroupIds.has(a.sessionId)).length;
+      const hwCount = homework.filter((h) => h.sessionId && allGroupIds.has(h.sessionId)).length;
+      const preserved: string[] = [];
+      if (attCount > 0) preserved.push(`${attCount} attendance record(s)`);
+      if (hwCount > 0) preserved.push(`${hwCount} homework link(s)`);
+      if (dg.keptSession.lessonNotes?.trim()) preserved.push('Teacher notes');
+      if (dg.keptSession.meetingUrl?.trim()) preserved.push('Zoom link');
+
+      const mergedLabels = dg.mergedSessions
+        .map((m) => `${m.topic || m.lessonTitle || m.id}${isPlaceholderSession(m) ? ' [empty placeholder]' : ''}`)
+        .join(' + ');
+
+      actions.push({
+        id: `dup_${dg.keptSession.id}`,
+        category: mergedPlaceholders.length > 0 ? 'placeholder' : 'duplicate',
+        classId: cohort.id,
+        className: cohort.name,
+        levelId: cohort.levelId,
+        date: dg.date,
+        startTimeMmt: dg.startTimeMmt,
+        beforeSummary: `${dg.mergedSessions.length + 1} sessions at ${dg.date} ${dg.startTimeMmt}: kept "${dg.keptSession.lessonTitle || dg.keptSession.topic}" + duplicate (${mergedLabels})`,
+        afterSummary: `Merge into 1 session (${dg.keptSession.id}) & close ${dg.mergedSessions.length} duplicate/placeholder record(s)`,
+        keptSessionId: dg.keptSession.id,
+        closedSessionIds: dg.mergedSessions.map((m) => m.id),
+        preservedItems: preserved,
+      });
+    }
+
+    // Check for standalone redundant "Session 1" placeholder if the class already has a 1A session and 0 attendance on the placeholder
+    const hasRealLesson1A = keptSessions.some((s) =>
+      /-1A$/i.test((s.lessonCode || extractCanonicalLessonCode(s.topic || s.lessonTitle)).trim())
+    );
+    const attSessionIds = new Set(attendance.map((a) => a.sessionId));
+    const finalKept: ClassSession[] = [];
+
+    for (const s of keptSessions) {
+      if (
+        isPlaceholderSession(s) &&
+        !attSessionIds.has(s.id) &&
+        !s.attendanceConfirmed &&
+        !(s.lessonNotes && s.lessonNotes.trim()) &&
+        hasRealLesson1A &&
+        /^(?:[a-z0-9+]+\s+)?(?:live\s+)?session\s*#?1$/i.test((s.topic || s.lessonTitle || '').trim())
+      ) {
+        placeholderSessionsCount += 1;
+        actions.push({
+          id: `placeholder_${s.id}`,
+          category: 'placeholder',
+          classId: cohort.id,
+          className: cohort.name,
+          levelId: cohort.levelId,
+          date: s.date,
+          startTimeMmt: s.startTimeMmt,
+          beforeSummary: `Empty placeholder "${s.topic || 'Session 1'}" with no lesson`,
+          afterSummary: 'Close redundant placeholder (mark Cancelled)',
+          closedSessionIds: [s.id],
+          preservedItems: [],
+        });
+        continue;
+      }
+      finalKept.push(s);
+    }
+
+    const sortedKept = [...finalKept].sort((a, b) =>
+      `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
+    );
+
+    totalCleanActiveSessions += sortedKept.length;
+
+    const isEmpowerOrder = (cohort.lessonPlanMode || 'empower_order') === 'empower_order';
+    const includeOptional = cohort.includeOptionalLessons ?? true;
+    const selectedSet =
+      cohort.selectedLessonCodes && cohort.selectedLessonCodes.length > 0
+        ? new Set(cohort.selectedLessonCodes.map((c) => c.toUpperCase()))
+        : null;
+
+    const structureItems = getStructureItemsForLevel(cohort.levelId, allLessons)
+      .filter((item) => {
+        if (selectedSet) return selectedSet.has(item.lessonCode.toUpperCase());
+        if (!includeOptional && !item.countsAsClassDay) return false;
+        return true;
+      })
+      .sort((a, b) =>
+        compareEmpowerLessonCodes(
+          a.lessonCode,
+          b.lessonCode,
+          a.unitNumber,
+          b.unitNumber,
+          a.order,
+          b.order
+        )
+      );
+
+    sortedKept.forEach((sess, idx) => {
+      const sessionNumber = idx + 1;
+      const dupGroup = dupByKeptId.get(sess.id);
+      const allIds = new Set([sess.id, ...(dupGroup ? dupGroup.mergedSessions.map((m) => m.id) : [])]);
+      const { endMs } = getSessionTimeBoundsMs(sess, schoolTimeZone);
+      const isPast = Number.isFinite(endMs) && endMs < nowMs;
+
+      const hasAttendance =
+        Boolean(sess.attendanceConfirmed) ||
+        attendance.some(
+          (a) =>
+            allIds.has(a.sessionId) &&
+            (a.status === 'Present' || a.status === 'Late' || a.confirmedByTeacher)
+        );
+
+      const targetStructure = isEmpowerOrder ? structureItems[idx] : undefined;
+      const rawCode =
+        sess.lessonCode || extractCanonicalLessonCode(sess.topic || sess.lessonTitle);
+      const nextCode =
+        isEmpowerOrder && targetStructure
+          ? targetStructure.lessonCode
+          : rawCode || targetStructure?.lessonCode || '';
+      const nextStruct =
+        targetStructure ||
+        (nextCode ? getStructureItemByLessonCode(nextCode, allLessons) : undefined);
+      const nextTitle = nextStruct
+        ? formatCleanLessonTitle(
+            nextStruct.lessonName,
+            nextStruct.lessonCode,
+            nextStruct.shortLessonCode
+          )
+        : formatCleanLessonTitle(sess.lessonTitle || sess.topic, nextCode);
+      const nextUnitNum = nextStruct?.unitNumber || sess.unitNumber || 1;
+
+      const wasPlaceholderWithoutLesson = isPlaceholderSession(sess) && Boolean(nextCode);
+      if (wasPlaceholderWithoutLesson && !dupGroup) {
+        placeholderSessionsCount += 1;
+      }
+
+      const isStalePastScheduled = isPast && sess.status === 'Scheduled';
+      const nextStatus: ClassSession['status'] = isStalePastScheduled
+        ? hasAttendance
+          ? 'Completed'
+          : 'Not marked'
+        : sess.status;
+
+      const titleOrCodeChanged =
+        sess.classId !== cohort.id ||
+        sess.className !== cohort.name ||
+        sess.sessionNumber !== sessionNumber ||
+        (nextCode && sess.lessonCode !== nextCode) ||
+        (nextTitle && (sess.lessonTitle !== nextTitle || sess.topic !== nextTitle));
+
+      if (isStalePastScheduled) {
+        stalePastScheduledCount += 1;
+      }
+
+      if (isStalePastScheduled || wasPlaceholderWithoutLesson || titleOrCodeChanged || dupGroup) {
+        const updatedPayload: Partial<ClassSession> = {
+          classId: cohort.id,
+          className: cohort.name,
+          levelId: cohort.levelId,
+          lessonLevelId: cohort.levelId,
+          sessionNumber,
+          unitNumber: nextUnitNum,
+          ...(nextCode
+            ? {
+                lessonCode: nextCode,
+                practiceSetId: nextStruct?.practiceSetId || `${nextCode}-PRAC`,
+                studioLessonId: nextCode,
+              }
+            : {}),
+          ...(nextTitle ? { lessonTitle: nextTitle, topic: nextTitle } : {}),
+          attendanceConfirmed: hasAttendance,
+          status: nextStatus,
+        };
+
+        if (isStalePastScheduled || wasPlaceholderWithoutLesson) {
+          actions.push({
+            id: `update_${sess.id}`,
+            category: wasPlaceholderWithoutLesson ? 'placeholder' : 'stale_past_status',
+            classId: cohort.id,
+            className: cohort.name,
+            levelId: cohort.levelId,
+            date: sess.date,
+            startTimeMmt: sess.startTimeMmt,
+            beforeSummary: `${sess.topic || sess.lessonTitle || 'Session'} · status: "${sess.status}"`,
+            afterSummary: `${nextCode ? `${nextCode} · ` : ''}${nextTitle} · status: "${nextStatus}"`,
+            keptSessionId: sess.id,
+            closedSessionIds: [],
+            updatedSessionPayload: updatedPayload,
+            preservedItems: hasAttendance ? ['Attendance confirmed'] : [],
+          });
+        } else if (dupGroup) {
+          // Attach updatedSessionPayload onto the duplicate action row so the kept session also gets clean title & Empower order
+          const existingDupAction = actions.find((a) => a.id === `dup_${sess.id}`);
+          if (existingDupAction) {
+            existingDupAction.updatedSessionPayload = updatedPayload;
+          }
+        } else if (titleOrCodeChanged) {
+          actions.push({
+            id: `norm_${sess.id}`,
+            category: 'duplicate',
+            classId: cohort.id,
+            className: cohort.name,
+            levelId: cohort.levelId,
+            date: sess.date,
+            startTimeMmt: sess.startTimeMmt,
+            beforeSummary: `${sess.topic || sess.lessonTitle || 'Session'}`,
+            afterSummary: `Session #${sessionNumber} · ${nextCode ? `${nextCode} · ` : ''}${nextTitle}`,
+            keptSessionId: sess.id,
+            closedSessionIds: [],
+            updatedSessionPayload: updatedPayload,
+            preservedItems: [],
+          });
+        }
+      }
+    });
+  }
+
+  const hasAnyChanges =
+    duplicateSessionsCount > 0 ||
+    placeholderSessionsCount > 0 ||
+    orphanSessionsCount > 0 ||
+    stalePastScheduledCount > 0 ||
+    actions.length > 0;
+
+  return {
+    totalRawActiveSessions: activeRawSessions.length,
+    totalCleanActiveSessions,
+    duplicateSessionsCount,
+    placeholderSessionsCount,
+    orphanSessionsCount,
+    stalePastScheduledCount,
+    orphanClassIdsToArchive: Array.from(orphanClassIdsToArchive),
+    actions,
+    hasAnyChanges,
+  };
+}
+
+export async function applyScheduleCleanupFixes(params: {
+  report: ScheduleCleanupReport;
+  sessions: ClassSession[];
+  attendance: AttendanceRecord[];
+  homework?: HomeworkAssignment[];
+  lessonItems?: LessonItem[];
+  classLessons?: ClassLessonDoc[];
+  actor: { uid: string; email: string; role: UserRole };
+}): Promise<{
+  mergedOrClosedCount: number;
+  updatedSessionsCount: number;
+  archivedOrphanClassesCount: number;
+  repointedRecordsCount: number;
+}> {
+  const {
+    report,
+    sessions,
+    attendance,
+    homework = [],
+    lessonItems = [],
+    classLessons = [],
+    actor,
+  } = params;
+
+  const nowIso = new Date().toISOString();
+  const sessionById = new Map(sessions.map((s) => [s.id, s]));
+
+  // Map closedSessionId -> keptSessionId (when merged)
+  const mergedToKept = new Map<string, string>();
+  const keptPayloadById = new Map<string, Partial<ClassSession>>();
+  const closedSessionIdSet = new Set<string>();
+
+  for (const act of report.actions) {
+    if (act.keptSessionId && act.updatedSessionPayload) {
+      keptPayloadById.set(act.keptSessionId, {
+        ...(keptPayloadById.get(act.keptSessionId) || {}),
+        ...act.updatedSessionPayload,
+      });
+    }
+    for (const cid of act.closedSessionIds) {
+      closedSessionIdSet.add(cid);
+      if (act.keptSessionId) {
+        mergedToKept.set(cid, act.keptSessionId);
+      }
+    }
+  }
+
+  // Use chunked batches (max 400 operations per batch)
+  const ops: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
+  let mergedOrClosedCount = 0;
+  let updatedSessionsCount = 0;
+  let archivedOrphanClassesCount = 0;
+  let repointedRecordsCount = 0;
+
+  // 1. Re-point attendance, homework, lessonItems, and classLessons from merged sessions to kept sessions (never delete!)
+  for (const att of attendance) {
+    const targetKeptId = mergedToKept.get(att.sessionId);
+    if (!targetKeptId) continue;
+    const newAttId = `${targetKeptId}_${att.studentId}`;
+    ops.push((b) => {
+      b.set(
+        doc(db, 'attendance', newAttId),
+        stripUndefinedDeep({
+          ...att,
+          id: newAttId,
+          sessionId: targetKeptId,
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      );
+    });
+    repointedRecordsCount += 1;
+  }
+
+  for (const hw of homework) {
+    if (!hw.sessionId) continue;
+    const targetKeptId = mergedToKept.get(hw.sessionId);
+    if (!targetKeptId) continue;
+    ops.push((b) => {
+      b.set(
+        doc(db, 'homework', hw.id),
+        stripUndefinedDeep({
+          ...hw,
+          sessionId: targetKeptId,
+        }),
+        { merge: true }
+      );
+    });
+    repointedRecordsCount += 1;
+  }
+
+  for (const li of lessonItems) {
+    if (!li.sessionId) continue;
+    const targetKeptId = mergedToKept.get(li.sessionId);
+    if (!targetKeptId) continue;
+    ops.push((b) => {
+      b.set(
+        doc(db, 'lessonItems', li.id),
+        stripUndefinedDeep({
+          ...li,
+          sessionId: targetKeptId,
+        }),
+        { merge: true }
+      );
+    });
+    repointedRecordsCount += 1;
+  }
+
+  for (const cl of classLessons) {
+    if (!cl.sessionId) continue;
+    const targetKeptId = mergedToKept.get(cl.sessionId);
+    if (!targetKeptId) continue;
+    ops.push((b) => {
+      b.set(
+        doc(db, 'classLessons', cl.id),
+        stripUndefinedDeep({
+          ...cl,
+          sessionId: targetKeptId,
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      );
+    });
+    repointedRecordsCount += 1;
+  }
+
+  // 2. Update kept sessions (with merged notes/Zoom/students + updated status Completed/Not marked + clean lesson title)
+  for (const [keptId, patch] of keptPayloadById.entries()) {
+    if (closedSessionIdSet.has(keptId)) continue;
+    const baseSess = sessionById.get(keptId);
+    if (!baseSess) continue;
+
+    // Also merge any notes, meetingUrl, or studentIds from sessions merged into keptId
+    let mergedNotes = baseSess.lessonNotes || '';
+    let mergedMeetingUrl = baseSess.meetingUrl || '';
+    const mergedStudents = new Set<string>(baseSess.studentIds || []);
+    for (const [closedId, targetId] of mergedToKept.entries()) {
+      if (targetId !== keptId) continue;
+      const dupSess = sessionById.get(closedId);
+      if (!dupSess) continue;
+      if (dupSess.lessonNotes && dupSess.lessonNotes.trim() && !mergedNotes.includes(dupSess.lessonNotes.trim())) {
+        mergedNotes = mergedNotes
+          ? `${mergedNotes}\n${dupSess.lessonNotes.trim()}`.slice(0, 1900)
+          : dupSess.lessonNotes.trim().slice(0, 1900);
+      }
+      if (!mergedMeetingUrl && dupSess.meetingUrl) {
+        mergedMeetingUrl = dupSess.meetingUrl;
+      }
+      for (const sid of dupSess.studentIds || []) mergedStudents.add(sid);
+    }
+
+    ops.push((b) => {
+      b.set(
+        doc(db, 'sessions', keptId),
+        stripUndefinedDeep({
+          ...baseSess,
+          ...patch,
+          studentIds: Array.from(mergedStudents).slice(0, 50),
+          ...(mergedMeetingUrl ? { meetingUrl: mergedMeetingUrl } : {}),
+          ...(mergedNotes ? { lessonNotes: mergedNotes } : {}),
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      );
+    });
+    updatedSessionsCount += 1;
+  }
+
+  // 3. Close duplicate, placeholder, and orphan sessions by marking status: 'Cancelled' (never delete!)
+  for (const closedId of closedSessionIdSet) {
+    const baseSess = sessionById.get(closedId);
+    if (!baseSess) continue;
+    ops.push((b) => {
+      b.set(
+        doc(db, 'sessions', closedId),
+        stripUndefinedDeep({
+          ...baseSess,
+          status: 'Cancelled' as const,
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      );
+    });
+    mergedOrClosedCount += 1;
+  }
+
+  // 4. Archive orphan/test class cohorts (like "Pre-Inter") if Owner/Admin
+  if (actor.role === 'owner' || actor.role === 'admin') {
+    for (const orphanClassId of report.orphanClassIdsToArchive) {
+      ops.push((b) => {
+        b.update(doc(db, 'classes', orphanClassId), {
+          status: 'Archived',
+          joinCodeActive: false,
+          published: false,
+          updatedAt: nowIso,
+        });
+      });
+      archivedOrphanClassesCount += 1;
+    }
+  }
+
+  const CHUNK_SIZE = 380;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    chunk.forEach((fn) => fn(batch));
+    await batch.commit();
+  }
+
+  await writeAuditLog(
+    actor,
+    'SCHEDULE_CLEANUP_APPLIED',
+    'schedule',
+    'all_sessions',
+    'Clean Schedule',
+    `Merged/closed ${mergedOrClosedCount} duplicate, placeholder & orphan session(s), updated ${updatedSessionsCount} session(s) (past status Completed/Not marked & Empower titles), re-pointed ${repointedRecordsCount} record(s), archived ${archivedOrphanClassesCount} test/orphan class(es).`
+  ).catch(() => undefined);
+
+  return {
+    mergedOrClosedCount,
+    updatedSessionsCount,
+    archivedOrphanClassesCount,
+    repointedRecordsCount,
+  };
+}
+
 
 
 

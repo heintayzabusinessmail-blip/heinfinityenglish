@@ -36,11 +36,14 @@ export function inferStatusTone(status: string): Tone {
       'active',
       'online',
       'present',
+      'attended',
+      'done',
       'completed',
       'paid',
       'accepted',
       'verified',
       'live',
+      'live now',
       'valid',
       'confirmed',
       'enrolled',
@@ -53,6 +56,7 @@ export function inferStatusTone(status: string): Tone {
   if (
     [
       'absent',
+      'missed',
       'dropped',
       'overdue',
       'expired',
@@ -77,6 +81,7 @@ export function inferStatusTone(status: string): Tone {
       'waiting',
       'paused',
       'upcoming',
+      'starting soon',
       'offered',
       'offer sent',
       'unpaid',
@@ -88,7 +93,8 @@ export function inferStatusTone(status: string): Tone {
     ].includes(s)
   )
     return 'warning';
-  if (['owner', 'admin', 'refunded', 'new inquiry', 'placement test done'].includes(s)) return 'crimson';
+  if (['owner', 'admin', 'today', 'refunded', 'new inquiry', 'placement test done'].includes(s))
+    return 'crimson';
   if (['teacher', 'volunteer', 'trial attended'].includes(s)) return 'gold';
   return 'neutral';
 }

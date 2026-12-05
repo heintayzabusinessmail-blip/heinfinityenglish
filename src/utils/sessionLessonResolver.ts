@@ -192,6 +192,44 @@ export function buildStudentSessionDoneKey(classId: string, sessionId: string): 
   return c ? `${c}__${s}` : s;
 }
 
+/**
+ * Detects an empty placeholder session with no lesson (e.g. "Session 1", "Live Session #1", "Scheduled lesson")
+ */
+export function isPlaceholderSession(s: ClassSession): boolean {
+  const code = extractCanonicalLessonCode(s.lessonCode || s.topic || s.lessonTitle);
+  if (code) return false;
+  if (s.manuallyAssigned && s.sessionKind && s.sessionKind !== 'lesson') return false;
+  const rawTopic = (s.lessonTitle || s.topic || '').trim();
+  if (!rawTopic) return true;
+  return /^(?:[a-z0-9+]+\s+)?(?:live\s+)?session\s*#?\d+$|^scheduled\s+lesson$|^class\s+session\s*#?\d*$|^unit\s+\d+$|^unassigned$/i.test(
+    rawTopic
+  );
+}
+
+/**
+ * Detects an orphan session of a deleted, archived, or test/demo class (such as "Pre-Inter").
+ */
+export function isOrphanOrTestClass(
+  classId: string | undefined,
+  className: string | undefined,
+  cohort: ClassCohort | null | undefined
+): boolean {
+  const name = (cohort?.name || className || '').trim();
+  if (/^(?:pre-inter|test\s*class|demo\s*class|sample\s*class|duplicate\s*class)$/i.test(name)) {
+    return true;
+  }
+  if (!classId || !cohort) return true;
+  if (cohort.status === 'Archived') return true;
+  return false;
+}
+
+export function normalizeClassNameKey(name?: string | null): string {
+  return (name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
 export interface DuplicateSessionMergeGroup {
   classId: string;
   date: string;
@@ -200,13 +238,14 @@ export interface DuplicateSessionMergeGroup {
   keptSession: ClassSession;
   mergedSessions: ClassSession[];
   reasonKept: string;
+  hadPlaceholderMerged?: boolean;
 }
 
 /**
- * Finds and merges duplicate sessions within a class:
- * - A duplicate = two sessions of the same class with the same (date + startTimeMmt),
- *   OR the same (date + lessonCode).
- * - Keeps the session that has attendance, notes, materials, or Zoom link, and merges
+ * Finds and merges duplicate sessions within a class (or across duplicate class records with the same normalized class name):
+ * - A duplicate = two sessions of the same class with the same (date + startTimeMmt) or start time within 15 min,
+ *   OR the same (date + lessonCode), OR the same date when one session is an empty placeholder ("Session 1" with no lesson).
+ * - Keeps the session that has attendance, real lesson code, notes, materials, or Zoom link, and merges
  *   all non-empty fields + student/teacher/guardian arrays onto the kept session.
  */
 export function deduplicateClassSessions(params: {
@@ -214,12 +253,19 @@ export function deduplicateClassSessions(params: {
   attendance?: AttendanceRecord[];
   lessonItems?: LessonItem[];
   classLessons?: ClassLessonDoc[];
+  activeClassIds?: Set<string>;
 }): {
   keptSessions: ClassSession[];
   duplicateGroups: DuplicateSessionMergeGroup[];
   aliasSessionIdMap: Record<string, string>;
 } {
-  const { sessions, attendance = [], lessonItems = [], classLessons = [] } = params;
+  const {
+    sessions,
+    attendance = [],
+    lessonItems = [],
+    classLessons = [],
+    activeClassIds,
+  } = params;
   if (sessions.length <= 1) {
     return { keptSessions: [...sessions], duplicateGroups: [], aliasSessionIdMap: {} };
   }
@@ -237,6 +283,17 @@ export function deduplicateClassSessions(params: {
       score += 1000;
       reasons.push('has attendance');
     }
+    if (activeClassIds && activeClassIds.has(s.classId)) {
+      score += 500;
+      reasons.push('active class cohort');
+    }
+    const placeholder = isPlaceholderSession(s);
+    if (!placeholder) {
+      score += 350;
+      reasons.push('has linked lesson');
+    } else {
+      score -= 150;
+    }
     if (s.lessonNotes && s.lessonNotes.trim()) {
       score += 250;
       reasons.push('has notes');
@@ -253,8 +310,9 @@ export function deduplicateClassSessions(params: {
       score += 80;
       reasons.push('manual teacher assignment');
     }
-    if (s.lessonCode && s.lessonCode.trim()) {
-      score += 50;
+    const code = extractCanonicalLessonCode(s.lessonCode || s.topic || s.lessonTitle);
+    if (code) {
+      score += 90;
       reasons.push('has lesson code');
     }
     const detId = buildDeterministicSessionId(s.classId, s.date, s.startTimeMmt);
@@ -283,17 +341,37 @@ export function deduplicateClassSessions(params: {
         ? `${primary.lessonNotes}\n${secondary.lessonNotes}`.slice(0, 1900)
         : primary.lessonNotes || secondary.lessonNotes;
 
+    const primaryIsPlaceholder = isPlaceholderSession(primary);
+    const secondaryIsPlaceholder = isPlaceholderSession(secondary);
+    const bestTopic =
+      !primaryIsPlaceholder && primary.topic
+        ? primary.topic
+        : !secondaryIsPlaceholder && secondary.topic
+          ? secondary.topic
+          : primary.topic || secondary.topic;
+
     return {
       ...secondary,
       ...primary,
       id: primary.id,
+      classId: primary.classId,
+      className: primary.className || secondary.className,
       studentIds: mergedStudents,
       teacherIds: mergedTeachers,
       guardianIds: mergedGuardians,
       meetingUrl: primary.meetingUrl || secondary.meetingUrl,
       lessonNotes: mergedNotes,
-      lessonCode: primary.lessonCode || secondary.lessonCode,
-      lessonTitle: primary.lessonTitle || secondary.lessonTitle,
+      lessonCode:
+        primary.lessonCode ||
+        secondary.lessonCode ||
+        extractCanonicalLessonCode(primary.topic || secondary.topic) ||
+        undefined,
+      lessonTitle:
+        (!primaryIsPlaceholder ? primary.lessonTitle : undefined) ||
+        (!secondaryIsPlaceholder ? secondary.lessonTitle : undefined) ||
+        primary.lessonTitle ||
+        secondary.lessonTitle,
+      topic: bestTopic,
       unitNumber: primary.unitNumber ?? secondary.unitNumber,
       practiceSetId: primary.practiceSetId || secondary.practiceSetId,
       studioLessonId: primary.studioLessonId || secondary.studioLessonId,
@@ -302,22 +380,53 @@ export function deduplicateClassSessions(params: {
     };
   };
 
-  // Group sessions that share (classId + date + normalized startTimeMmt) OR (classId + date + lessonCode)
+  // Group sessions that share (same classId OR same normalized className) AND
+  // (same date + startTimeMmt OR startMs within 15 min OR same date + lessonCode OR same date with a placeholder session)
   const sortedInput = [...sessions].sort((a, b) =>
     `${a.date} ${a.startTimeMmt} ${a.id}`.localeCompare(`${b.date} ${b.startTimeMmt} ${b.id}`)
   );
 
   const buckets: ClassSession[][] = [];
   for (const s of sortedInput) {
-    const normTime = (s.startTimeMmt || '19:00').trim();
-    const normCode = (s.lessonCode || '').trim().toUpperCase();
+    const normTime = (s.startTimeMmt || '19:00').trim().slice(0, 5);
+    const normCode = (
+      s.lessonCode || extractCanonicalLessonCode(s.topic || s.lessonTitle)
+    )
+      .trim()
+      .toUpperCase();
+    const sClassNameKey = normalizeClassNameKey(s.className);
+    const sIsPlaceholder = isPlaceholderSession(s);
+    const sStartMs = getSessionTimeBoundsMs(s).startMs;
+
     const matchingBucket = buckets.find((bucket) =>
       bucket.some((existing) => {
-        if (existing.classId !== s.classId || existing.date !== s.date) return false;
-        const exTime = (existing.startTimeMmt || '19:00').trim();
-        const exCode = (existing.lessonCode || '').trim().toUpperCase();
+        const exClassNameKey = normalizeClassNameKey(existing.className);
+        const sameClass =
+          existing.classId === s.classId ||
+          (Boolean(sClassNameKey) && exClassNameKey === sClassNameKey);
+        if (!sameClass) return false;
+
+        const exTime = (existing.startTimeMmt || '19:00').trim().slice(0, 5);
+        const exCode = (
+          existing.lessonCode ||
+          extractCanonicalLessonCode(existing.topic || existing.lessonTitle)
+        )
+          .trim()
+          .toUpperCase();
+        const exIsPlaceholder = isPlaceholderSession(existing);
+        const exStartMs = getSessionTimeBoundsMs(existing).startMs;
+
+        if (
+          Number.isFinite(sStartMs) &&
+          Number.isFinite(exStartMs) &&
+          Math.abs(sStartMs - exStartMs) <= 15 * 60 * 1000
+        ) {
+          return true;
+        }
+        if (existing.date !== s.date) return false;
         if (exTime === normTime) return true;
         if (normCode && exCode && normCode === exCode) return true;
+        if (sIsPlaceholder || exIsPlaceholder) return true;
         return false;
       })
     );
@@ -349,6 +458,7 @@ export function deduplicateClassSessions(params: {
     let winner = scored[0].s;
     const winnerReasons = scored[0].reasons.join(', ');
     const others = scored.slice(1).map((x) => x.s);
+    const hadPlaceholderMerged = bucket.some((item) => isPlaceholderSession(item));
 
     for (const dup of others) {
       winner = mergeSessionPair(winner, dup);
@@ -365,6 +475,7 @@ export function deduplicateClassSessions(params: {
       keptSession: winner,
       mergedSessions: others,
       reasonKept: winnerReasons,
+      hadPlaceholderMerged,
     });
   }
 
@@ -373,8 +484,11 @@ export function deduplicateClassSessions(params: {
 
 /**
  * Normalizes sessions per class for Student Portal (Home, Lessons, Schedule, Practice):
+ * - Strictly filters out orphan/deleted/test classes (like "Pre-Inter") and classes the student does not belong to.
  * - Strictly filters out any cross-level lesson codes.
- * - Deduplicates sessions with the same (classId, date, startTimeMmt) or same (classId, date, lessonCode).
+ * - Re-associates sessions that match an enrolled class by case-insensitive name (e.g. "Private class with Henary — Session 1")
+ *   so deduplicateClassSessions merges placeholders into the real class session at that time.
+ * - Deduplicates sessions with the same (classId, date, startTimeMmt), same start time, same (date, lessonCode), or same-date placeholder.
  * - Sorts chronologically and assigns sessionNumber 1..N.
  * - Honors manual teacher overrides (sess.manuallyAssigned === true or non-lesson kinds) immediately!
  * - For Empower-ordered classes whose non-manual sessions are out-of-order, duplicated, or missing codes,
@@ -396,51 +510,106 @@ export function normalizeClassSessionsForStudent(params: {
     lessonItems = [],
     classLessons = [],
   } = params;
-  if (sessions.length === 0) return [];
+  if (sessions.length === 0 || classes.length === 0) return [];
 
-  const cohortById = new Map<string, ClassCohort>(classes.map((c) => [c.id, c]));
+  const validClasses = classes.filter(
+    (c) => !isOrphanOrTestClass(c.id, c.name, c)
+  );
+  const effectiveClasses = validClasses.length > 0 ? validClasses : classes;
+  const cohortById = new Map<string, ClassCohort>(effectiveClasses.map((c) => [c.id, c]));
+  const cohortByNormName = new Map<string, ClassCohort>();
+  for (const c of effectiveClasses) {
+    const key = normalizeClassNameKey(c.name);
+    if (key && !cohortByNormName.has(key)) {
+      cohortByNormName.set(key, c);
+    }
+  }
+  const activeClassIdSet = new Set(effectiveClasses.map((c) => c.id));
   const byClass = new Map<string, ClassSession[]>();
-  const unassignedSessions: ClassSession[] = [];
 
-  for (const s of sessions) {
-    const cohort = cohortById.get(s.classId);
-    if (cohort && s.lessonCode) {
-      const inferredCodeLvl = inferLevelFromLessonCode(s.lessonCode, cohort.levelId);
-      if (inferredCodeLvl && !isSameLevel(inferredCodeLvl, cohort.levelId)) {
+  for (const rawSess of sessions) {
+    if (rawSess.status === 'Cancelled' || (rawSess.status as string) === 'Archived') continue;
+
+    // Resolve the enrolled cohort either by exact classId or by case-insensitive className match
+    const directCohort = cohortById.get(rawSess.classId);
+    const nameMatchedCohort =
+      directCohort || cohortByNormName.get(normalizeClassNameKey(rawSess.className));
+
+    // NEVER keep sessions from classes the student does not belong to (e.g. "Pre-Inter" or orphan classes)
+    if (!nameMatchedCohort) continue;
+    if (isOrphanOrTestClass(nameMatchedCohort.id, nameMatchedCohort.name, nameMatchedCohort)) {
+      continue;
+    }
+
+    const s: ClassSession =
+      rawSess.classId === nameMatchedCohort.id
+        ? rawSess
+        : {
+            ...rawSess,
+            classId: nameMatchedCohort.id,
+            className: nameMatchedCohort.name,
+            levelId: nameMatchedCohort.levelId,
+          };
+
+    const extractedCode =
+      s.lessonCode || extractCanonicalLessonCode(s.topic || s.lessonTitle);
+    if (extractedCode) {
+      const inferredCodeLvl = inferLevelFromLessonCode(extractedCode, nameMatchedCohort.levelId);
+      if (inferredCodeLvl && !isSameLevel(inferredCodeLvl, nameMatchedCohort.levelId)) {
         continue;
       }
     }
-    if (!s.classId) {
-      unassignedSessions.push(s);
-      continue;
-    }
-    const list = byClass.get(s.classId) || [];
+
+    const list = byClass.get(nameMatchedCohort.id) || [];
     list.push(s);
-    byClass.set(s.classId, list);
+    byClass.set(nameMatchedCohort.id, list);
   }
 
-  const result: ClassSession[] = [...unassignedSessions];
+  const result: ClassSession[] = [];
 
   for (const [cid, classSessList] of byClass.entries()) {
     const cohort = cohortById.get(cid);
+    if (!cohort) continue;
+
     const rawActive = classSessList.filter((s) => s.status !== 'Cancelled');
     const { keptSessions } = deduplicateClassSessions({
       sessions: rawActive,
       attendance,
       lessonItems,
       classLessons,
+      activeClassIds: activeClassIdSet,
     });
-    const activeList = keptSessions.sort((a, b) =>
+
+    // If the class has real lesson sessions AND also leftover standalone empty placeholder sessions ("Session 1")
+    // with no attendance/notes on dates that don't belong to the Empower sequence, filter out pure orphan placeholders
+    // when another session already holds lesson 1A.
+    const hasRealLesson1A = keptSessions.some((s) =>
+      /-1A$/i.test((s.lessonCode || extractCanonicalLessonCode(s.topic || s.lessonTitle)).trim())
+    );
+    const attSessionIds = new Set(attendance.map((a) => a.sessionId));
+    const filteredKept = keptSessions.filter((s) => {
+      if (!isPlaceholderSession(s)) return true;
+      if (attSessionIds.has(s.id) || s.attendanceConfirmed || (s.lessonNotes && s.lessonNotes.trim())) {
+        return true;
+      }
+      // If it explicitly says "Session 1" / "Live Session #1" with no lessonCode and the class already has a real 1A session, drop the redundant placeholder
+      if (
+        hasRealLesson1A &&
+        /^(?:[a-z0-9+]+\s+)?(?:live\s+)?session\s*#?1$/i.test((s.topic || s.lessonTitle || '').trim())
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const activeList = filteredKept.sort((a, b) =>
       `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
     );
-    const cancelledList = classSessList.filter((s) => s.status === 'Cancelled');
 
     const isEmpowerOrderMode =
-      Boolean(cohort) &&
-      cohort!.lessonPlanMode !== 'flexible' &&
-      cohort!.lessonPlanMode !== 'no_lesson_link';
+      cohort.lessonPlanMode !== 'flexible' && cohort.lessonPlanMode !== 'no_lesson_link';
 
-    if (!isEmpowerOrderMode || !cohort) {
+    if (!isEmpowerOrderMode) {
       result.push(
         ...activeList.map((s, idx) => {
           const cleanTitle = s.lessonCode
@@ -448,11 +617,12 @@ export function normalizeClassSessionsForStudent(params: {
             : s.lessonTitle || s.topic;
           return {
             ...s,
+            className: cohort.name,
+            levelId: cohort.levelId,
             sessionNumber: idx + 1,
             ...(cleanTitle ? { lessonTitle: cleanTitle, topic: cleanTitle } : {}),
           };
-        }),
-        ...cancelledList
+        })
       );
       continue;
     }
@@ -636,7 +806,7 @@ export function normalizeClassSessionsForStudent(params: {
       };
     });
 
-    result.push(...normalizedActive, ...cancelledList);
+    result.push(...normalizedActive);
   }
 
   return result;
@@ -1409,3 +1579,651 @@ export function getHomeFocusAndUpcomingSessions(
     upcomingAfterFocus,
   };
 }
+
+export type ComputedScheduleStatus =
+  | 'Live now'
+  | 'Starting soon'
+  | 'Today'
+  | 'Upcoming'
+  | 'Attended'
+  | 'Done'
+  | 'Missed'
+  | 'Not marked'
+  | 'Cancelled';
+
+export function formatShortLevelBadge(levelId?: string | null): string {
+  const norm = normalizeLevelId(levelId || 'B1');
+  if (norm === 'L1') return 'A1';
+  if (norm === 'L2') return 'A2';
+  if (norm === 'L3') return 'B1';
+  if (norm === 'L4') return 'B1+';
+  if (norm === 'L5') return 'B2';
+  if (norm === 'L6') return 'C1';
+  return (levelId || 'B1').toUpperCase();
+}
+
+/**
+ * Computes real schedule status for a session (never returns "Scheduled" for a past date):
+ * - Live now (during the session)
+ * - Starting soon (within 1 hour before start)
+ * - Today (later today in viewer's time zone)
+ * - Upcoming (future date)
+ * - Attended (past and attended / attendance confirmed)
+ * - Done (past and marked done / completed)
+ * - Missed (past with no attendance in student/guardian view)
+ * - Not marked (past with no attendance in teacher/owner view)
+ * - Cancelled (cancelled session)
+ */
+export function computeScheduleSessionStatus(params: {
+  session: ClassSession;
+  mergedSessionIds?: string[];
+  mode: 'owner' | 'teacher' | 'student' | 'guardian';
+  targetStudentId?: string;
+  completedLessonSet?: Set<string>;
+  attendance?: AttendanceRecord[];
+  viewerTimeZone: string;
+  schoolTimeZone?: string;
+  nowMs?: number;
+}): {
+  status: ComputedScheduleStatus;
+  isPast: boolean;
+  isToday: boolean;
+  isLiveNow: boolean;
+  isStartingSoon: boolean;
+  canJoinNow: boolean;
+  startMs: number;
+  endMs: number;
+  localTime: FormattedSessionTime;
+} {
+  const {
+    session,
+    mergedSessionIds = [],
+    mode,
+    targetStudentId,
+    completedLessonSet,
+    attendance = [],
+    viewerTimeZone,
+    schoolTimeZone = DEFAULT_SCHOOL_TIMEZONE,
+    nowMs = Date.now(),
+  } = params;
+
+  const { startMs, endMs } = getSessionTimeBoundsMs(session, schoolTimeZone);
+  const localTime = formatSessionLocalTime({
+    startAtUtc: session.startAtUtc,
+    endAtUtc: session.endAtUtc,
+    date: session.date,
+    startTimeMmt: session.startTimeMmt,
+    endTimeMmt: session.endTimeMmt,
+    durationMinutes: Math.round((session.durationHours || 1.5) * 60),
+    sourceTimeZone: session.createdInTimeZone || schoolTimeZone,
+    targetTimeZone: viewerTimeZone,
+    schoolTimeZone,
+    contextLabel:
+      normalizeTimeZone(viewerTimeZone) === normalizeTimeZone(schoolTimeZone) && mode === 'owner'
+        ? 'Myanmar time'
+        : 'your time',
+  });
+
+  const viewerTodayYmd = getStudentTodayYmd(viewerTimeZone);
+  const isLocalToday = localTime.localDateYmd === viewerTodayYmd;
+  const isLocalPast = localTime.localDateYmd < viewerTodayYmd;
+  const isLiveNow =
+    session.status !== 'Cancelled' &&
+    Number.isFinite(startMs) &&
+    Number.isFinite(endMs) &&
+    nowMs >= startMs &&
+    nowMs <= endMs;
+  const sessionHasEnded = Number.isFinite(endMs) && nowMs > endMs;
+  const isPast = !isLiveNow && (sessionHasEnded || isLocalPast);
+  const isStartingSoon =
+    !isPast &&
+    !isLiveNow &&
+    Number.isFinite(startMs) &&
+    startMs > nowMs &&
+    startMs - nowMs <= 60 * 60 * 1000;
+  const canJoinNow =
+    session.status !== 'Cancelled' &&
+    Number.isFinite(startMs) &&
+    Number.isFinite(endMs) &&
+    nowMs >= startMs - 15 * 60 * 1000 &&
+    nowMs <= endMs;
+
+  if (session.status === 'Cancelled' || (session.status as string) === 'Archived') {
+    return {
+      status: 'Cancelled',
+      isPast,
+      isToday: isLocalToday,
+      isLiveNow: false,
+      isStartingSoon: false,
+      canJoinNow: false,
+      startMs,
+      endMs,
+      localTime,
+    };
+  }
+
+  const allSessionIds = new Set<string>([session.id, ...mergedSessionIds]);
+  const doneKey = buildStudentSessionDoneKey(session.classId, session.id);
+
+  if (isLiveNow) {
+    return {
+      status: 'Live now',
+      isPast: false,
+      isToday: true,
+      isLiveNow: true,
+      isStartingSoon: false,
+      canJoinNow,
+      startMs,
+      endMs,
+      localTime,
+    };
+  }
+
+  if (!isPast) {
+    return {
+      status: isStartingSoon ? 'Starting soon' : isLocalToday ? 'Today' : 'Upcoming',
+      isPast: false,
+      isToday: isLocalToday,
+      isLiveNow: false,
+      isStartingSoon,
+      canJoinNow,
+      startMs,
+      endMs,
+      localTime,
+    };
+  }
+
+  // Past session — never return "Scheduled"
+  if (mode === 'student' || mode === 'guardian') {
+    const attended = attendance.some(
+      (a) =>
+        allSessionIds.has(a.sessionId) &&
+        (!targetStudentId || a.studentId === targetStudentId) &&
+        (a.status === 'Present' || a.status === 'Late')
+    );
+    const markedDone = Boolean(
+      completedLessonSet &&
+        (completedLessonSet.has(doneKey) ||
+          completedLessonSet.has(session.id) ||
+          mergedSessionIds.some(
+            (mid) =>
+              completedLessonSet.has(mid) ||
+              completedLessonSet.has(buildStudentSessionDoneKey(session.classId, mid))
+          ))
+    );
+    return {
+      status: attended ? 'Attended' : markedDone ? 'Done' : 'Missed',
+      isPast: true,
+      isToday: isLocalToday,
+      isLiveNow: false,
+      isStartingSoon: false,
+      canJoinNow: false,
+      startMs,
+      endMs,
+      localTime,
+    };
+  }
+
+  // Teacher / Owner view for a past session
+  const hasTeacherAttendance =
+    Boolean(session.attendanceConfirmed) ||
+    attendance.some(
+      (a) =>
+        allSessionIds.has(a.sessionId) &&
+        (a.status === 'Present' || a.status === 'Late' || a.confirmedByTeacher)
+    );
+  const status: ComputedScheduleStatus = hasTeacherAttendance
+    ? 'Attended'
+    : session.status === 'Completed'
+      ? 'Done'
+      : 'Not marked';
+
+  return {
+    status,
+    isPast: true,
+    isToday: isLocalToday,
+    isLiveNow: false,
+    isStartingSoon: false,
+    canJoinNow: false,
+    startMs,
+    endMs,
+    localTime,
+  };
+}
+
+export interface NormalizedScheduleSessionItem {
+  session: ClassSession;
+  classId: string;
+  className: string;
+  levelId: string;
+  levelDisplay: string;
+  sessionNumber: number;
+  unitNumber: number;
+  unitTitle: string;
+  lessonCode: string;
+  cleanLessonTitle: string;
+  computedStatus: ComputedScheduleStatus;
+  isPast: boolean;
+  isToday: boolean;
+  isLiveNow: boolean;
+  isStartingSoon: boolean;
+  canJoinNow: boolean;
+  startMs: number;
+  endMs: number;
+  localTime: FormattedSessionTime;
+  localDateYmd: string;
+  mergedSessionIds: string[];
+  hadPlaceholderMerged: boolean;
+  isOrphanOrTestClass: boolean;
+  hasRawStaleScheduledStatus: boolean;
+  studentTimeLabels: string[];
+}
+
+export interface NormalizedScheduleViewResult {
+  items: NormalizedScheduleSessionItem[];
+  cleanClasses: ClassCohort[];
+  duplicateRawCount: number;
+  placeholderRawCount: number;
+  orphanRawCount: number;
+  stalePastScheduledRawCount: number;
+  totalCleanupIssueCount: number;
+}
+
+/**
+ * Builds the unified, deduplicated schedule view for Student, Guardian, Teacher, and Owner portals.
+ * - One card per real session (merges duplicates and hides "Session 1" placeholders when another session exists at the same time).
+ * - Hides cancelled, deleted, test, and demo sessions from students, and hides classes the student does not belong to.
+ * - Resolves Empower lesson order, session numbers, single clean lesson title, and computed status.
+ */
+export function buildNormalizedScheduleView(params: {
+  mode: 'owner' | 'teacher' | 'student' | 'guardian';
+  sessions: ClassSession[];
+  classes: ClassCohort[];
+  publishedStudioLessons?: ContentLessonDoc[];
+  attendance?: AttendanceRecord[];
+  lessonItems?: LessonItem[];
+  classLessons?: ClassLessonDoc[];
+  completedLessonSet?: Set<string>;
+  targetStudentId?: string;
+  students?: Array<{ uid: string; timeZone?: string }>;
+  viewerTimeZone: string;
+  schoolTimeZone?: string;
+  includeCancelledForStaff?: boolean;
+  nowMs?: number;
+}): NormalizedScheduleViewResult {
+  const {
+    mode,
+    sessions,
+    classes,
+    publishedStudioLessons = [],
+    attendance = [],
+    lessonItems = [],
+    classLessons = [],
+    completedLessonSet,
+    targetStudentId,
+    students = [],
+    viewerTimeZone,
+    schoolTimeZone = DEFAULT_SCHOOL_TIMEZONE,
+    includeCancelledForStaff = false,
+    nowMs = Date.now(),
+  } = params;
+
+  const isStudentOrGuardian = mode === 'student' || mode === 'guardian';
+
+  // 1. Clean classes list (deduplicate cohorts with the exact same normalized name & level, filter out test/orphan classes for students)
+  const cohortById = new Map<string, ClassCohort>(classes.map((c) => [c.id, c]));
+  const primaryCohortByNormName = new Map<string, ClassCohort>();
+  const cleanClasses: ClassCohort[] = [];
+
+  for (const c of classes) {
+    const isTestOrOrphan = isOrphanOrTestClass(c.id, c.name, c);
+    if (isStudentOrGuardian && isTestOrOrphan) continue;
+    const key = normalizeClassNameKey(c.name);
+    if (!key) continue;
+    const existing = primaryCohortByNormName.get(key);
+    if (!existing) {
+      primaryCohortByNormName.set(key, c);
+      cleanClasses.push(c);
+    } else if (existing.status === 'Archived' && c.status === 'Active') {
+      primaryCohortByNormName.set(key, c);
+      const idx = cleanClasses.findIndex((item) => item.id === existing.id);
+      if (idx >= 0) cleanClasses[idx] = c;
+    }
+  }
+
+  const activeClassIdSet = new Set(cleanClasses.map((c) => c.id));
+
+  // Count raw schedule cleanup issues across raw active sessions
+  let placeholderRawCount = 0;
+  let orphanRawCount = 0;
+  let stalePastScheduledRawCount = 0;
+
+  const rawActiveSessions = sessions.filter(
+    (s) => s.status !== 'Cancelled' && (s.status as string) !== 'Archived'
+  );
+
+  for (const rs of rawActiveSessions) {
+    const directCohort = cohortById.get(rs.classId);
+    const nameCohort =
+      directCohort || primaryCohortByNormName.get(normalizeClassNameKey(rs.className));
+    const orphan = isOrphanOrTestClass(rs.classId, rs.className, nameCohort);
+    if (orphan) {
+      orphanRawCount += 1;
+    } else if (isPlaceholderSession(rs)) {
+      placeholderRawCount += 1;
+    }
+    const { endMs } = getSessionTimeBoundsMs(rs, schoolTimeZone);
+    if (Number.isFinite(endMs) && endMs < nowMs && rs.status === 'Scheduled') {
+      stalePastScheduledRawCount += 1;
+    }
+  }
+
+  // Group sessions by canonical class (or orphan class name for Owner/Teacher)
+  const byGroupKey = new Map<
+    string,
+    { cohort: ClassCohort | null; isOrphan: boolean; list: ClassSession[] }
+  >();
+
+  for (const rawSess of sessions) {
+    const isCancelled =
+      rawSess.status === 'Cancelled' || (rawSess.status as string) === 'Archived';
+    if (isCancelled && (isStudentOrGuardian || !includeCancelledForStaff)) {
+      continue;
+    }
+
+    const directCohort = cohortById.get(rawSess.classId);
+    const nameMatchedCohort =
+      directCohort || primaryCohortByNormName.get(normalizeClassNameKey(rawSess.className));
+    const orphan = isOrphanOrTestClass(
+      nameMatchedCohort?.id || rawSess.classId,
+      rawSess.className,
+      nameMatchedCohort
+    );
+
+    if (isStudentOrGuardian) {
+      if (!nameMatchedCohort || orphan) continue;
+      const extractedCode =
+        rawSess.lessonCode || extractCanonicalLessonCode(rawSess.topic || rawSess.lessonTitle);
+      if (extractedCode) {
+        const inferredCodeLvl = inferLevelFromLessonCode(extractedCode, nameMatchedCohort.levelId);
+        if (inferredCodeLvl && !isSameLevel(inferredCodeLvl, nameMatchedCohort.levelId)) {
+          continue;
+        }
+      }
+    }
+
+    const canonicalClassId = nameMatchedCohort?.id || rawSess.classId || `orphan_${normalizeClassNameKey(rawSess.className)}`;
+    const groupKey = nameMatchedCohort
+      ? nameMatchedCohort.id
+      : `orphan::${normalizeClassNameKey(rawSess.className || rawSess.classId)}`;
+
+    const normalizedSess: ClassSession = nameMatchedCohort
+      ? {
+          ...rawSess,
+          classId: nameMatchedCohort.id,
+          className: nameMatchedCohort.name,
+          levelId: nameMatchedCohort.levelId,
+        }
+      : {
+          ...rawSess,
+          classId: canonicalClassId,
+        };
+
+    const existingGroup = byGroupKey.get(groupKey);
+    if (existingGroup) {
+      existingGroup.list.push(normalizedSess);
+    } else {
+      byGroupKey.set(groupKey, {
+        cohort: nameMatchedCohort || null,
+        isOrphan: orphan,
+        list: [normalizedSess],
+      });
+    }
+  }
+
+  let duplicateRawCount = 0;
+  const items: NormalizedScheduleSessionItem[] = [];
+  const normViewerTz = normalizeTimeZone(viewerTimeZone);
+  const normSchoolTz = normalizeTimeZone(schoolTimeZone);
+
+  for (const [, group] of byGroupKey.entries()) {
+    const { cohort, isOrphan, list } = group;
+    const activeInGroup = list.filter((s) => s.status !== 'Cancelled');
+    const cancelledInGroup = list.filter((s) => s.status === 'Cancelled');
+
+    const { keptSessions, duplicateGroups } = deduplicateClassSessions({
+      sessions: activeInGroup,
+      attendance,
+      lessonItems,
+      classLessons,
+      activeClassIds: activeClassIdSet,
+    });
+
+    const dupGroupByKeptId = new Map<string, DuplicateSessionMergeGroup>();
+    for (const dg of duplicateGroups) {
+      duplicateRawCount += dg.mergedSessions.length;
+      dupGroupByKeptId.set(dg.keptSession.id, dg);
+    }
+
+    // Filter out redundant standalone "Session 1" placeholder if the class already has a 1A session and 0 attendance on the placeholder
+    const hasRealLesson1A = keptSessions.some((s) =>
+      /-1A$/i.test((s.lessonCode || extractCanonicalLessonCode(s.topic || s.lessonTitle)).trim())
+    );
+    const attSessionIds = new Set(attendance.map((a) => a.sessionId));
+    const filteredKept = keptSessions.filter((s) => {
+      if (!isPlaceholderSession(s)) return true;
+      if (attSessionIds.has(s.id) || s.attendanceConfirmed || (s.lessonNotes && s.lessonNotes.trim())) {
+        return true;
+      }
+      if (
+        hasRealLesson1A &&
+        /^(?:[a-z0-9+]+\s+)?(?:live\s+)?session\s*#?1$/i.test((s.topic || s.lessonTitle || '').trim())
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const sortedActive = [...filteredKept].sort((a, b) =>
+      `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
+    );
+
+    const effectiveLevelId = cohort?.levelId || sortedActive[0]?.levelId || 'B1';
+    const isEmpowerOrderMode =
+      Boolean(cohort) &&
+      cohort!.lessonPlanMode !== 'flexible' &&
+      cohort!.lessonPlanMode !== 'no_lesson_link';
+
+    const includeOptional = cohort?.includeOptionalLessons ?? true;
+    const selectedSet =
+      cohort?.selectedLessonCodes && cohort.selectedLessonCodes.length > 0
+        ? new Set(cohort.selectedLessonCodes.map((c) => c.toUpperCase()))
+        : null;
+
+    const structureItems = getStructureItemsForLevel(effectiveLevelId, publishedStudioLessons)
+      .filter((item) => {
+        if (selectedSet) return selectedSet.has(item.lessonCode.toUpperCase());
+        if (!includeOptional && !item.countsAsClassDay) return false;
+        return true;
+      })
+      .sort((a, b) =>
+        compareEmpowerLessonCodes(
+          a.lessonCode,
+          b.lessonCode,
+          a.unitNumber,
+          b.unitNumber,
+          a.order,
+          b.order
+        )
+      );
+
+    // Check if non-manual sessions need Empower order alignment
+    const nonManual = sortedActive.filter(
+      (s) => !s.manuallyAssigned && (!s.sessionKind || s.sessionKind === 'lesson')
+    );
+    let needsEmpowerFix = false;
+    if (isEmpowerOrderMode) {
+      for (let i = 0; i < nonManual.length; i++) {
+        const curr = nonManual[i];
+        const currCode =
+          curr.lessonCode || extractCanonicalLessonCode(curr.topic || curr.lessonTitle);
+        if (!currCode) {
+          needsEmpowerFix = true;
+          break;
+        }
+        const expected = structureItems[i];
+        if (expected && currCode.toUpperCase() !== expected.lessonCode.toUpperCase()) {
+          needsEmpowerFix = true;
+          break;
+        }
+      }
+    }
+
+    let empowerCursor = 0;
+    const allToRender = [...sortedActive, ...cancelledInGroup];
+
+    allToRender.forEach((sess, idx) => {
+      const isCancelledSess = sess.status === 'Cancelled';
+      const sessionNumber = isCancelledSess ? sess.sessionNumber || idx + 1 : idx + 1;
+      const dupGroup = dupGroupByKeptId.get(sess.id);
+      const mergedSessionIds = dupGroup ? dupGroup.mergedSessions.map((m) => m.id) : [];
+      const hadPlaceholderMerged = Boolean(dupGroup?.hadPlaceholderMerged);
+
+      let resolvedCode =
+        sess.lessonCode || extractCanonicalLessonCode(sess.topic || sess.lessonTitle);
+      let resolvedUnitNum = sess.unitNumber || 1;
+      let resolvedTitle = sess.lessonTitle || sess.topic || '';
+
+      const isManualOrCustom =
+        sess.manuallyAssigned || (sess.sessionKind && sess.sessionKind !== 'lesson');
+
+      if (!isCancelledSess && isEmpowerOrderMode && !isManualOrCustom) {
+        const targetStruct = needsEmpowerFix
+          ? structureItems[empowerCursor]
+          : (resolvedCode
+              ? getStructureItemByLessonCode(resolvedCode, publishedStudioLessons)
+              : structureItems[empowerCursor]);
+        empowerCursor += 1;
+        if (targetStruct) {
+          resolvedCode = targetStruct.lessonCode;
+          resolvedUnitNum = targetStruct.unitNumber;
+          resolvedTitle = formatCleanLessonTitle(
+            targetStruct.lessonName,
+            targetStruct.lessonCode,
+            targetStruct.shortLessonCode
+          );
+        } else if (resolvedCode) {
+          resolvedTitle = formatCleanLessonTitle(resolvedTitle, resolvedCode);
+        }
+      } else if (resolvedCode) {
+        const structItem = getStructureItemByLessonCode(resolvedCode, publishedStudioLessons);
+        if (structItem) {
+          resolvedUnitNum = structItem.unitNumber;
+          resolvedTitle = formatCleanLessonTitle(
+            structItem.lessonName,
+            structItem.lessonCode,
+            structItem.shortLessonCode
+          );
+        } else {
+          resolvedTitle = formatCleanLessonTitle(resolvedTitle, resolvedCode);
+        }
+      } else {
+        resolvedTitle = formatCleanLessonTitle(resolvedTitle);
+      }
+
+      const unitTitle = getCanonicalEmpowerUnitTitle(
+        effectiveLevelId,
+        resolvedUnitNum,
+        resolvedCode
+      );
+
+      const statusRes = computeScheduleSessionStatus({
+        session: sess,
+        mergedSessionIds,
+        mode,
+        targetStudentId,
+        completedLessonSet,
+        attendance,
+        viewerTimeZone,
+        schoolTimeZone,
+        nowMs,
+      });
+
+      // Only collect student local times for Teacher/Owner when student's timeZone differs from BOTH viewerTimeZone AND schoolTimeZone
+      const studentTimeLabels: string[] = [];
+      if ((mode === 'teacher' || mode === 'owner') && students.length > 0) {
+        const seenTz = new Set<string>();
+        for (const sid of sess.studentIds || cohort?.studentIds || []) {
+          const stu = students.find((u) => u.uid === sid);
+          if (!stu?.timeZone) continue;
+          const stz = normalizeTimeZone(stu.timeZone);
+          if (stz === normViewerTz || stz === normSchoolTz) continue;
+          if (seenTz.has(stz)) continue;
+          seenTz.add(stz);
+          const sf = formatSessionLocalTime({
+            startAtUtc: statusRes.localTime.startAtUtc,
+            endAtUtc: statusRes.localTime.endAtUtc,
+            targetTimeZone: stz,
+            schoolTimeZone,
+          });
+          studentTimeLabels.push(`${sf.localTimeShort} ${sf.cityLabel}`);
+        }
+      }
+
+      const enrichedSession: ClassSession = {
+        ...sess,
+        className: cohort?.name || sess.className,
+        levelId: effectiveLevelId,
+        sessionNumber,
+        unitNumber: resolvedUnitNum,
+        lessonCode: resolvedCode || undefined,
+        lessonTitle: resolvedTitle,
+        topic: resolvedTitle,
+      };
+
+      items.push({
+        session: enrichedSession,
+        classId: enrichedSession.classId,
+        className: enrichedSession.className,
+        levelId: effectiveLevelId,
+        levelDisplay: formatShortLevelBadge(effectiveLevelId),
+        sessionNumber,
+        unitNumber: resolvedUnitNum,
+        unitTitle,
+        lessonCode: resolvedCode,
+        cleanLessonTitle: resolvedTitle || `Session #${sessionNumber}`,
+        computedStatus: statusRes.status,
+        isPast: statusRes.isPast,
+        isToday: statusRes.isToday,
+        isLiveNow: statusRes.isLiveNow,
+        isStartingSoon: statusRes.isStartingSoon,
+        canJoinNow: statusRes.canJoinNow,
+        startMs: statusRes.startMs,
+        endMs: statusRes.endMs,
+        localTime: statusRes.localTime,
+        localDateYmd: statusRes.localTime.localDateYmd,
+        mergedSessionIds,
+        hadPlaceholderMerged,
+        isOrphanOrTestClass: isOrphan,
+        hasRawStaleScheduledStatus: statusRes.isPast && sess.status === 'Scheduled',
+        studentTimeLabels,
+      });
+    });
+  }
+
+  items.sort((a, b) => a.startMs - b.startMs);
+
+  const totalCleanupIssueCount =
+    duplicateRawCount + placeholderRawCount + orphanRawCount + stalePastScheduledRawCount;
+
+  return {
+    items,
+    cleanClasses,
+    duplicateRawCount,
+    placeholderRawCount,
+    orphanRawCount,
+    stalePastScheduledRawCount,
+    totalCleanupIssueCount,
+  };
+}
+
