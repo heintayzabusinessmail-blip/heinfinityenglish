@@ -216,9 +216,10 @@ export const StarterBankStudioPanel: React.FC<StarterBankStudioPanelProps> = ({
 
   const starterCounts = useMemo(() => {
     const lessonSets = quizzes.filter((q) => q.practiceKind === 'lesson_practice' || Boolean(q.lessonCode));
-    const reviewSets = quizzes.filter((q) => q.practiceKind === 'unit_review');
-    const editedCount = quizzes.filter((q) => q.editedByOwner).length;
-    const totalQuestions = quizzes.reduce((sum, q) => sum + (q.questions?.length || 0), 0);
+    const reviewSets = quizzes.filter((q) => q.practiceKind === 'unit_review' && !q.lessonCode);
+    const starterPool = [...lessonSets, ...reviewSets];
+    const editedCount = starterPool.filter((q) => q.editedByOwner).length;
+    const totalQuestions = starterPool.reduce((sum, q) => sum + (q.questions?.length || 0), 0);
     return {
       lessonSets: lessonSets.length,
       reviewSets: reviewSets.length,
@@ -381,9 +382,19 @@ export const StarterBankStudioPanel: React.FC<StarterBankStudioPanelProps> = ({
     setResyncing(true);
     try {
       const res = await resyncStarterBank({ forceResync: true });
-      onNotify?.(
-        `Starter bank synced (${res.writtenCount.toLocaleString()} records written · ${res.preservedOwnerEdits} owner edits preserved).`
-      );
+      if (res.failedDocs && res.failedDocs.length > 0) {
+        const sample = res.failedDocs
+          .slice(0, 4)
+          .map((f) => `${f.path} (${f.reason})`)
+          .join(', ');
+        onNotify?.(
+          `Starter bank synced ${res.writtenCount.toLocaleString()} records (${res.preservedOwnerEdits} owner edits preserved). ${res.failedDocs.length} skipped/failed: ${sample}${res.failedDocs.length > 4 ? '…' : ''}`
+        );
+      } else {
+        onNotify?.(
+          `Starter bank synced (${res.writtenCount.toLocaleString()} records written · ${res.preservedOwnerEdits} owner edits preserved).`
+        );
+      }
     } catch (err) {
       onNotify?.(err instanceof Error ? err.message : 'Unable to re-sync starter bank.');
     } finally {
@@ -433,9 +444,19 @@ export const StarterBankStudioPanel: React.FC<StarterBankStudioPanelProps> = ({
       setShowImportStarterModal(false);
       setCsvFiles({});
       setImportPreviewBundle(null);
-      onNotify?.(
-        `Imported starter CSV files (${res.writtenCount.toLocaleString()} records written · ${res.preservedOwnerEdits} owner edits preserved).`
-      );
+      if (res.failedDocs && res.failedDocs.length > 0) {
+        const sample = res.failedDocs
+          .slice(0, 4)
+          .map((f) => `${f.path} (${f.reason})`)
+          .join(', ');
+        onNotify?.(
+          `Imported starter CSV files: ${res.writtenCount.toLocaleString()} written · ${res.preservedOwnerEdits} owner edits preserved · ${res.failedDocs.length} failed (${sample})`
+        );
+      } else {
+        onNotify?.(
+          `Imported starter CSV files (${res.writtenCount.toLocaleString()} records written · ${res.preservedOwnerEdits} owner edits preserved).`
+        );
+      }
     } catch (err) {
       onNotify?.(err instanceof Error ? err.message : 'Starter CSV import failed.');
     } finally {

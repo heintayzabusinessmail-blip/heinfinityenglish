@@ -48,6 +48,7 @@ import {
   clearStarterBundleCache,
   loadStaticStarterBundle,
   ParsedStarterBundle,
+  StarterSeedFailedDoc,
   StarterSeedProgress,
   syncStarterBankToFirestore,
 } from '../services/starterSeedService';
@@ -244,7 +245,12 @@ interface AuthContextValue {
       lessonPracticeCsv?: string;
       b2UnitBankCsv?: string;
     };
-  }) => Promise<{ writtenCount: number; preservedOwnerEdits: number; skippedAlreadySeeded: boolean }>;
+  }) => Promise<{
+    writtenCount: number;
+    preservedOwnerEdits: number;
+    skippedAlreadySeeded: boolean;
+    failedDocs: StarterSeedFailedDoc[];
+  }>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -1034,7 +1040,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           total,
         });
         window.setTimeout(() => setStarterSeedProgress(null), 5000);
-        return { writtenCount: total, preservedOwnerEdits: 0, skippedAlreadySeeded: false };
+        return {
+          writtenCount: total,
+          preservedOwnerEdits: 0,
+          skippedAlreadySeeded: false,
+          failedDocs: [],
+        };
       }
 
       try {
@@ -1056,6 +1067,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           writtenCount: res.writtenCount,
           preservedOwnerEdits: res.preservedOwnerEdits,
           skippedAlreadySeeded: res.skippedAlreadySeeded,
+          failedDocs: res.failedDocs || [],
         };
       } catch (err) {
         setStarterSeedProgress({

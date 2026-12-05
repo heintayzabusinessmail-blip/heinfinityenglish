@@ -503,10 +503,30 @@ export const TeacherPortal: React.FC = () => {
         (err) => handleFirestoreError(err, OperationType.LIST, 'unitProgress')
       )
     );
+    const mergeById = <T extends { id: string }>(starterList: T[], liveList: T[]): T[] => {
+      const merged = new Map<string, T>();
+      (starterList || []).forEach((item) => {
+        if (item?.id) merged.set(item.id, item);
+      });
+      (liveList || []).forEach((item) => {
+        if (item?.id) merged.set(item.id, item);
+      });
+      return Array.from(merged.values());
+    };
+
+    setUnits((prev) => mergeById(demoData.units || [], prev));
+    setLessonItems((prev) => mergeById(demoData.lessonItems || [], prev));
+    setLevels((prev) =>
+      mergeById(demoData.levels || [], prev).sort((a, b) => a.order - b.order)
+    );
+    setAllPublishedQuizzes((prev) => mergeById(demoData.quizzes || [], prev));
+    setContentLessons((prev) => mergeById(demoData.contentTree || [], prev));
+
     unsubs.push(
       onSnapshot(
         query(collection(db, 'units'), where('published', '==', true)),
-        (snap) => setUnits(snap.docs.map((d) => d.data() as Unit)),
+        (snap) =>
+          setUnits(mergeById(demoData.units || [], snap.docs.map((d) => d.data() as Unit))),
         (err) => handleFirestoreError(err, OperationType.LIST, 'units')
       )
     );
@@ -514,6 +534,7 @@ export const TeacherPortal: React.FC = () => {
     let classScopeLessons: LessonItem[] = [];
     const syncMergedLessonItems = () => {
       const m = new Map<string, LessonItem>();
+      (demoData.lessonItems || []).forEach((l) => m.set(l.id, l));
       levelScopeLessons.forEach((l) => m.set(l.id, l));
       classScopeLessons.forEach((l) => m.set(l.id, l));
       setLessonItems(Array.from(m.values()));
@@ -541,7 +562,12 @@ export const TeacherPortal: React.FC = () => {
     unsubs.push(
       onSnapshot(
         query(collection(db, 'levels'), where('published', '==', true)),
-        (snap) => setLevels(snap.docs.map((d) => d.data() as Level).sort((a, b) => a.order - b.order)),
+        (snap) =>
+          setLevels(
+            mergeById(demoData.levels || [], snap.docs.map((d) => d.data() as Level)).sort(
+              (a, b) => a.order - b.order
+            )
+          ),
         () => undefined
       )
     );
@@ -555,7 +581,10 @@ export const TeacherPortal: React.FC = () => {
     unsubs.push(
       onSnapshot(
         query(collection(db, 'quizzes'), where('published', '==', true)),
-        (snap) => setAllPublishedQuizzes(snap.docs.map((d) => d.data() as Quiz)),
+        (snap) =>
+          setAllPublishedQuizzes(
+            mergeById(demoData.quizzes || [], snap.docs.map((d) => d.data() as Quiz))
+          ),
         (err) => handleFirestoreError(err, OperationType.LIST, 'quizzes')
       )
     );
@@ -679,6 +708,7 @@ export const TeacherPortal: React.FC = () => {
     let ownLessons: ContentLessonDoc[] = [];
     const syncLessons = () => {
       const m = new Map<string, ContentLessonDoc>();
+      (demoData.contentTree || []).forEach((l) => m.set(l.id, l));
       publishedLessons.forEach((l) => m.set(l.id, l));
       ownLessons.forEach((l) => m.set(l.id, l));
       setContentLessons(Array.from(m.values()));

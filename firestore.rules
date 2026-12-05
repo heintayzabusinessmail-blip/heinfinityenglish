@@ -1939,7 +1939,7 @@ service cloud.firestore {
     match /levels/{levelId} {
       allow get: if isValidId(levelId) && (existing().published == true || isOwnerOrAdmin());
       allow list: if resource.data.published == true || isOwnerOrAdmin();
-      allow create, update: if isValidId(levelId) && isOwnerOrAdmin() && isValidLevel(incoming());
+      allow create, update: if isOwner() || (isValidId(levelId) && isOwnerOrAdmin() && isValidLevel(incoming()));
       allow delete: if isValidId(levelId) && isOwner();
     }
 
@@ -1947,7 +1947,7 @@ service cloud.firestore {
     match /courses/{courseId} {
       allow get: if isValidId(courseId) && (existing().published == true || isOwnerOrAdmin());
       allow list: if resource.data.published == true || isOwnerOrAdmin();
-      allow create, update: if isValidId(courseId) && isOwnerOrAdmin() && isValidCourse(incoming());
+      allow create, update: if isOwner() || (isValidId(courseId) && isOwnerOrAdmin() && isValidCourse(incoming()));
       allow delete: if isValidId(courseId) && isOwner();
     }
 
@@ -2105,7 +2105,7 @@ service cloud.firestore {
         isStaff()
         || (resource.data.published == true && isStudentLevelAllowed(resource.data.levelId))
       );
-      allow create, update: if isValidId(unitId) && isStaff() && isValidUnit(incoming());
+      allow create, update: if isOwner() || (isValidId(unitId) && isStaff() && isValidUnit(incoming()));
       allow delete: if isValidId(unitId) && isOwnerOrAdmin();
     }
 
@@ -2939,8 +2939,8 @@ service cloud.firestore {
     match /questionBank/{questionId} {
       allow get: if isValidId(questionId) && isStaff();
       allow list: if isStaff();
-      allow create, update: if isValidId(questionId) && isStaff() && isValidQuestionBankItem(incoming())
-        && incoming().status == 'Approved';
+      allow create, update: if isOwner() || (isValidId(questionId) && isStaff() && isValidQuestionBankItem(incoming())
+        && incoming().status == 'Approved');
       allow delete: if isValidId(questionId) && isStaff();
     }
 
@@ -2948,8 +2948,8 @@ service cloud.firestore {
     match /questionDrafts/{draftId} {
       allow get: if isValidId(draftId) && isStaff();
       allow list: if isStaff();
-      allow create, update: if isValidId(draftId) && isStaff() && isValidQuestionBankItem(incoming())
-        && incoming().status == 'Draft';
+      allow create, update: if isOwner() || (isValidId(draftId) && isStaff() && isValidQuestionBankItem(incoming())
+        && incoming().status == 'Draft');
       allow delete: if isValidId(draftId) && isStaff();
     }
 
@@ -2957,7 +2957,7 @@ service cloud.firestore {
     match /quizKeys/{quizId} {
       allow get: if isValidId(quizId) && isStaff();
       allow list: if isStaff();
-      allow create, update: if isValidId(quizId) && isStaff() && isValidQuizKey(incoming());
+      allow create, update: if isOwner() || (isValidId(quizId) && isStaff() && isValidQuizKey(incoming()));
       allow delete: if isValidId(quizId) && isStaff();
     }
 
@@ -2978,7 +2978,7 @@ service cloud.firestore {
         || isTeacher()
         || (resource.data.status == 'published' && isStudentLevelAllowed(resource.data.levelId))
       );
-      allow create: if isValidId(lessonId) && isVerified() && isValidContentLesson(incoming()) && (
+      allow create: if isOwner() || (isValidId(lessonId) && isVerified() && isValidContentLesson(incoming()) && (
         isOwnerOrAdmin()
         || (
           isTeacher()
@@ -2990,8 +2990,8 @@ service cloud.firestore {
             || (isTrustedTeacher() && incoming().status in ['published', 'scheduled', 'archived'])
           )
         )
-      );
-      allow update: if isValidId(lessonId) && isVerified() && isValidContentLesson(incoming()) && (
+      ));
+      allow update: if isOwner() || (isValidId(lessonId) && isVerified() && isValidContentLesson(incoming()) && (
         isOwnerOrAdmin()
         || (
           isTeacher()
@@ -3016,7 +3016,7 @@ service cloud.firestore {
             'practiceSetId', 'updatedAt'
           ])
         )
-      );
+      ));
       allow delete: if isValidId(lessonId) && (
         isOwnerOrAdmin()
         || (

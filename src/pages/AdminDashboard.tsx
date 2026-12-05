@@ -685,6 +685,35 @@ export const AdminDashboard: React.FC = () => {
   useEffect(() => {
     if (!effectiveProfile || useLocalDemo) return;
 
+    const mergeById = <T extends { id: string }>(starterList: T[], liveList: T[]): T[] => {
+      const merged = new Map<string, T>();
+      (starterList || []).forEach((item) => {
+        if (item?.id) merged.set(item.id, item);
+      });
+      (liveList || []).forEach((item) => {
+        if (item?.id) merged.set(item.id, item);
+      });
+      return Array.from(merged.values());
+    };
+
+    const starterQuizzesOnly = (demoData.quizzes || []).filter(
+      (q) =>
+        q.starterBank ||
+        q.practiceKind === 'lesson_practice' ||
+        q.practiceKind === 'unit_review' ||
+        Boolean(q.lessonCode)
+    );
+
+    // Immediately hydrate starter curriculum & 323 practice sets from local starter bundle
+    // so Content Studio never shows 0 sets / 0 questions while Firestore listeners connect or if quota is reached
+    setLevels((prev) =>
+      mergeById(demoData.levels || [], prev).sort((a, b) => a.order - b.order)
+    );
+    setUnits((prev) => mergeById(demoData.units || [], prev));
+    setLessonItems((prev) => mergeById(demoData.lessonItems || [], prev));
+    setQuizzes((prev) => mergeById(starterQuizzesOnly, prev));
+    setContentLessons((prev) => mergeById(demoData.contentTree || [], prev));
+
     const unsubs: (() => void)[] = [];
     const bind = <T,>(col: string, setter: (items: T[]) => void, maxDocs?: number) => {
       const ref = maxDocs ? query(collection(db, col), limit(maxDocs)) : collection(db, col);
@@ -700,15 +729,15 @@ export const AdminDashboard: React.FC = () => {
     bind<UserProfile>('users', setUsers, 500);
     if (isOwner) bind<RoleInvite>('roles', setRoleInvites, 200);
     bind<Level>('levels', (items) =>
-      setLevels(items.length > 0 ? items.sort((a, b) => a.order - b.order) : demoData.levels)
+      setLevels(mergeById(demoData.levels || [], items).sort((a, b) => a.order - b.order))
     );
     bind<Course>('courses', setCourses, 100);
     bind<ClassCohort>('classes', setClasses, 200);
     bind<Enrollment>('enrollments', setEnrollments, 500);
     bind<WaitlistEntry>('waitlist', setWaitlist, 200);
-    bind<Unit>('units', (items) => setUnits(items.length > 0 ? items : demoData.units));
+    bind<Unit>('units', (items) => setUnits(mergeById(demoData.units || [], items)));
     bind<LessonItem>('lessonItems', (items) =>
-      setLessonItems(items.length > 0 ? items : demoData.lessonItems)
+      setLessonItems(mergeById(demoData.lessonItems || [], items))
     );
     bind<UnitProgress>('unitProgress', setUnitProgress, 500);
     bind<ClassSession>('sessions', setSessions, 500);
@@ -722,7 +751,7 @@ export const AdminDashboard: React.FC = () => {
     // Phase 2 collections
     bind<RubricConfig>('rubrics', setRubrics, 100);
     bind<Quiz>('quizzes', (items) =>
-      setQuizzes(items.length > 0 ? items : demoData.quizzes)
+      setQuizzes(mergeById(starterQuizzesOnly, items))
     );
     bind<Submission>('submissions', setSubmissions, 300);
     bind<Grade>('grades', setGrades, 500);
@@ -796,7 +825,7 @@ export const AdminDashboard: React.FC = () => {
     );
     // Part 6A/6B Content Studio collections
     bind<ContentLessonDoc>('contentTree', (items) =>
-      setContentLessons(items.length > 0 ? items : demoData.contentTree || [])
+      setContentLessons(mergeById(demoData.contentTree || [], items))
     );
     bind<LessonTemplateDoc>('lessonTemplates', setLessonTemplates, 100);
     bind<StudioAssessment>('assessments', setStudioAssessments, 150);
