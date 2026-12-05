@@ -1098,7 +1098,7 @@ export const Layout: React.FC<{
 
           {/* Main Workspace Container */}
           <main
-            className={`flex-1 w-full ${
+            className={`flex-1 min-w-0 w-full ${
               fullWidth ? 'max-w-[1600px]' : 'max-w-[1200px]'
             } mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 ${
               mobileBottomTabs && mobileBottomTabs.length > 0 ? 'pb-24 md:pb-8' : ''
@@ -1494,7 +1494,7 @@ export const Layout: React.FC<{
       </header>
 
       {/* Main Public Content */}
-      <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-8 py-8 sm:py-10">
+      <main className="flex-1 min-w-0 w-full max-w-[1200px] mx-auto px-4 sm:px-8 py-8 sm:py-10">
         {children}
       </main>
 

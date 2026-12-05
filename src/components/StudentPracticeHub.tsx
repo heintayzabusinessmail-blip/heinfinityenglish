@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertCircle,
   Award,
   BookOpen,
   CalendarClock,
@@ -18,6 +19,7 @@ import {
   Star,
   Trophy,
   Users,
+  X,
 } from 'lucide-react';
 import {
   ClassCohort,
@@ -74,7 +76,7 @@ interface StudentPracticeHubProps {
   users?: UserProfile[];
   userTimeZone?: string;
   schoolTimeZone?: string;
-  onStartQuiz: (quiz: Quiz) => void;
+  onStartQuiz: (quiz: Quiz) => string | void | Promise<string | void>;
   onSaveNickname?: (nickname: string) => Promise<void>;
   onOpenResults?: () => void;
 }
@@ -165,6 +167,8 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
   const [editingNickname, setEditingNickname] = useState(false);
   const [nicknameDraft, setNicknameDraft] = useState(studentNickname || '');
   const [savingNick, setSavingNick] = useState(false);
+  const [practiceError, setPracticeError] = useState<string | null>(null);
+  const errorAlertRef = useRef<HTMLDivElement | null>(null);
 
   // Sync selectedLevelId when the student's active class changes
   useEffect(() => {
@@ -220,7 +224,8 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
     quizzes
       .filter(
         (q) =>
-          q.published &&
+          q.published !== false &&
+          q.status !== 'Draft' &&
           isSameLevel(q.levelId, selectedLevelId) &&
           (q.practiceKind === 'lesson_practice' || Boolean(q.lessonCode))
       )
@@ -352,7 +357,8 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
   const assignedBoostQuizzes = useMemo(() => {
     return quizzes.filter(
       (q) =>
-        q.published &&
+        q.published !== false &&
+        q.status !== 'Draft' &&
         isSameLevel(q.levelId, selectedLevelId) &&
         (q.mode || 'practice') === 'practice' &&
         q.title.startsWith('Practice Boost:') &&
@@ -373,16 +379,59 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
     [activeCohort, allMasteryDocs, computedMastery, users, studentId]
   );
 
-  const handleLaunchQuiz = (qz: Quiz) => {
-    const cleanQuiz: Quiz = stripQuizKeysForStudent({
-      ...qz,
-      mode: 'practice',
-      displayMode: 'one_per_page',
+  const showPracticeError = (msg: string) => {
+    setPracticeError(msg);
+    requestAnimationFrame(() => {
+      errorAlertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
-    onStartQuiz(cleanQuiz);
   };
 
-  const handleLaunchMistakes = (unitNum: number, title: string, mistakeIds: string[], sourceQuizzes: Quiz[]) => {
+  const handleLaunchQuiz = (qz: Quiz) => {
+    setPracticeError(null);
+    if (!qz || !Array.isArray(qz.questions) || qz.questions.length === 0) {
+      showPracticeError(
+        `Could not open "${qz?.title || 'this practice set'}": it currently has no questions.`
+      );
+      return;
+    }
+    try {
+      const cleanQuiz: Quiz = stripQuizKeysForStudent({
+        ...qz,
+        mode: 'practice',
+        displayMode: 'one_per_page',
+      });
+      const maybeResult = onStartQuiz(cleanQuiz);
+      if (typeof maybeResult === 'string' && maybeResult.trim()) {
+        showPracticeError(maybeResult.trim());
+      } else if (
+        maybeResult &&
+        typeof (maybeResult as Promise<string | void>).then === 'function'
+      ) {
+        (maybeResult as Promise<string | void>)
+          .then((res) => {
+            if (typeof res === 'string' && res.trim()) {
+              showPracticeError(res.trim());
+            }
+          })
+          .catch((err: unknown) => {
+            showPracticeError(
+              err instanceof Error ? err.message : 'Unable to open this practice set right now.'
+            );
+          });
+      }
+    } catch (err: unknown) {
+      showPracticeError(
+        err instanceof Error ? err.message : 'Unable to open this practice set right now.'
+      );
+    }
+  };
+
+  const handleLaunchMistakes = (
+    unitNum: number,
+    title: string,
+    mistakeIds: string[],
+    sourceQuizzes: Quiz[]
+  ) => {
     const built = buildMistakesPracticeQuiz({
       levelId: selectedLevelId,
       unitNumber: unitNum,
@@ -390,7 +439,13 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
       sourceQuizzes,
       mistakeQuestionIds: mistakeIds,
     });
-    if (built) handleLaunchQuiz(built);
+    if (!built || built.questions.length === 0) {
+      showPracticeError(
+        `No auto-graded missed questions were found to retry for ${title} yet.`
+      );
+      return;
+    }
+    handleLaunchQuiz(built);
   };
 
   const handleLaunchMixedReview = (unitNum: number, unitTitle: string) => {
@@ -398,7 +453,8 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
       (q) =>
         isSameLevel(q.levelId, selectedLevelId) &&
         q.unitNumber === unitNum &&
-        q.published &&
+        q.published !== false &&
+        q.status !== 'Draft' &&
         (q.mode || 'practice') === 'practice'
     );
     const built = buildMixedReviewQuiz({
@@ -410,7 +466,13 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
       studentSeed: `${studentId}_${new Date().toISOString().slice(0, 10)}`,
       maxQuestions: 10,
     });
-    if (built) handleLaunchQuiz(built);
+    if (!built || built.questions.length === 0) {
+      showPracticeError(
+        `No published mixed-review questions are ready for Unit ${unitNum} yet.`
+      );
+      return;
+    }
+    handleLaunchQuiz(built);
   };
 
   const handleSaveNick = async () => {
@@ -575,6 +637,27 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
         )}
       </div>
 
+      {practiceError && (
+        <div
+          ref={errorAlertRef}
+          role="alert"
+          className="rounded-2xl border border-[#C4342D]/35 bg-[#FCEBEA] dark:bg-[#3A191B] p-4 flex items-start justify-between gap-3 text-xs sm:text-sm text-[#9E1F19] dark:text-[#F9B4B0]"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="leading-relaxed font-medium">{practiceError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPracticeError(null)}
+            aria-label="Dismiss error"
+            className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer touch-manipulation"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Assigned Weak-Tag Practice Boosts (when Teacher Hein assigns one) */}
       {assignedBoostQuizzes.length > 0 && (
         <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF2EC] dark:bg-[#2A1D21] p-4 sm:p-5 space-y-3">
@@ -605,7 +688,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                 <button
                   type="button"
                   onClick={() => handleLaunchQuiz(qz)}
-                  className="hq-btn-primary text-xs shrink-0"
+                  className="hq-btn-primary relative z-10 text-xs shrink-0 min-h-[44px] cursor-pointer touch-manipulation select-none"
                 >
                   <Play className="w-3.5 h-3.5" />
                   Practise now
@@ -739,7 +822,8 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
             (q) =>
               isSameLevel(q.levelId, selectedLevelId) &&
               q.unitNumber === unitNum &&
-              q.published &&
+              q.published !== false &&
+              q.status !== 'Draft' &&
               (q.mode || 'practice') === 'practice'
           );
 
@@ -824,7 +908,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                           unitPublishedQuizzes
                         )
                       }
-                      className="hq-btn-secondary text-xs py-1.5 px-3"
+                      className="hq-btn-secondary relative z-10 text-xs py-1.5 px-3 min-h-[44px] cursor-pointer touch-manipulation select-none"
                     >
                       <RefreshCw className="w-3.5 h-3.5 text-[#8A1F31]" />
                       {t('quiz.retryMistakes')} ({unitSummary.mistakeQuestionIds.length})
@@ -835,7 +919,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                     <button
                       type="button"
                       onClick={() => handleLaunchMixedReview(unitNum, unitTitle)}
-                      className="hq-btn-secondary text-xs py-1.5 px-3"
+                      className="hq-btn-secondary relative z-10 text-xs py-1.5 px-3 min-h-[44px] cursor-pointer touch-manipulation select-none"
                     >
                       <Shuffle className="w-3.5 h-3.5 text-[#8A1F31]" />
                       {t('student.extraPractice')}
@@ -977,7 +1061,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleLaunchQuiz(qz)}
-                                    className="hq-btn-primary text-xs py-1.5 px-3"
+                                    className="hq-btn-primary relative z-10 text-xs py-1.5 px-3 min-h-[44px] cursor-pointer touch-manipulation select-none"
                                   >
                                     <Play className="w-3.5 h-3.5" />
                                     {qAttempts.length > 0 ? t('student.tryAgain') : t('student.startPractice')}
@@ -1069,7 +1153,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleLaunchQuiz(area.quiz!)}
-                                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F] hover:underline cursor-pointer"
+                                      className="relative z-10 inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-1.5 -ml-2 rounded-lg text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F] hover:bg-[#FFF2EC] dark:hover:bg-[#2C1A1F] cursor-pointer touch-manipulation select-none"
                                     >
                                       {area.attemptCount > 0 ? (
                                         <>

@@ -88,10 +88,20 @@ service cloud.firestore {
         userDoc().status == 'Active';
     }
 
+    function levelAliases(levelId) {
+      return levelId in ['L1', 'A1', 'l1', 'a1'] ? ['L1', 'A1', 'l1', 'a1']
+        : levelId in ['L2', 'A2', 'l2', 'a2'] ? ['L2', 'A2', 'l2', 'a2']
+        : levelId in ['L3', 'B1', 'l3', 'b1'] ? ['L3', 'B1', 'l3', 'b1']
+        : levelId in ['L4', 'B1P', 'B1+', 'l4', 'b1p', 'b1+'] ? ['L4', 'B1P', 'B1+', 'l4', 'b1p', 'b1+']
+        : levelId in ['L5', 'B2', 'l5', 'b2'] ? ['L5', 'B2', 'l5', 'b2']
+        : levelId in ['L6', 'C1', 'l6', 'c1'] ? ['L6', 'C1', 'l6', 'c1']
+        : [levelId];
+    }
+
     function isStudentLevelAllowed(levelId) {
       return isActiveStudent() && (
-        ('activeLevelIds' in userDoc() && userDoc().activeLevelIds is list && levelId in userDoc().activeLevelIds)
-        || ('levelHistory' in userDoc() && userDoc().levelHistory is list && levelId in userDoc().levelHistory)
+        ('activeLevelIds' in userDoc() && userDoc().activeLevelIds is list && userDoc().activeLevelIds.hasAny(levelAliases(levelId)))
+        || ('levelHistory' in userDoc() && userDoc().levelHistory is list && userDoc().levelHistory.hasAny(levelAliases(levelId)))
       );
     }
 

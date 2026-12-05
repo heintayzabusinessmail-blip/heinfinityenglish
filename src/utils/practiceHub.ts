@@ -17,8 +17,11 @@ import { getMyanmarTodayIso } from './myanmar';
 import {
   deterministicShuffle,
   flattenQuizQuestions,
+  formatLevelDisplayCode,
   isNoScoreType,
+  isSameLevel,
   isTeacherCheckedType,
+  normalizeLevelId,
   normalizeQuestionType,
 } from './quizEngine';
 
@@ -349,8 +352,9 @@ export function computeStudentMasteryDoc(params: {
 export function getVisiblePracticeSkills(levelId: string, quizzes: Quiz[]): QuestionSkill[] {
   const hasListening = quizzes.some(
     (q) =>
-      q.levelId === levelId &&
-      q.published &&
+      isSameLevel(q.levelId, levelId) &&
+      q.published !== false &&
+      q.status !== 'Draft' &&
       q.skill === 'Listening' &&
       (q.questions || []).length > 0
   );
@@ -371,7 +375,11 @@ export function buildPracticeUnitSummaries(params: {
 }): PracticeUnitSummary[] {
   const visibleSkills = getVisiblePracticeSkills(params.levelId, params.quizzes);
   const levelPracticeQuizzes = params.quizzes.filter(
-    (q) => q.levelId === params.levelId && q.published && (q.mode || 'practice') === 'practice'
+    (q) =>
+      isSameLevel(q.levelId, params.levelId) &&
+      q.published !== false &&
+      q.status !== 'Draft' &&
+      (q.mode || 'practice') === 'practice'
   );
   const studentAttempts = params.attempts.filter((a) => a.studentId === params.studentId);
   const studentSubs = params.submissions.filter((s) => s.studentId === params.studentId);
@@ -395,7 +403,7 @@ export function buildPracticeUnitSummaries(params: {
       const areaAttempts = studentAttempts.filter(
         (a) =>
           (matchingQuiz && a.quizId === matchingQuiz.id) ||
-          (a.levelId === params.levelId &&
+          (isSameLevel(a.levelId, params.levelId) &&
             (a.unitNumber || 0) === u &&
             (a.skill || '') === skill)
       );
@@ -435,7 +443,7 @@ export function buildPracticeUnitSummaries(params: {
         (s) =>
           s.status === 'Submitted' &&
           ((matchingQuiz && s.quizId === matchingQuiz.id) ||
-            (s.levelId === params.levelId &&
+            (isSameLevel(s.levelId, params.levelId) &&
               s.title.toLowerCase().includes(`unit ${u}`) &&
               s.assessmentType.toLowerCase() === skill.toLowerCase()))
       );
@@ -514,13 +522,15 @@ export function buildMistakesPracticeQuiz(params: {
   if (picked.length === 0) return null;
 
   const maxScore = picked.reduce((s, q) => s + (Number(q.points) || 1), 0);
+  const canonicalLevel = normalizeLevelId(params.levelId || 'B2');
+  const levelSlug = sanitizeQuizIdSegment(canonicalLevel, 'b2');
   return {
-    id: `practice_mistakes_${params.levelId}_u${params.unitNumber}`,
-    levelId: params.levelId,
+    id: `practice_mistakes_${levelSlug}_u${params.unitNumber}`.slice(0, 120),
+    levelId: canonicalLevel,
     unitNumber: params.unitNumber,
     skill: 'Mixed',
     mode: 'practice',
-    title: `${params.title} — Practise My Mistakes (${picked.length})`,
+    title: `${params.title} — Practise My Mistakes (${picked.length})`.slice(0, 180),
     instructions: 'Retry only the questions you missed before. Read the tip after each answer!',
     displayMode: 'one_per_page',
     timeLimitMode: 'none',
@@ -555,7 +565,7 @@ export function buildMixedReviewQuiz(params: {
   const seen = new Set<string>();
 
   for (const qz of params.unitQuizzes) {
-    if (qz.levelId !== params.levelId || qz.unitNumber !== params.unitNumber) continue;
+    if (!isSameLevel(qz.levelId, params.levelId) || qz.unitNumber !== params.unitNumber) continue;
     for (const q of flattenQuizQuestions(qz.questions)) {
       if (seen.has(q.id)) continue;
       if (isTeacherCheckedType(q.type) || isNoScoreType(q.type)) continue;
@@ -577,14 +587,15 @@ export function buildMixedReviewQuiz(params: {
 
   const selected = [...weakMatches.slice(0, Math.ceil(limit * 0.6)), ...others].slice(0, limit);
   const maxScore = selected.reduce((s, q) => s + (Number(q.points) || 1), 0);
+  const canonicalLevel = normalizeLevelId(params.levelId || 'B2');
 
   return {
-    id: `mixed_review_${params.levelId}_u${params.unitNumber}`,
-    levelId: params.levelId,
+    id: `mixed_review_${canonicalLevel}_u${params.unitNumber}`,
+    levelId: canonicalLevel,
     unitNumber: params.unitNumber,
     skill: 'Mixed',
     mode: 'practice',
-    title: `${params.levelId} Unit ${params.unitNumber} Mixed Review (${selected.length} questions)`,
+    title: `${formatLevelDisplayCode(canonicalLevel)} Unit ${params.unitNumber} Mixed Review (${selected.length} questions)`,
     instructions:
       weakSet.size > 0
         ? `10-question unit review focusing on your growth areas (${params.weakTags.slice(0, 3).join(', ')}).`
@@ -604,37 +615,125 @@ export function buildMixedReviewQuiz(params: {
   };
 }
 
+function normalizeTagForMatch(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function sanitizeQuizIdSegment(raw: string, fallback = 'topic'): string {
+  const cleaned = String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
+}
+
 /**
  * Builds a focused practice quiz for a single weak tag (used by Student "Practise this" and Teacher "Assign practice on weak tag").
+ * Uses canonical level matching (isSameLevel) and multi-tier fallbacks so students enrolled in multiple levels
+ * or with L5/B2 level aliases always get a runnable focused practice quiz.
  */
 export function buildTagPracticeQuiz(params: {
   levelId: string;
   tag: string;
   quizzes: Quiz[];
   questionBank?: QuestionBankItem[];
+  attempts?: QuizAttempt[];
   maxQuestions?: number;
+  allowCrossLevelFallback?: boolean;
 }): Quiz | null {
-  const target = params.tag.trim().toLowerCase();
+  const target = normalizeTagForMatch(params.tag);
+  if (!target) return null;
   const limit = params.maxQuestions ?? 8;
+  const allowCrossLevel = params.allowCrossLevelFallback !== false;
+
   const pool: QuizQuestion[] = [];
   const seen = new Set<string>();
+  let matchedLevelId = '';
 
-  const addIfMatch = (q: QuizQuestion) => {
-    if (seen.has(q.id) || isTeacherCheckedType(q.type) || isNoScoreType(q.type)) return;
-    const tags = (q.tags || []).map((t) => t.toLowerCase());
-    if (tags.includes(target) || tags.some((t) => t.includes(target))) {
-      seen.add(q.id);
-      pool.push(q);
+  const tagMatches = (tags?: string[]) => {
+    const normTags = (tags || []).map(normalizeTagForMatch).filter(Boolean);
+    return normTags.some((t) => t === target || t.includes(target) || target.includes(t));
+  };
+
+  const pushQuestion = (q: QuizQuestion, sourceLevel?: string, allowTeacherChecked = false) => {
+    if (!q?.id || seen.has(q.id) || isNoScoreType(q.type)) return;
+    if (!allowTeacherChecked && isTeacherCheckedType(q.type)) return;
+    seen.add(q.id);
+    pool.push(q);
+    if (!matchedLevelId && sourceLevel) {
+      matchedLevelId = sourceLevel;
     }
   };
 
-  for (const qz of params.quizzes) {
-    if (params.levelId && qz.levelId !== params.levelId) continue;
-    flattenQuizQuestions(qz.questions).forEach(addIfMatch);
+  const collectFromSources = (
+    requireSameLevel: boolean,
+    predicate: (q: QuizQuestion, qz?: Quiz) => boolean,
+    allowTeacherChecked = false
+  ) => {
+    for (const qz of params.quizzes) {
+      if (requireSameLevel && params.levelId && !isSameLevel(qz.levelId, params.levelId)) continue;
+      for (const q of flattenQuizQuestions(qz.questions)) {
+        if (predicate(q, qz)) {
+          pushQuestion({ ...q, skill: q.skill || qz.skill, unitNumber: q.unitNumber ?? qz.unitNumber }, qz.levelId, allowTeacherChecked);
+        }
+      }
+    }
+    for (const b of params.questionBank || []) {
+      if (requireSameLevel && params.levelId && !isSameLevel(b.levelId, params.levelId)) continue;
+      if (predicate(b)) {
+        pushQuestion(b, b.levelId, allowTeacherChecked);
+      }
+    }
+  };
+
+  // Tier 1: Auto-graded questions in the student's active level matching the tag
+  collectFromSources(true, (q) => tagMatches(q.tags), false);
+
+  // Tier 2: Auto-graded questions across all enrolled quizzes/bank passed in (handles multi-level students e.g. B1 + B2)
+  if (pool.length === 0 && allowCrossLevel) {
+    collectFromSources(false, (q) => tagMatches(q.tags), false);
   }
-  for (const b of params.questionBank || []) {
-    if (params.levelId && b.levelId !== params.levelId) continue;
-    addIfMatch(b);
+
+  // Tier 3: Questions from the exact attempts/quizzes where this tag appeared in the student's history
+  if (pool.length === 0 && params.attempts && params.attempts.length > 0) {
+    const targetQuestionIds = new Set<string>();
+    const targetQuizIds = new Set<string>();
+    for (const att of params.attempts) {
+      for (const ans of att.answers || []) {
+        if (tagMatches(ans.tags)) {
+          targetQuestionIds.add(ans.questionId);
+          targetQuizIds.add(att.quizId);
+        }
+      }
+    }
+    if (targetQuestionIds.size > 0 || targetQuizIds.size > 0) {
+      collectFromSources(false, (q) => targetQuestionIds.has(q.id), false);
+      if (pool.length === 0) {
+        collectFromSources(false, (_q, qz) => Boolean(qz && targetQuizIds.has(qz.id)), false);
+      }
+      if (pool.length === 0) {
+        collectFromSources(false, (q) => targetQuestionIds.has(q.id), true);
+      }
+    }
+  }
+
+  // Tier 4: Match against skill / quiz title / lesson code, or allow teacher-checked questions with the tag
+  if (pool.length === 0) {
+    collectFromSources(
+      true,
+      (q, qz) =>
+        normalizeTagForMatch(q.skill || '') === target ||
+        normalizeTagForMatch(qz?.title || '').includes(target) ||
+        normalizeTagForMatch(qz?.lessonCode || '').includes(target),
+      false
+    );
+  }
+  if (pool.length === 0) {
+    collectFromSources(false, (q) => tagMatches(q.tags), true);
   }
 
   if (pool.length === 0) return null;
@@ -643,14 +742,18 @@ export function buildTagPracticeQuiz(params: {
   const firstUnit = picked[0]?.unitNumber || 1;
   const firstSkill = picked[0]?.skill || 'Grammar';
   const maxScore = picked.reduce((s, q) => s + (Number(q.points) || 1), 0);
+  const resolvedLevelId = normalizeLevelId(matchedLevelId || params.levelId || 'B2');
+  const levelSlug = sanitizeQuizIdSegment(resolvedLevelId, 'b2');
+  const tagSlug = sanitizeQuizIdSegment(target, 'topic');
+  const safeQuizId = `tag_practice_${levelSlug}_${tagSlug}`.slice(0, 120);
 
   return {
-    id: `tag_practice_${params.levelId}_${target.replace(/[^a-z0-9]+/g, '_')}`,
-    levelId: params.levelId || 'B2',
+    id: safeQuizId,
+    levelId: resolvedLevelId,
     unitNumber: firstUnit,
     skill: firstSkill,
     mode: 'practice',
-    title: `Focused Practice: ${params.tag}`,
+    title: `Focused Practice: ${params.tag}`.slice(0, 180),
     instructions: `Targeted practice on "${params.tag}" to strengthen this skill.`,
     displayMode: 'one_per_page',
     timeLimitMode: 'none',

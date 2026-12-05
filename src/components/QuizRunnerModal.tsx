@@ -1459,7 +1459,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
+    <div className="fixed inset-0 z-[65] bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
       <div className="w-full max-w-3xl bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] rounded-2xl shadow-[0_20px_50px_rgba(31,26,28,0.18)] overflow-hidden my-auto max-h-[94vh] flex flex-col">
         {/* Header */}
         <div className="px-5 sm:px-6 py-4 bg-white dark:bg-[#1F1A1D] border-b border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between gap-3 shrink-0">

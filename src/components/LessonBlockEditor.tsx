@@ -2844,7 +2844,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onLaunchQuiz(linkedQuiz)}
-                      className="hq-btn-primary text-xs cursor-pointer"
+                      className="hq-btn-primary relative z-10 text-xs min-h-[44px] cursor-pointer touch-manipulation select-none"
                     >
                       <Play className="w-3.5 h-3.5" /> Start practice
                     </button>

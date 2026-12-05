@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   BookOpen,
   Clock,
   Download,
@@ -59,7 +60,7 @@ interface StudentResultsPageProps {
   unitProgress: UnitProgress[];
   submissions: Submission[];
   masteryDoc?: StudentMasteryDoc | null;
-  onStartQuiz: (quiz: Quiz) => void;
+  onStartQuiz: (quiz: Quiz) => string | void | Promise<string | void>;
 }
 
 function formatDurationShort(sec: number): string {
@@ -100,6 +101,7 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
   onStartQuiz,
 }) => {
   const [showReportModal, setShowReportModal] = useState(false);
+  const [practiceError, setPracticeError] = useState<string | null>(null);
 
   const dedupedQuizzes = useMemo(() => deduplicatePracticeQuizzes(rawQuizzes), [rawQuizzes]);
   const quizzes = dedupedQuizzes.quizzes;
@@ -181,7 +183,8 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
     const levelLessonSets = quizzes
       .filter(
         (q) =>
-          q.published &&
+          q.published !== false &&
+          q.status !== 'Draft' &&
           isSameLevel(q.levelId, levelId) &&
           (q.practiceKind === 'lesson_practice' || Boolean(q.lessonCode))
       )
@@ -328,26 +331,70 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
     return items;
   }, [mySubs, myAttempts]);
 
-  const handlePractiseTag = (tag: string) => {
-    const built = buildTagPracticeQuiz({
-      levelId,
-      tag,
-      quizzes: quizzes.filter((q) => q.published),
-      questionBank,
-      maxQuestions: 8,
-    });
-    if (built) {
-      onStartQuiz(stripQuizKeysForStudent(built));
+  const launchQuizSafely = (quiz: Quiz, label?: string) => {
+    setPracticeError(null);
+    try {
+      const prepared = stripQuizKeysForStudent({
+        ...quiz,
+        mode: quiz.mode || 'practice',
+        displayMode: quiz.displayMode || 'one_per_page',
+      });
+      const maybeResult = onStartQuiz(prepared);
+      if (typeof maybeResult === 'string' && maybeResult.trim()) {
+        setPracticeError(maybeResult.trim());
+      } else if (maybeResult && typeof (maybeResult as Promise<string | void>).then === 'function') {
+        (maybeResult as Promise<string | void>)
+          .then((res) => {
+            if (typeof res === 'string' && res.trim()) {
+              setPracticeError(res.trim());
+            }
+          })
+          .catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : 'Unable to open this practice quiz.';
+            setPracticeError(msg);
+          });
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : `Could not open practice${label ? ` for "${label}"` : ''}.`;
+      setPracticeError(msg);
     }
   };
 
+  const handlePractiseTag = (tag: string) => {
+    setPracticeError(null);
+    const eligibleQuizzes = quizzes.filter(
+      (q) => q.published !== false && q.status !== 'Draft'
+    );
+    const built = buildTagPracticeQuiz({
+      levelId,
+      tag,
+      quizzes: eligibleQuizzes,
+      questionBank,
+      attempts: myAttempts,
+      maxQuestions: 8,
+      allowCrossLevelFallback: true,
+    });
+    if (!built || built.questions.length === 0) {
+      setPracticeError(
+        `No practice questions were found for "${tag}" in your enrolled ${formatLevelDisplayCode(levelId)} sets yet. Please ask your teacher to publish a practice set for this topic.`
+      );
+      return;
+    }
+    launchQuizSafely(built, tag);
+  };
+
+  const displayLevelCode = formatLevelDisplayCode(levelId);
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Header + Download Progress Report PDF */}
       <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <p className="text-xs font-semibold uppercase tracking-wider text-[#8A1F31] dark:text-[#E0596F]">
-            My Results · {levelId}
+            My Results · {displayLevelCode}
           </p>
           <h2 className="font-heading text-xl sm:text-2xl font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
             Progress &amp; Mastery Report
@@ -453,7 +500,7 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
         </div>
 
         {/* Weakest 5 Tags with "Practise this" buttons */}
-        <div className="lg:col-span-5 rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-5 space-y-4">
+        <div className="lg:col-span-5 min-w-0 rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-5 space-y-4">
           <div>
             <h3 className="font-heading font-semibold text-base text-[#1F1A1C] dark:text-[#F4EDEF] flex items-center gap-2">
               <Target className="w-4 h-4 text-[#8A1F31]" />
@@ -463,6 +510,26 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
               Tap &ldquo;Practise this&rdquo; to launch a short focused review right away.
             </p>
           </div>
+
+          {practiceError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#C4342D]/35 bg-[#FCEBEA] dark:bg-[#3A191B] p-3 flex items-start justify-between gap-2.5 text-xs text-[#9E1F19] dark:text-[#F9B4B0]"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="leading-relaxed font-medium">{practiceError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPracticeError(null)}
+                aria-label="Dismiss error"
+                className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer touch-manipulation"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {weakestFiveTags.length === 0 ? (
             <p className="text-xs text-[#6E6468] dark:text-[#A89CA0] py-4">
@@ -483,7 +550,7 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
                   <button
                     type="button"
                     onClick={() => handlePractiseTag(t.tag)}
-                    className="hq-btn-secondary text-xs py-1.5 px-3 shrink-0"
+                    className="hq-btn-secondary relative z-10 text-xs py-1.5 px-3 shrink-0 min-h-[44px] cursor-pointer touch-manipulation select-none"
                   >
                     <Play className="w-3 h-3 text-[#8A1F31]" />
                     Practise this
@@ -510,8 +577,8 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
             {weakestLessons.length > 0 && (
               <button
                 type="button"
-                onClick={() => onStartQuiz(stripQuizKeysForStudent(weakestLessons[0].quiz))}
-                className="hq-btn-primary text-xs py-1.5 px-3"
+                onClick={() => launchQuizSafely(weakestLessons[0].quiz, weakestLessons[0].quiz.title)}
+                className="hq-btn-primary text-xs py-1.5 px-3 touch-manipulation"
               >
                 <Play className="w-3.5 h-3.5" />
                 Practise weakest lesson ({weakestLessons[0].quiz.lessonCode || weakestLessons[0].quiz.title} · {weakestLessons[0].bestPct}%)
@@ -529,8 +596,8 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
                   <button
                     key={wl.quiz.id}
                     type="button"
-                    onClick={() => onStartQuiz(stripQuizKeysForStudent(wl.quiz))}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] text-xs font-medium hover:border-[#8A1F31] cursor-pointer"
+                    onClick={() => launchQuizSafely(wl.quiz, wl.quiz.title)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] text-xs font-medium hover:border-[#8A1F31] cursor-pointer touch-manipulation"
                   >
                     <Play className="w-3 h-3 text-[#8A1F31]" />
                     <span>{wl.quiz.lessonCode || wl.quiz.title}</span>
@@ -562,8 +629,8 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
                       <button
                         key={l.quiz.id}
                         type="button"
-                        onClick={() => onStartQuiz(stripQuizKeysForStudent(l.quiz))}
-                        className={`text-left rounded-lg border px-3 py-2 text-xs transition cursor-pointer hover:border-[#8A1F31] ${getHeatmapTone(
+                        onClick={() => launchQuizSafely(l.quiz, l.quiz.title)}
+                        className={`text-left rounded-lg border px-3 py-2 text-xs transition cursor-pointer touch-manipulation hover:border-[#8A1F31] ${getHeatmapTone(
                           l.bestPct
                         )}`}
                       >
@@ -595,11 +662,11 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
       )}
 
       {/* Unit-by-Skill Colour-Coded Grid (Units 1-10 × 7 skills) */}
-      <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-5 space-y-3">
+      <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-5 space-y-3 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="font-heading font-semibold text-base text-[#1F1A1C] dark:text-[#F4EDEF]">
-              Unit-by-Skill Grid ({levelId} Units 1–{unitCount})
+              Unit-by-Skill Grid ({displayLevelCode} Units 1–{unitCount})
             </h3>
             <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
               Best score per unit and practice area. Click any active cell to practise that set.
@@ -641,7 +708,7 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
                       <button
                         type="button"
                         disabled={!cell.quiz}
-                        onClick={() => cell.quiz && onStartQuiz(stripQuizKeysForStudent(cell.quiz))}
+                        onClick={() => cell.quiz && launchQuizSafely(cell.quiz, cell.quiz.title)}
                         title={
                           cell.waitingForTeacher
                             ? 'Waiting for Teacher Hein'

@@ -2854,7 +2854,7 @@ export const StudentPortal: React.FC = () => {
             <button
               type="button"
               onClick={() => selectStudentTab('practice')}
-              className="hq-btn-primary"
+              className="hq-btn-primary relative z-10 cursor-pointer touch-manipulation"
             >
               <Flame className="w-4 h-4" />
               {t('student.startPractice')}
@@ -2869,7 +2869,7 @@ export const StudentPortal: React.FC = () => {
             <button
               type="button"
               onClick={() => selectStudentTab('results')}
-              className="hq-btn-secondary"
+              className="hq-btn-secondary relative z-10 cursor-pointer touch-manipulation"
             >
               <BarChart3 className="w-4 h-4" />
               {t('nav.results')}
@@ -2884,7 +2884,7 @@ export const StudentPortal: React.FC = () => {
             <button
               type="button"
               onClick={() => selectStudentTab('practice')}
-              className="hq-btn-primary"
+              className="hq-btn-primary relative z-10 cursor-pointer touch-manipulation"
             >
               <Flame className="w-4 h-4" />
               {t('student.startPractice')}
@@ -3228,12 +3228,18 @@ export const StudentPortal: React.FC = () => {
             schoolTimeZone={schoolTimeZone}
             onStartQuiz={(quiz) => {
               if (softLock.locked) {
-                setPaymentBanner(
-                  'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.'
-                );
-                return;
+                const msg =
+                  'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.';
+                setPaymentBanner(msg);
+                return msg;
               }
-              setActiveQuiz(quiz);
+              setActiveQuiz(
+                stripQuizKeysForStudent({
+                  ...quiz,
+                  mode: quiz.mode || 'practice',
+                  displayMode: quiz.displayMode || 'one_per_page',
+                })
+              );
             }}
             onSaveNickname={!isGuardian ? handleSaveNickname : undefined}
             onOpenResults={() => selectStudentTab('results')}
@@ -3253,18 +3259,29 @@ export const StudentPortal: React.FC = () => {
             units={units}
             lessonItems={lessonItems}
             quizzes={levelLockedQuizzes}
+            questionBank={[
+              ...(starterBundle?.lessonPracticeQuestions || []),
+              ...(starterBundle?.b2BankQuestions || []),
+              ...(useLocalDemo ? demoData.questionBank || [] : []),
+            ]}
             attempts={canonicalQuizAttempts}
             unitProgress={unitProgress}
             submissions={submissions}
             masteryDoc={studentMasteryDoc}
             onStartQuiz={(quiz) => {
               if (softLock.locked) {
-                setPaymentBanner(
-                  'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.'
-                );
-                return;
+                const msg =
+                  'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.';
+                setPaymentBanner(msg);
+                return msg;
               }
-              setActiveQuiz(quiz);
+              setActiveQuiz(
+                stripQuizKeysForStudent({
+                  ...quiz,
+                  mode: quiz.mode || 'practice',
+                  displayMode: quiz.displayMode || 'one_per_page',
+                })
+              );
             }}
           />
         )}
@@ -3551,6 +3568,7 @@ export const StudentPortal: React.FC = () => {
                         setPaymentBanner(
                           'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.'
                         );
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
                         return;
                       }
                       setActiveQuiz(
@@ -4239,6 +4257,7 @@ export const StudentPortal: React.FC = () => {
                                       setPaymentBanner(
                                         'Quizzes are temporarily paused while an overdue invoice is pending.'
                                       );
+                                      window.scrollTo({ top: 0, behavior: 'smooth' });
                                       return;
                                     }
                                     void recordActivity(
@@ -4258,7 +4277,7 @@ export const StudentPortal: React.FC = () => {
                                       })
                                     );
                                   }}
-                                  className="hq-btn-secondary text-xs"
+                                  className="hq-btn-secondary relative z-10 text-xs cursor-pointer touch-manipulation"
                                 >
                                   <Play className="w-3.5 h-3.5" />
                                   Practice ({matchedPracticeQuiz.questions.length} Qs)
