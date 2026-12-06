@@ -8066,6 +8066,7 @@ export const AdminDashboard: React.FC = () => {
         allLessons={sortedLessonItems}
         allQuizzes={quizzes}
         contentStudioLessons={contentLessons}
+        attendance={attendance}
         classLessonsDocs={classLessonsDocs}
         classStudents={
           scheduleModalCohort
@@ -8086,7 +8087,10 @@ export const AdminDashboard: React.FC = () => {
               )
             : []
         }
-        actor={actor}
+        actor={{
+          ...actor,
+          displayName: effectiveProfile?.displayName || actor.email,
+        }}
         initialShowEmpowerReorderPreview={scheduleModalOpenEmpowerPreview}
         onClose={() => {
           setScheduleModalCohort(null);

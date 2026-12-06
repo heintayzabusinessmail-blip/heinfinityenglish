@@ -25,8 +25,11 @@ import {
 } from '../types/hq';
 import {
   applyClassAuditFixes,
+  applyUnconfirmedDoneCleanup,
   buildCheckAllClassesAuditReport,
+  buildUnconfirmedDoneCleanupReport,
   ClassAuditReport,
+  UnconfirmedDoneCleanupReport,
 } from '../services/firestoreService';
 import { ensureEmpowerStructureLoaded } from '../utils/levelTemplateEngine';
 
@@ -68,6 +71,9 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
   const [confirmingClassId, setConfirmingClassId] = useState<string | null>(null);
   const [applyingClassId, setApplyingClassId] = useState<string | null>(null);
   const [appliedSummaryByClass, setAppliedSummaryByClass] = useState<Record<string, string>>({});
+  const [confirmingUnconfirmedDone, setConfirmingUnconfirmedDone] = useState(false);
+  const [applyingUnconfirmedDone, setApplyingUnconfirmedDone] = useState(false);
+  const [unconfirmedDoneAppliedMsg, setUnconfirmedDoneAppliedMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -103,6 +109,27 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
     users,
     contentLessons,
   ]);
+
+  const unconfirmedDoneReport = useMemo<UnconfirmedDoneCleanupReport>(() => {
+    if (!open) {
+      return {
+        totalSessionsToReset: 0,
+        totalFutureDoneSessions: 0,
+        totalUnconfirmedCompletedSessions: 0,
+        totalPastScheduledToUnmarked: 0,
+        totalStudentsToClear: 0,
+        totalStudentDoneKeysToClear: 0,
+        classSummaries: [],
+        studentsToClear: [],
+        hasAnyChanges: false,
+      };
+    }
+    return buildUnconfirmedDoneCleanupReport({
+      classes,
+      sessions,
+      users,
+    });
+  }, [open, classes, sessions, users]);
 
   useEffect(() => {
     if (!open || reports.length === 0) return;
@@ -266,6 +293,112 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
                     'You can still expand any class below to inspect its session plan and lesson mapping.'
                   )}
                 </p>
+              </div>
+            </div>
+          )}
+
+          {/* Unconfirmed Done & Student Self-Marked Progress Cleanup Card */}
+          {unconfirmedDoneReport.hasAnyChanges && (
+            <div className="p-4 rounded-xl border border-rose-300 dark:border-rose-800/60 bg-rose-50/75 dark:bg-rose-950/30 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-sm text-rose-950 dark:text-rose-200 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-[#8A1F31]" />
+                    <span>
+                      {t(
+                        'classAudit.unconfirmedDoneCleanupTitle',
+                        'Unconfirmed "Done" Sessions & Student Self-Marked Progress'
+                      )}{' '}
+                      ({unconfirmedDoneReport.totalSessionsToReset} session(s) ·{' '}
+                      {unconfirmedDoneReport.totalStudentsToClear} student profile(s))
+                    </span>
+                  </div>
+                  <p className="text-[#5C5256] dark:text-[#D5CBD0]">
+                    {t(
+                      'classAudit.unconfirmedDoneCleanupDesc',
+                      'Only a teacher or the owner may mark a session Completed (with completedBy). Resets unconfirmed or future Done sessions back to Scheduled / Not marked and clears student completedLessonIds while keeping all attendance, practice attempts, homework, and scores untouched.'
+                    )}
+                  </p>
+                </div>
+
+                {!confirmingUnconfirmedDone ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingUnconfirmedDone(true)}
+                    className="hq-btn-primary text-xs px-3.5 min-h-[36px]"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>
+                      {t('classAudit.resetUnconfirmedDoneBtn', 'Reset unconfirmed Done flags')}
+                    </span>
+                  </button>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={applyingUnconfirmedDone}
+                      onClick={() => setConfirmingUnconfirmedDone(false)}
+                      className="hq-btn-secondary text-xs px-3 min-h-[34px]"
+                    >
+                      {t('common.cancel', 'Cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={applyingUnconfirmedDone}
+                      onClick={async () => {
+                        setApplyingUnconfirmedDone(true);
+                        try {
+                          const res = await applyUnconfirmedDoneCleanup({
+                            report: unconfirmedDoneReport,
+                            sessions,
+                            actor,
+                          });
+                          const msg = `Reset ${res.resetSessionsCount} unconfirmed session(s) to Scheduled / Not marked and cleared ${res.clearedStudentProfilesCount} student Done profile(s). All attendance, practice attempts, homework, and scores were kept untouched.`;
+                          setUnconfirmedDoneAppliedMsg(msg);
+                          setConfirmingUnconfirmedDone(false);
+                          onToast?.(msg);
+                        } finally {
+                          setApplyingUnconfirmedDone(false);
+                        }
+                      }}
+                      className="hq-btn-primary text-xs px-3.5 min-h-[34px]"
+                    >
+                      {applyingUnconfirmedDone ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>{t('schedule.confirmApplyYes', 'Yes, apply now')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {unconfirmedDoneAppliedMsg && (
+                <div className="p-2.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 font-semibold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{unconfirmedDoneAppliedMsg}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {unconfirmedDoneReport.classSummaries.map((clsRow) => (
+                  <div
+                    key={clsRow.classId}
+                    className="p-2.5 rounded-lg bg-white dark:bg-[#181517] border border-rose-200/80 dark:border-rose-900/50 space-y-0.5"
+                  >
+                    <div className="font-bold text-[#1F1A1C] dark:text-white">
+                      {clsRow.className} (Level {clsRow.levelId})
+                    </div>
+                    <div className="text-[11px] text-[#5C5256] dark:text-[#D5CBD0]">
+                      {clsRow.teacherConfirmedCompletedCount} teacher-confirmed Completed ·{' '}
+                      {clsRow.unconfirmedSessionsCount} unconfirmed Done ·{' '}
+                      {clsRow.futureDoneSessionsCount} future Done ·{' '}
+                      {clsRow.pastUnmarkedScheduledCount} past Scheduled → Not marked ·{' '}
+                      {clsRow.studentsWithSelfMarkedDoneCount} student(s) with Done key(s)
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}

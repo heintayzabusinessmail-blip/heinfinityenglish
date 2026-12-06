@@ -63,6 +63,7 @@ import {
   normalizeTimeZone,
 } from '../utils/worldTime';
 import { CleanScheduleModal } from './CleanScheduleModal';
+import { SessionStatusControl } from './SessionStatusControl';
 import { StatusChip } from './StatusChip';
 import { AddToCalendarButtons } from './WorldTimeComponents';
 
@@ -365,7 +366,7 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
     let missedOrNotMarked = 0;
     for (const item of pastItems) {
       if (item.computedStatus === 'Attended') attended += 1;
-      else if (item.computedStatus === 'Done') done += 1;
+      else if (item.computedStatus === 'Completed' || item.computedStatus === 'Done') done += 1;
       else if (item.computedStatus === 'Missed' || item.computedStatus === 'Not marked') {
         missedOrNotMarked += 1;
       }
@@ -455,6 +456,8 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
         return t('schedule.statusUpcoming', 'Upcoming');
       case 'Attended':
         return t('schedule.statusAttended', 'Attended');
+      case 'Completed':
+        return t('schedule.statusCompleted', 'Completed');
       case 'Done':
         return t('schedule.statusDone', 'Done');
       case 'Missed':
@@ -865,6 +868,24 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
             timeZone={activeTz}
             compact
           />
+
+          {/* Owner/Teacher Session Completion Control */}
+          {isStaff && (
+            <SessionStatusControl
+              session={s}
+              cohort={classes.find((c) => c.id === s.classId)}
+              attendance={attendance}
+              actor={{
+                uid: currentUser.uid,
+                email: currentUser.email,
+                displayName: currentUser.displayName,
+                role: currentUser.role,
+              }}
+              isDemoSandbox={isDemoSandbox}
+              compact
+              onToast={onToast}
+            />
+          )}
 
           {/* Computed Status Badge (NEVER "Scheduled" on past dates) */}
           <StatusChip label={translateStatusLabel(item.computedStatus)} />
@@ -1662,6 +1683,7 @@ export const CalendarWorkspace: React.FC<CalendarWorkspaceProps> = ({
           lessonItems={lessonItems}
           classLessons={classLessons}
           contentLessons={publishedStudioLessons}
+          users={students}
           schoolTimeZone={schoolTz}
           actor={actor}
           isDemoSandbox={isDemoSandbox}

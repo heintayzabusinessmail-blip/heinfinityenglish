@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AttendanceRecord,
   ClassCohort,
   ClassDurationPreset,
   ClassLessonDoc,
@@ -68,6 +69,7 @@ import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { getMyanmarTodayIso } from '../utils/myanmar';
 import { ClassLessonPrepareModal } from './ClassLessonPrepareModal';
+import { SessionStatusControl } from './SessionStatusControl';
 
 const DAYS_OF_WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -499,6 +501,7 @@ export function EditClassScheduleAndLessonsModal({
   allLessons,
   allQuizzes,
   contentStudioLessons = [],
+  attendance = [],
   holidays,
   unpaidInvoices = [],
   actor,
@@ -517,9 +520,10 @@ export function EditClassScheduleAndLessonsModal({
   allLessons: LessonItem[];
   allQuizzes: Quiz[];
   contentStudioLessons?: ContentLessonDoc[];
+  attendance?: AttendanceRecord[];
   holidays: MyanmarHoliday[];
   unpaidInvoices?: Invoice[];
-  actor: { uid: string; email: string; role: string; trustedTeacher?: boolean };
+  actor: { uid: string; email: string; role: string; displayName?: string; trustedTeacher?: boolean };
   initialShowEmpowerReorderPreview?: boolean;
   onClose: () => void;
   onUpdated?: () => void;
@@ -1871,6 +1875,23 @@ export function EditClassScheduleAndLessonsModal({
                             </>
                           );
                         })()}
+                        <SessionStatusControl
+                          session={sess}
+                          cohort={cohort}
+                          attendance={attendance}
+                          actor={{
+                            uid: actor.uid,
+                            email: actor.email,
+                            displayName: actor.displayName || actor.email,
+                            role: (actor.role as 'owner' | 'admin' | 'teacher') || 'owner',
+                          }}
+                          compact
+                          onUpdated={(_updated, msg) => {
+                            if (msg) setStatusBanner(msg);
+                            onUpdated?.();
+                          }}
+                          onToast={(msg) => setStatusBanner(msg)}
+                        />
                         <button
                           type="button"
                           onClick={() => setPickerSession(sess)}
@@ -1897,7 +1918,7 @@ export function EditClassScheduleAndLessonsModal({
                           <Eye className="h-3 w-3" />
                           Preview as student
                         </button>
-                        {isCancelled ? (
+                        {isCancelled && (
                           <button
                             type="button"
                             onClick={async () => {
@@ -1912,24 +1933,6 @@ export function EditClassScheduleAndLessonsModal({
                             className="rounded-xl border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 cursor-pointer"
                           >
                             Restore
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await rescheduleOrCancelSingleSession({
-                                session: sess,
-                                cancel: true,
-                                actor,
-                              });
-                              setStatusBanner(
-                                `Cancelled session on ${sess.date} (student notified) ✓`
-                              );
-                              onUpdated?.();
-                            }}
-                            className="rounded-xl border border-red-200 bg-white px-2.5 py-1 text-[11px] font-bold text-red-700 hover:bg-red-50 cursor-pointer"
-                          >
-                            Cancel
                           </button>
                         )}
                       </div>

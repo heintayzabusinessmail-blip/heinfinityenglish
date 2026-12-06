@@ -311,6 +311,18 @@ export interface UnitProgress {
   updatedAt: string;
 }
 
+export interface SessionStatusHistoryEntry {
+  status: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled';
+  fromStatus?: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled';
+  toStatus?: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled';
+  changedBy: string;
+  changedByName: string;
+  changedByRole: string;
+  changedAt: string;
+  earlyConfirmed?: boolean;
+  note?: string;
+}
+
 export interface ClassSession {
   id: string;
   classId: string;
@@ -344,7 +356,14 @@ export interface ClassSession {
   lessonNotes?: string;
   manuallyAssigned?: boolean;
   attendanceConfirmed?: boolean;
-  status: 'Scheduled' | 'Live' | 'Completed' | 'Not marked' | 'Cancelled';
+  completedBy?: string;
+  completedByName?: string;
+  completedByRole?: string;
+  completedAt?: string;
+  completedEarlyConfirmed?: boolean;
+  statusHistory?: SessionStatusHistoryEntry[];
+  updatedAt?: string;
+  status: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled';
 }
 
 export type AttendanceStatus = 'Present' | 'Late' | 'Absent' | 'Excused';

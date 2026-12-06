@@ -11,6 +11,7 @@ import {
   where,
   Timestamp,
   serverTimestamp,
+  deleteField,
 } from 'firebase/firestore';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import { db, storage, handleFirestoreError, OperationType } from '../firebase/config';
@@ -30,6 +31,7 @@ import {
   getSessionTimeBoundsMs,
   isOrphanOrTestClass,
   isPlaceholderSession,
+  isSessionTeacherConfirmedCompleted,
   normalizeClassNameKey,
 } from '../utils/sessionLessonResolver';
 import {
@@ -83,6 +85,7 @@ import {
   RubricConfig,
   SecuritySettings,
   SessionKind,
+  SessionStatusHistoryEntry,
   StoreCredit,
   StudentMasteryDoc,
   Submission,
@@ -10471,30 +10474,41 @@ export function buildCheckAllClassesAuditReport(params: {
       if (wasMissingLesson) missingLessonCount += 1;
       if (isOrderMismatch && !wasMissingLesson) orderMismatchCount += 1;
 
-      // Check if any student has this future session marked Done (or session.status === 'Completed' in the future)
-      const sessionStatusWrongFuture = isFuture && sess.status === 'Completed';
-      const studentMarkedFutureDone =
-        isFuture &&
-        enrolledStudents.some((stu) => {
-          const completed = new Set(stu.completedLessonIds || []);
-          const compositeKey = buildStudentSessionDoneKey(cohort.id, sess.id);
-          return (
-            completed.has(compositeKey) ||
-            completed.has(sess.id) ||
-            mergedIds.some(
-              (mid) =>
-                completed.has(mid) || completed.has(buildStudentSessionDoneKey(cohort.id, mid))
-            ) ||
-            (beforeCode && completed.has(beforeCode)) ||
-            (afterCode && completed.has(afterCode))
-          );
-        });
+      // Check if session has an unconfirmed Completed status (no teacher completedBy, or future-dated without completedEarlyConfirmed)
+      // or if any student has self-marked this session/lesson Done in completedLessonIds
+      const teacherConfirmed = isSessionTeacherConfirmedCompleted(sess);
+      const sessionStatusUnconfirmedDone =
+        (sess.status === 'Completed' && !teacherConfirmed) ||
+        (isFuture && sess.status === 'Completed' && !sess.completedEarlyConfirmed);
+      const studentMarkedSessionDone = enrolledStudents.some((stu) => {
+        const completed = new Set(stu.completedLessonIds || []);
+        const compositeKey = buildStudentSessionDoneKey(cohort.id, sess.id);
+        return (
+          completed.has(compositeKey) ||
+          completed.has(sess.id) ||
+          mergedIds.some(
+            (mid) =>
+              completed.has(mid) || completed.has(buildStudentSessionDoneKey(cohort.id, mid))
+          ) ||
+          (beforeCode && completed.has(beforeCode)) ||
+          (afterCode && completed.has(afterCode))
+        );
+      });
 
-      const hadWrongFutureDone = sessionStatusWrongFuture || studentMarkedFutureDone;
+      const isPastDate = sess.date < todayMmtIso;
+      const hadWrongFutureDone =
+        sessionStatusUnconfirmedDone ||
+        studentMarkedSessionDone ||
+        (isPastDate && sess.status === 'Scheduled');
       if (hadWrongFutureDone) wrongFutureDoneSessionCount += 1;
 
-      const afterStatus: ClassSession['status'] =
-        isFuture && sess.status === 'Completed' ? 'Scheduled' : sess.status;
+      const afterStatus: ClassSession['status'] = sessionStatusUnconfirmedDone
+        ? isPastDate
+          ? 'Not marked'
+          : 'Scheduled'
+        : isPastDate && sess.status === 'Scheduled'
+          ? 'Not marked'
+          : sess.status;
 
       const preservedDetails: string[] = [];
       const allGroupIds = new Set([sess.id, ...mergedIds]);
@@ -10520,8 +10534,17 @@ export function buildCheckAllClassesAuditReport(params: {
         startTimeMmt: sess.startTimeMmt,
         beforeLessonCode: beforeCode || 'Unassigned',
         beforeLessonTitle: beforeTitle,
-        beforeStatus:
-          hadWrongFutureDone ? 'Done (Future date!)' : sess.status === 'Completed' ? 'Done' : 'Scheduled',
+        beforeStatus: sessionStatusUnconfirmedDone
+          ? isFuture
+            ? 'Done (Future / Unconfirmed!)'
+            : 'Done (Unconfirmed by teacher!)'
+          : studentMarkedSessionDone
+            ? 'Student-marked Done'
+            : isPastDate && sess.status === 'Scheduled'
+              ? 'Past · Still Scheduled'
+              : teacherConfirmed
+                ? `Completed (by ${sess.completedByName || 'Teacher'})`
+                : sess.status,
         afterLessonCode: afterCode || 'Unassigned',
         afterLessonTitle: afterTitle,
         afterUnitNumber,
@@ -10536,76 +10559,38 @@ export function buildCheckAllClassesAuditReport(params: {
       });
     });
 
-    // Check student completedLessonIds for bare lessonCodes of this class or future session IDs
+    // Clear all student self-marked completedLessonIds keys belonging to this class or level (only teacher/owner can mark sessions Completed)
     const classLevelCodes = new Set(structureItems.map((i) => i.lessonCode.toUpperCase()));
-    const mergedToKeptMap = new Map<string, string>();
-    for (const grp of duplicateGroups) {
-      for (const m of grp.mergedSessions) {
-        mergedToKeptMap.set(m.id, grp.keptSession.id);
-      }
-    }
+    const allClassSessionIds = new Set(rawClassSessions.map((s) => s.id));
 
     const studentWrongDoneCleanups: ClassAuditReport['studentWrongDoneCleanups'] = [];
     for (const stu of enrolledStudents) {
       const currentList = stu.completedLessonIds || [];
       const removedFutureOrBareKeys: string[] = [];
-      const addedSessionKeys: string[] = [];
 
       for (const rawKey of currentList) {
         const upper = rawKey.toUpperCase();
-        // Is it a future session ID or composite key for this class?
         const isCompositeForThisClass = rawKey.startsWith(`${cohort.id}__`);
         const extractedSessId = isCompositeForThisClass
           ? rawKey.slice(`${cohort.id}__`.length)
           : rawKey;
 
-        if (futureSessionIds.has(extractedSessId)) {
+        if (
+          isCompositeForThisClass ||
+          allClassSessionIds.has(extractedSessId) ||
+          futureSessionIds.has(extractedSessId) ||
+          classLevelCodes.has(upper)
+        ) {
           removedFutureOrBareKeys.push(rawKey);
-          continue;
-        }
-
-        // If it references a merged session ID in the past/today, migrate to keptSessionId composite key
-        const keptForMerged = mergedToKeptMap.get(extractedSessId);
-        if (keptForMerged && !futureSessionIds.has(keptForMerged)) {
-          removedFutureOrBareKeys.push(rawKey);
-          const targetComposite = buildStudentSessionDoneKey(cohort.id, keptForMerged);
-          if (!currentList.includes(targetComposite) && !addedSessionKeys.includes(targetComposite)) {
-            addedSessionKeys.push(targetComposite);
-          }
-          continue;
-        }
-
-        // Is it a bare lessonCode belonging to this class's level?
-        if (classLevelCodes.has(upper)) {
-          removedFutureOrBareKeys.push(rawKey);
-          // Only preserve completion if that lesson was scheduled on a past/today session AND student attended it
-          const matchingPastSessions = pastOrTodaySessionByCode.get(upper) || [];
-          for (const pastSid of matchingPastSessions) {
-            const attended = attendance.some(
-              (a) =>
-                a.sessionId === pastSid &&
-                a.studentId === stu.uid &&
-                (a.status === 'Present' || a.status === 'Late')
-            );
-            if (attended) {
-              const targetComposite = buildStudentSessionDoneKey(cohort.id, pastSid);
-              if (
-                !currentList.includes(targetComposite) &&
-                !addedSessionKeys.includes(targetComposite)
-              ) {
-                addedSessionKeys.push(targetComposite);
-              }
-            }
-          }
         }
       }
 
-      if (removedFutureOrBareKeys.length > 0 || addedSessionKeys.length > 0) {
+      if (removedFutureOrBareKeys.length > 0) {
         studentWrongDoneCleanups.push({
           studentId: stu.uid,
-          studentName: stu.name || stu.email,
+          studentName: stu.name || stu.displayName || stu.email,
           removedFutureOrBareKeys,
-          addedSessionKeys,
+          addedSessionKeys: [],
         });
       }
     }
@@ -11195,11 +11180,15 @@ export function buildScheduleCleanupReport(params: {
         placeholderSessionsCount += 1;
       }
 
-      const isStalePastScheduled = isPast && sess.status === 'Scheduled';
+      const teacherConfirmed = isSessionTeacherConfirmedCompleted(sess, schoolTimeZone, nowMs);
+      const isUnconfirmedCompleted = sess.status === 'Completed' && !teacherConfirmed;
+      const isStalePastScheduled =
+        (isPast && sess.status === 'Scheduled') || isUnconfirmedCompleted;
+      // Never auto-complete a past session without explicit teacher confirmation!
       const nextStatus: ClassSession['status'] = isStalePastScheduled
-        ? hasAttendance
-          ? 'Completed'
-          : 'Not marked'
+        ? isPast
+          ? 'Not marked'
+          : 'Scheduled'
         : sess.status;
 
       const titleOrCodeChanged =
@@ -11242,12 +11231,12 @@ export function buildScheduleCleanupReport(params: {
             levelId: cohort.levelId,
             date: sess.date,
             startTimeMmt: sess.startTimeMmt,
-            beforeSummary: `${sess.topic || sess.lessonTitle || 'Session'} · status: "${sess.status}"`,
+            beforeSummary: `${sess.topic || sess.lessonTitle || 'Session'} · status: "${sess.status}"${isUnconfirmedCompleted ? ' (unconfirmed)' : ''}`,
             afterSummary: `${nextCode ? `${nextCode} · ` : ''}${nextTitle} · status: "${nextStatus}"`,
             keptSessionId: sess.id,
             closedSessionIds: [],
             updatedSessionPayload: updatedPayload,
-            preservedItems: hasAttendance ? ['Attendance confirmed'] : [],
+            preservedItems: hasAttendance ? ['Attendance kept (teacher can confirm Completed)'] : [],
           });
         } else if (dupGroup) {
           // Attach updatedSessionPayload onto the duplicate action row so the kept session also gets clean title & Empower order
@@ -11422,7 +11411,7 @@ export async function applyScheduleCleanupFixes(params: {
     repointedRecordsCount += 1;
   }
 
-  // 2. Update kept sessions (with merged notes/Zoom/students + updated status Completed/Not marked + clean lesson title)
+  // 2. Update kept sessions (with merged notes/Zoom/students + updated status Not marked + clean lesson title)
   for (const [keptId, patch] of keptPayloadById.entries()) {
     if (closedSessionIdSet.has(keptId)) continue;
     const baseSess = sessionById.get(keptId);
@@ -11447,19 +11436,24 @@ export async function applyScheduleCleanupFixes(params: {
       for (const sid of dupSess.studentIds || []) mergedStudents.add(sid);
     }
 
+    const nextPayload: Record<string, unknown> = {
+      ...baseSess,
+      ...patch,
+      studentIds: Array.from(mergedStudents).slice(0, 50),
+      ...(mergedMeetingUrl ? { meetingUrl: mergedMeetingUrl } : {}),
+      ...(mergedNotes ? { lessonNotes: mergedNotes } : {}),
+      updatedAt: nowIso,
+    };
+    if (patch.status && patch.status !== 'Completed') {
+      delete nextPayload.completedBy;
+      delete nextPayload.completedByName;
+      delete nextPayload.completedByRole;
+      delete nextPayload.completedAt;
+      delete nextPayload.completedEarlyConfirmed;
+    }
+
     ops.push((b) => {
-      b.set(
-        doc(db, 'sessions', keptId),
-        stripUndefinedDeep({
-          ...baseSess,
-          ...patch,
-          studentIds: Array.from(mergedStudents).slice(0, 50),
-          ...(mergedMeetingUrl ? { meetingUrl: mergedMeetingUrl } : {}),
-          ...(mergedNotes ? { lessonNotes: mergedNotes } : {}),
-          updatedAt: nowIso,
-        }),
-        { merge: true }
-      );
+      b.set(doc(db, 'sessions', keptId), stripUndefinedDeep(nextPayload));
     });
     updatedSessionsCount += 1;
   }
@@ -11511,7 +11505,7 @@ export async function applyScheduleCleanupFixes(params: {
     'schedule',
     'all_sessions',
     'Clean Schedule',
-    `Merged/closed ${mergedOrClosedCount} duplicate, placeholder & orphan session(s), updated ${updatedSessionsCount} session(s) (past status Completed/Not marked & Empower titles), re-pointed ${repointedRecordsCount} record(s), archived ${archivedOrphanClassesCount} test/orphan class(es).`
+    `Merged/closed ${mergedOrClosedCount} duplicate, placeholder & orphan session(s), updated ${updatedSessionsCount} session(s) (past status Not marked & Empower titles), re-pointed ${repointedRecordsCount} record(s), archived ${archivedOrphanClassesCount} test/orphan class(es).`
   ).catch(() => undefined);
 
   return {
@@ -11519,6 +11513,393 @@ export async function applyScheduleCleanupFixes(params: {
     updatedSessionsCount,
     archivedOrphanClassesCount,
     repointedRecordsCount,
+  };
+}
+
+// ==========================================
+// SESSION STATUS CONTROL (OWNER / CLASS TEACHER ONLY) & UNCONFIRMED DONE CLEANUP
+// ==========================================
+
+export async function updateSessionCompletionStatus(params: {
+  session: ClassSession;
+  cohort?: ClassCohort | null;
+  nextStatus: 'Scheduled' | 'Completed' | 'Missed' | 'Cancelled' | 'Not marked';
+  actor: {
+    uid: string;
+    email?: string;
+    displayName?: string;
+    role: UserRole;
+  };
+  earlyConfirmed?: boolean;
+  note?: string;
+}): Promise<ClassSession> {
+  const { session, cohort, nextStatus, actor, earlyConfirmed = false, note } = params;
+  const isOwnerOrAdmin = actor.role === 'owner' || actor.role === 'admin';
+  const isTeacherOfClass =
+    actor.role === 'teacher' &&
+    ((session.teacherIds || []).includes(actor.uid) ||
+      (cohort?.teacherIds || []).includes(actor.uid));
+
+  if (!isOwnerOrAdmin && !isTeacherOfClass) {
+    throw new Error(
+      'Permission denied: Only the Owner/Admin or an assigned teacher of this class can update session status.'
+    );
+  }
+
+  const todayMmtIso = getMyanmarTodayIso();
+  const isFutureDate = session.date > todayMmtIso;
+  if (nextStatus === 'Completed' && isFutureDate && !earlyConfirmed) {
+    throw new Error(
+      `This session is scheduled in the future (${session.date}). Please confirm if you want to mark it Completed early.`
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const actorName = (actor.displayName || actor.email || 'Teacher').slice(0, 120);
+  const historyEntry: SessionStatusHistoryEntry = {
+    status: nextStatus,
+    fromStatus: session.status,
+    toStatus: nextStatus,
+    changedBy: actor.uid,
+    changedByName: actorName,
+    changedByRole: actor.role,
+    changedAt: nowIso,
+    ...(isFutureDate && nextStatus === 'Completed' ? { earlyConfirmed: true } : {}),
+    ...(note?.trim() ? { note: note.trim().slice(0, 300) } : {}),
+  };
+
+  const nextHistory = [...(session.statusHistory || []), historyEntry].slice(-25);
+
+  const updatedSession: ClassSession = {
+    ...session,
+    status: nextStatus,
+    statusHistory: nextHistory,
+    updatedAt: nowIso,
+    ...(nextStatus === 'Completed'
+      ? {
+          completedBy: actor.uid,
+          completedByName: actorName,
+          completedByRole: actor.role,
+          completedAt: nowIso,
+          completedEarlyConfirmed: Boolean(isFutureDate && earlyConfirmed),
+        }
+      : {
+          completedBy: undefined,
+          completedByName: undefined,
+          completedByRole: undefined,
+          completedAt: undefined,
+          completedEarlyConfirmed: undefined,
+        }),
+  };
+
+  try {
+    if (nextStatus === 'Completed') {
+      await updateDoc(doc(db, 'sessions', session.id), {
+        status: 'Completed',
+        completedBy: actor.uid,
+        completedByName: actorName,
+        completedByRole: actor.role,
+        completedAt: nowIso,
+        completedEarlyConfirmed: Boolean(isFutureDate && earlyConfirmed),
+        statusHistory: nextHistory,
+        updatedAt: nowIso,
+      });
+    } else {
+      await updateDoc(doc(db, 'sessions', session.id), {
+        status: nextStatus,
+        completedBy: deleteField(),
+        completedByName: deleteField(),
+        completedByRole: deleteField(),
+        completedAt: deleteField(),
+        completedEarlyConfirmed: deleteField(),
+        statusHistory: nextHistory,
+        updatedAt: nowIso,
+      });
+    }
+
+    await writeAuditLog(
+      {
+        uid: actor.uid,
+        email: actor.email || actorName,
+        role: actor.role,
+      },
+      nextStatus === 'Completed'
+        ? isFutureDate
+          ? 'SESSION_MARKED_COMPLETED_EARLY'
+          : 'SESSION_MARKED_COMPLETED'
+        : 'SESSION_STATUS_UPDATED',
+      'sessions',
+      session.id,
+      `${session.className} · ${session.lessonCode || session.topic} (${session.date})`,
+      `Status changed from "${session.status}" to "${nextStatus}" by ${actorName} (${actor.role})${isFutureDate && nextStatus === 'Completed' ? ' [Early completion confirmed]' : ''}`
+    ).catch(() => undefined);
+
+    return updatedSession;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `sessions/${session.id}`);
+    throw error;
+  }
+}
+
+export interface UnconfirmedDoneSessionRow {
+  sessionId: string;
+  classId: string;
+  className: string;
+  levelId: string;
+  sessionNumber: number;
+  date: string;
+  startTimeMmt: string;
+  lessonCode: string;
+  lessonTitle: string;
+  currentStatus: string;
+  reason: 'unconfirmed_completed' | 'future_completed' | 'stale_past_scheduled';
+  targetStatus: 'Scheduled' | 'Not marked';
+}
+
+export interface UnconfirmedStudentDoneRow {
+  studentId: string;
+  studentName: string;
+  studentEmail: string;
+  classNames: string[];
+  completedLessonIdsToClear: string[];
+}
+
+export interface UnconfirmedDoneClassSummary {
+  classId: string;
+  className: string;
+  levelId: string;
+  teacherConfirmedCompletedCount: number;
+  unconfirmedSessionsCount: number;
+  futureDoneSessionsCount: number;
+  pastUnmarkedScheduledCount: number;
+  studentsWithSelfMarkedDoneCount: number;
+  sessionsToReset: UnconfirmedDoneSessionRow[];
+}
+
+export interface UnconfirmedDoneCleanupReport {
+  totalSessionsToReset: number;
+  totalFutureDoneSessions: number;
+  totalUnconfirmedCompletedSessions: number;
+  totalPastScheduledToUnmarked: number;
+  totalStudentsToClear: number;
+  totalStudentDoneKeysToClear: number;
+  classSummaries: UnconfirmedDoneClassSummary[];
+  studentsToClear: UnconfirmedStudentDoneRow[];
+  hasAnyChanges: boolean;
+}
+
+export function buildUnconfirmedDoneCleanupReport(params: {
+  classes: ClassCohort[];
+  sessions: ClassSession[];
+  users: UserProfile[];
+  todayMmtIso?: string;
+}): UnconfirmedDoneCleanupReport {
+  const {
+    classes,
+    sessions,
+    users,
+    todayMmtIso = getMyanmarTodayIso(),
+  } = params;
+
+  const sessionsByClass = new Map<string, ClassSession[]>();
+
+  for (const s of sessions) {
+    if (s.status === 'Cancelled' || (s.status as string) === 'Archived') continue;
+    const list = sessionsByClass.get(s.classId) || [];
+    list.push(s);
+    sessionsByClass.set(s.classId, list);
+  }
+
+  const classSummaries: UnconfirmedDoneClassSummary[] = [];
+  let totalSessionsToReset = 0;
+  let totalFutureDoneSessions = 0;
+  let totalUnconfirmedCompletedSessions = 0;
+  let totalPastScheduledToUnmarked = 0;
+
+  for (const cohort of classes) {
+    const rawList = (sessionsByClass.get(cohort.id) || []).sort((a, b) =>
+      `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
+    );
+    const sessionsToReset: UnconfirmedDoneSessionRow[] = [];
+    let teacherConfirmedCompletedCount = 0;
+    let unconfirmedSessionsCount = 0;
+    let futureDoneSessionsCount = 0;
+    let pastUnmarkedScheduledCount = 0;
+
+    rawList.forEach((sess, idx) => {
+      const sessionNumber = sess.sessionNumber || idx + 1;
+      const isFuture = sess.date > todayMmtIso;
+      const isPast = sess.date < todayMmtIso;
+      const teacherConfirmed = isSessionTeacherConfirmedCompleted(sess);
+
+      if (teacherConfirmed) {
+        teacherConfirmedCompletedCount += 1;
+      }
+
+      if (sess.status === 'Completed' && !teacherConfirmed) {
+        const targetStatus: 'Scheduled' | 'Not marked' = isPast ? 'Not marked' : 'Scheduled';
+        const reason = isFuture ? 'future_completed' : 'unconfirmed_completed';
+        if (isFuture) {
+          futureDoneSessionsCount += 1;
+          totalFutureDoneSessions += 1;
+        } else {
+          unconfirmedSessionsCount += 1;
+          totalUnconfirmedCompletedSessions += 1;
+        }
+        sessionsToReset.push({
+          sessionId: sess.id,
+          classId: cohort.id,
+          className: cohort.name,
+          levelId: cohort.levelId,
+          sessionNumber,
+          date: sess.date,
+          startTimeMmt: sess.startTimeMmt,
+          lessonCode: sess.lessonCode || '',
+          lessonTitle: sess.lessonTitle || sess.topic || `Session #${sessionNumber}`,
+          currentStatus: isFuture
+            ? 'Completed (Future date — unconfirmed)'
+            : 'Completed (No teacher completedBy)',
+          reason,
+          targetStatus,
+        });
+      } else if (isPast && sess.status === 'Scheduled') {
+        pastUnmarkedScheduledCount += 1;
+        totalPastScheduledToUnmarked += 1;
+        sessionsToReset.push({
+          sessionId: sess.id,
+          classId: cohort.id,
+          className: cohort.name,
+          levelId: cohort.levelId,
+          sessionNumber,
+          date: sess.date,
+          startTimeMmt: sess.startTimeMmt,
+          lessonCode: sess.lessonCode || '',
+          lessonTitle: sess.lessonTitle || sess.topic || `Session #${sessionNumber}`,
+          currentStatus: 'Scheduled (Past date — showed auto-Done in student view)',
+          reason: 'stale_past_scheduled',
+          targetStatus: 'Not marked',
+        });
+      }
+    });
+
+    const enrolledSet = new Set(cohort.studentIds || []);
+    const studentsWithSelfMarkedDoneCount = users.filter(
+      (u) => enrolledSet.has(u.uid) && (u.completedLessonIds || []).length > 0
+    ).length;
+
+    totalSessionsToReset += sessionsToReset.length;
+
+    if (sessionsToReset.length > 0 || studentsWithSelfMarkedDoneCount > 0) {
+      classSummaries.push({
+        classId: cohort.id,
+        className: cohort.name,
+        levelId: cohort.levelId,
+        teacherConfirmedCompletedCount,
+        unconfirmedSessionsCount,
+        futureDoneSessionsCount,
+        pastUnmarkedScheduledCount,
+        studentsWithSelfMarkedDoneCount,
+        sessionsToReset,
+      });
+    }
+  }
+
+  const studentsToClear: UnconfirmedStudentDoneRow[] = [];
+  let totalStudentDoneKeysToClear = 0;
+
+  for (const u of users) {
+    const keys = u.completedLessonIds || [];
+    if (keys.length === 0) continue;
+    const enrolledClasses = classes
+      .filter((c) => (c.studentIds || []).includes(u.uid))
+      .map((c) => c.name);
+    totalStudentDoneKeysToClear += keys.length;
+    studentsToClear.push({
+      studentId: u.uid,
+      studentName: u.displayName || u.name || u.email,
+      studentEmail: u.email,
+      classNames: enrolledClasses,
+      completedLessonIdsToClear: keys,
+    });
+  }
+
+  return {
+    totalSessionsToReset,
+    totalFutureDoneSessions,
+    totalUnconfirmedCompletedSessions,
+    totalPastScheduledToUnmarked,
+    totalStudentsToClear: studentsToClear.length,
+    totalStudentDoneKeysToClear,
+    classSummaries,
+    studentsToClear,
+    hasAnyChanges: totalSessionsToReset > 0 || studentsToClear.length > 0,
+  };
+}
+
+export async function applyUnconfirmedDoneCleanup(params: {
+  report: UnconfirmedDoneCleanupReport;
+  sessions: ClassSession[];
+  actor: { uid: string; email: string; role: UserRole };
+}): Promise<{
+  resetSessionsCount: number;
+  clearedStudentProfilesCount: number;
+}> {
+  const { report, sessions, actor } = params;
+  const nowIso = new Date().toISOString();
+  const sessionById = new Map(sessions.map((s) => [s.id, s]));
+  const ops: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
+  let resetSessionsCount = 0;
+  let clearedStudentProfilesCount = 0;
+
+  for (const summary of report.classSummaries) {
+    for (const row of summary.sessionsToReset) {
+      const existing = sessionById.get(row.sessionId);
+      if (!existing) continue;
+      ops.push((b) => {
+        b.update(doc(db, 'sessions', row.sessionId), {
+          status: row.targetStatus,
+          completedBy: deleteField(),
+          completedByName: deleteField(),
+          completedByRole: deleteField(),
+          completedAt: deleteField(),
+          completedEarlyConfirmed: deleteField(),
+          updatedAt: nowIso,
+        });
+      });
+      resetSessionsCount += 1;
+    }
+  }
+
+  for (const stu of report.studentsToClear) {
+    ops.push((b) => {
+      b.update(doc(db, 'users', stu.studentId), {
+        completedLessonIds: [],
+        updatedAt: nowIso,
+      });
+    });
+    clearedStudentProfilesCount += 1;
+  }
+
+  const CHUNK_SIZE = 380;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    chunk.forEach((fn) => fn(batch));
+    await batch.commit();
+  }
+
+  await writeAuditLog(
+    actor,
+    'UNCONFIRMED_DONE_CLEANUP_APPLIED',
+    'sessions',
+    'all_classes',
+    'Clean Unconfirmed Done Status',
+    `Reset ${resetSessionsCount} unconfirmed/auto-Done session(s) to real status (Scheduled / Not marked) and cleared self-marked completedLessonIds on ${clearedStudentProfilesCount} student profile(s). Attendance, practice attempts, homework, and scores kept intact.`
+  ).catch(() => undefined);
+
+  return {
+    resetSessionsCount,
+    clearedStudentProfilesCount,
   };
 }
 

@@ -830,6 +830,55 @@ export interface SessionLessonResolverContext {
   nowMs?: number;
 }
 
+export function isSessionTeacherConfirmedCompleted(
+  session: ClassSession,
+  schoolTimeZone: string = DEFAULT_SCHOOL_TIMEZONE,
+  nowMs: number = Date.now()
+): boolean {
+  if (session.status !== 'Completed') return false;
+  if (!session.completedBy || !session.completedBy.trim()) return false;
+  if (!session.completedAt || !session.completedAt.trim()) return false;
+  const { endMs } = getSessionTimeBoundsMs(session, schoolTimeZone);
+  const schoolTodayYmd = getStudentTodayYmd(schoolTimeZone);
+  const isFutureDate = session.date > schoolTodayYmd && (!Number.isFinite(endMs) || nowMs < endMs);
+  if (isFutureDate && !session.completedEarlyConfirmed) {
+    return false;
+  }
+  return true;
+}
+
+export function shouldSuggestMarkSessionCompleted(
+  session: ClassSession,
+  attendance: AttendanceRecord[] = [],
+  schoolTimeZone: string = DEFAULT_SCHOOL_TIMEZONE,
+  nowMs: number = Date.now(),
+  mergedSessionIds: string[] = []
+): boolean {
+  if (
+    session.status === 'Completed' ||
+    session.status === 'Cancelled' ||
+    session.status === 'Missed' ||
+    (session.status as string) === 'Archived'
+  ) {
+    return false;
+  }
+  const { endMs } = getSessionTimeBoundsMs(session, schoolTimeZone);
+  const schoolTodayYmd = getStudentTodayYmd(schoolTimeZone);
+  const hasPassed =
+    (Number.isFinite(endMs) && nowMs > endMs) || session.date < schoolTodayYmd;
+  if (!hasPassed) return false;
+
+  const allSessionIds = new Set<string>([session.id, ...mergedSessionIds]);
+  const hasAttendancePresent =
+    Boolean(session.attendanceConfirmed) ||
+    attendance.some(
+      (a) =>
+        allSessionIds.has(a.sessionId) &&
+        (a.status === 'Present' || a.status === 'Late' || a.confirmedByTeacher)
+    );
+  return hasAttendancePresent;
+}
+
 export interface ResolvedSessionLesson {
   session: ClassSession;
   sessionNumber: number;
@@ -849,10 +898,14 @@ export interface ResolvedSessionLesson {
   attachedPracticeQuizzes: Quiz[];
   moreUnitPracticeQuizzes: Quiz[];
   sourceMode: 'customised' | 'master' | 'teacher_prepared';
-  sessionStatus: 'Today' | 'Done' | 'Missed' | 'Upcoming';
+  sessionStatus: 'Upcoming' | 'Today' | 'Live now' | 'Completed' | 'Missed';
   doneKey: string;
   isMarkedDone: boolean;
   hasPracticeAttempt: boolean;
+  practiceCompletedCount: number;
+  practiceTotalQuestions: number;
+  practiceBestScorePct: number | null;
+  practiceSummaryBadge: string | null;
   isRecentlyUpdated: boolean;
   localTime: FormattedSessionTime;
   visibleNowBlocks: LessonBlock[];
@@ -1370,12 +1423,9 @@ export function getSessionLesson(
     contextLabel: 'your time',
   });
   const studentTodayYmd = getStudentTodayYmd(userTimeZone);
-  const { endMs } = getSessionTimeBoundsMs(sess, schoolTimeZone);
+  const { startMs, endMs } = getSessionTimeBoundsMs(sess, schoolTimeZone);
 
   const doneKey = buildStudentSessionDoneKey(sess.classId, sess.id);
-  const attRec = attendance.find(
-    (a) => a.sessionId === sess.id && a.studentId === targetStudentId
-  );
   const matchedQuizIdSet = new Set<string>(
     attachedPracticeQuizzes.flatMap((q) => {
       const ids = [q.id];
@@ -1385,39 +1435,50 @@ export function getSessionLesson(
       return ids;
     })
   );
-  const hasPracticeAttempt =
-    matchedQuizIdSet.size > 0 &&
-    quizAttempts.some((a) => a.studentId === targetStudentId && matchedQuizIdSet.has(a.quizId));
+  const studentAttemptsForLesson =
+    matchedQuizIdSet.size > 0
+      ? quizAttempts.filter((a) => a.studentId === targetStudentId && matchedQuizIdSet.has(a.quizId))
+      : [];
+  const hasPracticeAttempt = studentAttemptsForLesson.length > 0;
+  const practiceTotalQuestions =
+    matchedPracticeQuiz?.questions?.length ||
+    attachedPracticeQuizzes[0]?.questions?.length ||
+    10;
+  const practiceCompletedCount = hasPracticeAttempt ? practiceTotalQuestions : 0;
+  const practiceBestScorePct = hasPracticeAttempt
+    ? Math.max(...studentAttemptsForLesson.map((a) => a.scorePct))
+    : null;
+  const practiceSummaryBadge = hasPracticeAttempt
+    ? `Practice ${practiceCompletedCount}/${practiceTotalQuestions} done`
+    : null;
 
+  const isLiveNow =
+    sess.status !== 'Cancelled' &&
+    Number.isFinite(startMs) &&
+    Number.isFinite(endMs) &&
+    nowMs >= startMs &&
+    nowMs <= endMs;
   const sessionHasEnded = Number.isFinite(endMs) && nowMs > endMs;
   const isLocalToday = localTime.localDateYmd === studentTodayYmd;
   const isLocalPast = localTime.localDateYmd < studentTodayYmd;
-  const isFutureSession = localTime.localDateYmd > studentTodayYmd && !sessionHasEnded;
 
-  const studentAttendedThisSession =
-    Boolean(attRec) && (attRec!.status === 'Present' || attRec!.status === 'Late');
-  const studentMarkedThisSessionDone =
-    completedLessonSet.has(doneKey) || completedLessonSet.has(sess.id);
+  // Rule: A session is Completed ONLY when a teacher or owner of the class marked it Completed (completedBy + completedAt).
+  // Student practice attempts, attendance, or student-clicked "Done" flags NEVER change session status.
+  const isMarkedDone = isSessionTeacherConfirmedCompleted(sess, schoolTimeZone, nowMs);
 
-  // Rule: A session shows Done ONLY when this student marked THIS session done or attended it
-  // (never because another session with the same lessonCode is done, and NEVER for a future date).
-  const isMarkedDone =
-    !isFutureSession &&
-    (studentMarkedThisSessionDone ||
-      studentAttendedThisSession ||
-      ((isLocalPast || sessionHasEnded) && (sess.status === 'Completed' || hasPracticeAttempt)));
-
-  let sessionStatus: 'Today' | 'Done' | 'Missed' | 'Upcoming';
-  if (isFutureSession) {
-    sessionStatus = 'Upcoming';
+  let sessionStatus: 'Upcoming' | 'Today' | 'Live now' | 'Completed' | 'Missed';
+  if (isLiveNow) {
+    sessionStatus = 'Live now';
   } else if (isMarkedDone) {
-    sessionStatus = 'Done';
-  } else if (isLocalPast || sessionHasEnded) {
-    sessionStatus = attRec?.status === 'Absent' ? 'Missed' : 'Done';
-  } else if (isLocalToday) {
+    sessionStatus = 'Completed';
+  } else if (sess.status === 'Missed') {
+    sessionStatus = 'Missed';
+  } else if (!isLocalPast && !sessionHasEnded && isLocalToday) {
     sessionStatus = 'Today';
-  } else {
+  } else if (!isLocalPast && !sessionHasEnded) {
     sessionStatus = 'Upcoming';
+  } else {
+    sessionStatus = 'Missed';
   }
 
   // 12. Evaluate visible blocks now vs scheduled later
@@ -1530,6 +1591,10 @@ export function getSessionLesson(
     doneKey,
     isMarkedDone,
     hasPracticeAttempt,
+    practiceCompletedCount,
+    practiceTotalQuestions,
+    practiceBestScorePct,
+    practiceSummaryBadge,
     isRecentlyUpdated,
     localTime,
     visibleNowBlocks,
@@ -1543,7 +1608,7 @@ export function getSessionLesson(
 /**
  * Resolves Today's (or auto-advanced Next) focus session AND the Upcoming session after it,
  * using the exact same shared getSessionLesson() function as Lessons & Schedule.
- * A Done or ended session NEVER appears as Today.
+ * A Completed or ended session NEVER appears as Today.
  */
 export function getHomeFocusAndUpcomingSessions(
   classId: string | undefined,
@@ -1563,10 +1628,13 @@ export function getHomeFocusAndUpcomingSessions(
     .map((s) => getSessionLesson(s.classId, s.id, ctx))
     .filter((r): r is ResolvedSessionLesson => Boolean(r));
 
-  const todayItem = allResolved.find((r) => r.sessionStatus === 'Today') || null;
+  const todayItem =
+    allResolved.find(
+      (r) => r.sessionStatus === 'Live now' || r.sessionStatus === 'Today'
+    ) || null;
   const upcomingItems = allResolved.filter((r) => r.sessionStatus === 'Upcoming');
 
-  // Rule 7: If Today exists (and is not Done / ended), focus = Today; otherwise automatically advance to first Upcoming!
+  // Rule 7: If Today/Live now exists (and is not Completed / ended), focus = Today; otherwise automatically advance to first Upcoming!
   const todayOrNext = todayItem || upcomingItems[0] || null;
 
   const upcomingAfterFocus = todayOrNext
@@ -1585,6 +1653,7 @@ export type ComputedScheduleStatus =
   | 'Starting soon'
   | 'Today'
   | 'Upcoming'
+  | 'Completed'
   | 'Attended'
   | 'Done'
   | 'Missed'
@@ -1608,10 +1677,9 @@ export function formatShortLevelBadge(levelId?: string | null): string {
  * - Starting soon (within 1 hour before start)
  * - Today (later today in viewer's time zone)
  * - Upcoming (future date)
- * - Attended (past and attended / attendance confirmed)
- * - Done (past and marked done / completed)
- * - Missed (past with no attendance in student/guardian view)
- * - Not marked (past with no attendance in teacher/owner view)
+ * - Completed (teacher or owner explicitly marked session Completed)
+ * - Missed (past and not teacher-confirmed completed in student/guardian view, or marked Missed)
+ * - Not marked (past and not yet marked Completed/Missed/Cancelled by teacher/owner)
  * - Cancelled (cancelled session)
  */
 export function computeScheduleSessionStatus(params: {
@@ -1631,6 +1699,7 @@ export function computeScheduleSessionStatus(params: {
   isLiveNow: boolean;
   isStartingSoon: boolean;
   canJoinNow: boolean;
+  suggestMarkCompleted: boolean;
   startMs: number;
   endMs: number;
   localTime: FormattedSessionTime;
@@ -1639,8 +1708,6 @@ export function computeScheduleSessionStatus(params: {
     session,
     mergedSessionIds = [],
     mode,
-    targetStudentId,
-    completedLessonSet,
     attendance = [],
     viewerTimeZone,
     schoolTimeZone = DEFAULT_SCHOOL_TIMEZONE,
@@ -1696,14 +1763,25 @@ export function computeScheduleSessionStatus(params: {
       isLiveNow: false,
       isStartingSoon: false,
       canJoinNow: false,
+      suggestMarkCompleted: false,
       startMs,
       endMs,
       localTime,
     };
   }
 
-  const allSessionIds = new Set<string>([session.id, ...mergedSessionIds]);
-  const doneKey = buildStudentSessionDoneKey(session.classId, session.id);
+  const teacherConfirmedCompleted = isSessionTeacherConfirmedCompleted(
+    session,
+    schoolTimeZone,
+    nowMs
+  );
+  const suggestMarkCompleted = shouldSuggestMarkSessionCompleted(
+    session,
+    attendance,
+    schoolTimeZone,
+    nowMs,
+    mergedSessionIds
+  );
 
   if (isLiveNow) {
     return {
@@ -1713,6 +1791,7 @@ export function computeScheduleSessionStatus(params: {
       isLiveNow: true,
       isStartingSoon: false,
       canJoinNow,
+      suggestMarkCompleted: false,
       startMs,
       endMs,
       localTime,
@@ -1720,6 +1799,20 @@ export function computeScheduleSessionStatus(params: {
   }
 
   if (!isPast) {
+    if (teacherConfirmedCompleted && session.completedEarlyConfirmed) {
+      return {
+        status: 'Completed',
+        isPast: false,
+        isToday: isLocalToday,
+        isLiveNow: false,
+        isStartingSoon: false,
+        canJoinNow,
+        suggestMarkCompleted: false,
+        startMs,
+        endMs,
+        localTime,
+      };
+    }
     return {
       status: isStartingSoon ? 'Starting soon' : isLocalToday ? 'Today' : 'Upcoming',
       isPast: false,
@@ -1727,64 +1820,68 @@ export function computeScheduleSessionStatus(params: {
       isLiveNow: false,
       isStartingSoon,
       canJoinNow,
+      suggestMarkCompleted: false,
       startMs,
       endMs,
       localTime,
     };
   }
 
-  // Past session — never return "Scheduled"
-  if (mode === 'student' || mode === 'guardian') {
-    const attended = attendance.some(
-      (a) =>
-        allSessionIds.has(a.sessionId) &&
-        (!targetStudentId || a.studentId === targetStudentId) &&
-        (a.status === 'Present' || a.status === 'Late')
-    );
-    const markedDone = Boolean(
-      completedLessonSet &&
-        (completedLessonSet.has(doneKey) ||
-          completedLessonSet.has(session.id) ||
-          mergedSessionIds.some(
-            (mid) =>
-              completedLessonSet.has(mid) ||
-              completedLessonSet.has(buildStudentSessionDoneKey(session.classId, mid))
-          ))
-    );
+  // Past session — strictly teacher-confirmed completion only
+  if (teacherConfirmedCompleted) {
     return {
-      status: attended ? 'Attended' : markedDone ? 'Done' : 'Missed',
+      status: 'Completed',
       isPast: true,
       isToday: isLocalToday,
       isLiveNow: false,
       isStartingSoon: false,
       canJoinNow: false,
+      suggestMarkCompleted: false,
       startMs,
       endMs,
       localTime,
     };
   }
 
-  // Teacher / Owner view for a past session
-  const hasTeacherAttendance =
-    Boolean(session.attendanceConfirmed) ||
-    attendance.some(
-      (a) =>
-        allSessionIds.has(a.sessionId) &&
-        (a.status === 'Present' || a.status === 'Late' || a.confirmedByTeacher)
-    );
-  const status: ComputedScheduleStatus = hasTeacherAttendance
-    ? 'Attended'
-    : session.status === 'Completed'
-      ? 'Done'
-      : 'Not marked';
+  if (session.status === 'Missed') {
+    return {
+      status: 'Missed',
+      isPast: true,
+      isToday: isLocalToday,
+      isLiveNow: false,
+      isStartingSoon: false,
+      canJoinNow: false,
+      suggestMarkCompleted: false,
+      startMs,
+      endMs,
+      localTime,
+    };
+  }
 
+  if (mode === 'student' || mode === 'guardian') {
+    return {
+      status: 'Missed',
+      isPast: true,
+      isToday: isLocalToday,
+      isLiveNow: false,
+      isStartingSoon: false,
+      canJoinNow: false,
+      suggestMarkCompleted: false,
+      startMs,
+      endMs,
+      localTime,
+    };
+  }
+
+  // Teacher / Owner view for a past session that has not been explicitly marked Completed/Missed/Cancelled
   return {
-    status,
+    status: 'Not marked',
     isPast: true,
     isToday: isLocalToday,
     isLiveNow: false,
     isStartingSoon: false,
     canJoinNow: false,
+    suggestMarkCompleted,
     startMs,
     endMs,
     localTime,
@@ -1808,6 +1905,7 @@ export interface NormalizedScheduleSessionItem {
   isLiveNow: boolean;
   isStartingSoon: boolean;
   canJoinNow: boolean;
+  suggestMarkCompleted: boolean;
   startMs: number;
   endMs: number;
   localTime: FormattedSessionTime;
@@ -2198,6 +2296,7 @@ export function buildNormalizedScheduleView(params: {
         isLiveNow: statusRes.isLiveNow,
         isStartingSoon: statusRes.isStartingSoon,
         canJoinNow: statusRes.canJoinNow,
+        suggestMarkCompleted: statusRes.suggestMarkCompleted,
         startMs: statusRes.startMs,
         endMs: statusRes.endMs,
         localTime: statusRes.localTime,

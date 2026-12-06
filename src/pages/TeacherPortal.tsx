@@ -175,6 +175,7 @@ import { StudentActivityMonitorWorkspace } from '../components/StudentActivityMo
 import { MaterialInventorySyncModal } from '../components/MaterialInventorySyncModal';
 import { CheckAllClassesModal } from '../components/CheckAllClassesModal';
 import { StaffHomeworkWorkspace } from '../components/StaffHomeworkWorkspace';
+import { SessionStatusControl } from '../components/SessionStatusControl';
 import { buildNormalizedScheduleView, NormalizedScheduleSessionItem } from '../utils/sessionLessonResolver';
 
 type TeacherTab =
@@ -1091,13 +1092,15 @@ export const TeacherPortal: React.FC = () => {
       setDemoData((prev) => ({
         ...prev,
         sessions: prev.sessions.map((s) =>
-          s.id === session.id ? { ...s, attendanceConfirmed: true, status: 'Completed' } : s
+          s.id === session.id ? { ...s, attendanceConfirmed: true } : s
         ),
       }));
     } else {
       await confirmSessionAttendance(session.id);
     }
-    setFeedbackBanner(`Attendance confirmed for "${session.topic}".`);
+    setFeedbackBanner(
+      `Attendance confirmed for "${session.topic}". You can now click "Mark session completed" when the lesson is finished.`
+    );
   };
 
   const handleSaveNotes = async () => {
@@ -2778,6 +2781,30 @@ export const TeacherPortal: React.FC = () => {
                         <CheckCircle2 className="w-4 h-4" />
                         Confirm Attendance
                       </button>
+                      <SessionStatusControl
+                        session={activeSession}
+                        cohort={classes.find((c) => c.id === activeSession.classId)}
+                        attendance={attendance}
+                        actor={{
+                          uid: teacherUid,
+                          email: effectiveProfile?.email || '',
+                          displayName: effectiveProfile?.displayName || 'Teacher',
+                          role: effectiveRole || 'teacher',
+                        }}
+                        isDemoSandbox={useLocalDemo}
+                        onUpdated={(updated, msg) => {
+                          if (useLocalDemo) {
+                            setDemoData((prev) => ({
+                              ...prev,
+                              sessions: prev.sessions.map((s) =>
+                                s.id === updated.id ? updated : s
+                              ),
+                            }));
+                          }
+                          if (msg) setFeedbackBanner(msg);
+                        }}
+                        onToast={(msg) => setFeedbackBanner(msg)}
+                      />
                     </div>
                   </div>
 
@@ -3193,6 +3220,17 @@ export const TeacherPortal: React.FC = () => {
                           </button>
                         );
                       })()}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScheduleModalOpenEmpowerPreview(false);
+                          setScheduleModalCohort(cls);
+                        }}
+                        className="hq-btn-secondary text-xs min-h-[36px]"
+                      >
+                        <CalendarDays className="w-3.5 h-3.5 text-[#8A1F31]" />
+                        {t('sessionStatus.manageSessionsBtn', 'Sessions & status')}
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -3971,6 +4009,7 @@ export const TeacherPortal: React.FC = () => {
         allLessons={lessonItems}
         allQuizzes={quizzes}
         contentStudioLessons={contentLessons}
+        attendance={attendance}
         classLessonsDocs={classLessonsDocs}
         classStudents={
           scheduleModalCohort
@@ -3985,6 +4024,7 @@ export const TeacherPortal: React.FC = () => {
         actor={{
           uid: teacherUid,
           email: effectiveProfile?.email || '',
+          displayName: effectiveProfile?.displayName || 'Teacher',
           role: effectiveRole || 'teacher',
           trustedTeacher: Boolean(effectiveProfile?.trustedTeacher),
         }}

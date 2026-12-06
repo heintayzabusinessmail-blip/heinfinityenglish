@@ -91,7 +91,6 @@ import {
   attachStudentScreenshotToExistingPayment,
   createSubmission,
   markSubmissionFeedbackRead,
-  recordPracticeUnitProgress,
   recordStudentJoinAttendance,
   redeemJoinCode,
   resubmitHomeworkSubmission,
@@ -99,7 +98,6 @@ import {
   submitDataDeletionRequest,
   submitPaymentProof,
   submitQuizAttempt,
-  toggleStudentLessonCompleted,
   updateOwnProfile,
   updateUserNickname,
   uploadHomeworkFile,
@@ -1803,7 +1801,7 @@ export const StudentPortal: React.FC = () => {
       const focusInfo = getHomeFocusAndUpcomingSessions(cls.id, sessionResolverCtx);
       const completedCount = clsSessions.filter((s) => {
         const res = getSessionLesson(s.classId, s.id, sessionResolverCtx);
-        return res?.sessionStatus === 'Done';
+        return res?.sessionStatus === 'Completed';
       }).length;
       const totalCount = clsSessions.length;
       const pct = totalCount > 0 ? Math.min(100, Math.round((completedCount / totalCount) * 100)) : 0;
@@ -1864,58 +1862,7 @@ export const StudentPortal: React.FC = () => {
     myClassCards,
   ]);
 
-  // Auto-clean any wrong future-date session IDs or bare lesson codes on future-only sessions from student completedLessonIds
-  const cleanedFutureDoneRef = useRef(false);
-  useEffect(() => {
-    if (
-      useLocalDemo ||
-      isGuardian ||
-      !effectiveProfile?.uid ||
-      cleanedFutureDoneRef.current ||
-      normalizedSessions.length === 0
-    ) {
-      return;
-    }
-    const currentCompleted = effectiveProfile.completedLessonIds || [];
-    if (currentCompleted.length === 0) return;
-
-    const futureSessionIds = new Set<string>();
-    const pastOrTodayCodes = new Set<string>();
-    const futureOnlyCodes = new Set<string>();
-
-    for (const s of normalizedSessions) {
-      if (s.status === 'Cancelled') continue;
-      if (s.date > todayMmt) {
-        futureSessionIds.add(s.id);
-        futureSessionIds.add(buildStudentSessionDoneKey(s.classId, s.id));
-        if (s.lessonCode) futureOnlyCodes.add(s.lessonCode.toUpperCase());
-      } else if (s.lessonCode) {
-        pastOrTodayCodes.add(s.lessonCode.toUpperCase());
-      }
-    }
-
-    const cleanedList = currentCompleted.filter((key) => {
-      if (futureSessionIds.has(key)) return false;
-      const upper = key.toUpperCase();
-      if (futureOnlyCodes.has(upper) && !pastOrTodayCodes.has(upper)) return false;
-      return true;
-    });
-
-    if (cleanedList.length !== currentCompleted.length) {
-      cleanedFutureDoneRef.current = true;
-      setLocalCompletedLessonIds(cleanedList);
-      updateDoc(doc(db, 'users', effectiveProfile.uid), {
-        completedLessonIds: cleanedList,
-      }).catch(() => undefined);
-    }
-  }, [
-    useLocalDemo,
-    isGuardian,
-    effectiveProfile?.uid,
-    effectiveProfile?.completedLessonIds,
-    normalizedSessions,
-    todayMmt,
-  ]);
+  // Note: Students do not write completedLessonIds; session completion is strictly controlled by Teacher/Owner.
 
   const alsoSoonOtherClass = useMemo(() => {
     if (myClassCards.length <= 1) return null;
@@ -2048,7 +1995,7 @@ export const StudentPortal: React.FC = () => {
     if (plannedSessionsForClass.length > 0) {
       const completedPlannedCount = plannedSessionsForClass.filter((s) => {
         const resolved = getSessionLesson(s.classId, s.id, sessionResolverCtx);
-        return resolved?.sessionStatus === 'Done';
+        return resolved?.sessionStatus === 'Completed';
       }).length;
       const totalPlanned = plannedSessionsForClass.length;
       const pct = Math.min(100, Math.round((completedPlannedCount / totalPlanned) * 100));
@@ -2133,7 +2080,7 @@ export const StudentPortal: React.FC = () => {
     }
   };
 
-  // Handle Practice Website postMessage progress save
+  // Handle Practice Website postMessage progress save (saves a practice attempt & mastery; never modifies unitProgress or session completion as student)
   const handleSavePracticeProgress = async (
     payload: PracticeUnitMessage
   ): Promise<UnitProgress | null> => {
@@ -2141,34 +2088,36 @@ export const StudentPortal: React.FC = () => {
     const unitNum = Math.max(1, Number(payload.unit) || 1);
     const levelId = activeLesson?.levelId || activeLevelId;
     const cls = classes.find((c) => c.levelId === levelId) || activeClass;
+    const docId = sanitizeId(`${targetStudentId}_${levelId}_${unitNum}`);
+    const now = new Date().toISOString();
+    const existing = (useLocalDemo ? demoData.unitProgress : unitProgress).find(
+      (u) => u.id === docId
+    );
+    const scorePct = Math.max(0, Math.min(100, Number(payload.scorePct) || 0));
+    const completionPct = Math.max(0, Math.min(100, Number(payload.completionPct) || 0));
+    const saved: UnitProgress = {
+      id: docId,
+      studentId: targetStudentId,
+      studentName: linkedStudent?.displayName || effectiveProfile.displayName,
+      levelId,
+      classId: cls?.id || '',
+      teacherIds: cls?.teacherIds || [],
+      unit: unitNum,
+      unitTitle: payload.unitTitle || `Unit ${unitNum}`,
+      done: Number(payload.done) || 0,
+      correct: Number(payload.correct) || 0,
+      total: Number(payload.total) || 0,
+      completionPct,
+      scorePct,
+      bestScorePct: existing ? Math.max(existing.bestScorePct, scorePct) : scorePct,
+      lessons: payload.lessons || [],
+      code: payload.code || '',
+      firstCompletedAt: existing?.firstCompletedAt || (completionPct >= 100 ? now : ''),
+      sentAt: payload.sentAt || now,
+      updatedAt: now,
+    };
 
     if (useLocalDemo) {
-      const docId = sanitizeId(`${targetStudentId}_${levelId}_${unitNum}`);
-      const now = new Date().toISOString();
-      const existing = demoData.unitProgress.find((u) => u.id === docId);
-      const scorePct = Math.max(0, Math.min(100, Number(payload.scorePct) || 0));
-      const completionPct = Math.max(0, Math.min(100, Number(payload.completionPct) || 0));
-      const saved: UnitProgress = {
-        id: docId,
-        studentId: targetStudentId,
-        studentName: linkedStudent?.displayName || effectiveProfile.displayName,
-        levelId,
-        classId: cls?.id || '',
-        teacherIds: cls?.teacherIds || [],
-        unit: unitNum,
-        unitTitle: payload.unitTitle || `Unit ${unitNum}`,
-        done: Number(payload.done) || 0,
-        correct: Number(payload.correct) || 0,
-        total: Number(payload.total) || 0,
-        completionPct,
-        scorePct,
-        bestScorePct: existing ? Math.max(existing.bestScorePct, scorePct) : scorePct,
-        lessons: payload.lessons || [],
-        code: payload.code || '',
-        firstCompletedAt: existing?.firstCompletedAt || (completionPct >= 100 ? now : ''),
-        sentAt: payload.sentAt || now,
-        updatedAt: now,
-      };
       setDemoData((prev) => {
         const nextUnitProgress = [...prev.unitProgress.filter((u) => u.id !== docId), saved];
         const nextMastery = computeStudentMasteryDoc({
@@ -2196,31 +2145,49 @@ export const StudentPortal: React.FC = () => {
       return saved;
     }
 
-    const savedLive = await recordPracticeUnitProgress({
-      student: effectiveProfile,
+    const totalQs = Math.max(1, Number(payload.total) || 10);
+    const correctQs = Math.max(0, Math.min(totalQs, Number(payload.correct) || 0));
+    const attemptQuizId = sanitizeId(`web_practice_${levelId}_u${unitNum}`);
+    const newAttempt = await submitQuizAttempt({
+      attempt: {
+        quizId: attemptQuizId,
+        quizTitle: payload.unitTitle || `${levelId} Unit ${unitNum} Practice`,
+        studentId: effectiveProfile.uid,
+        studentName: effectiveProfile.displayName,
+        guardianUid: effectiveProfile.guardianUid || '',
+        classId: cls?.id || 'general',
+        levelId,
+        unitNumber: unitNum,
+        skill: 'Grammar',
+        mode: 'practice',
+        teacherIds: cls?.teacherIds || [],
+        answers: [],
+        score: correctQs,
+        maxScore: totalQs,
+        scorePct,
+        teacherReviewNeeded: false,
+        status: 'Graded',
+        timeTakenSeconds: 60,
+      },
+      className: cls?.name || `Level ${levelId}`,
+      countsTowardGrade: false,
+    }).catch(() => null);
+
+    const nextMastery = computeStudentMasteryDoc({
+      studentId: effectiveProfile.uid,
+      studentName: effectiveProfile.displayName,
+      nickname: effectiveProfile.nickname || '',
+      guardianUid: effectiveProfile.guardianUid || '',
       levelId,
       classId: cls?.id || '',
       teacherIds: cls?.teacherIds || [],
-      message: payload,
+      attempts: newAttempt?.attempt ? [...quizAttempts, newAttempt.attempt] : quizAttempts,
+      unitProgress,
+      submissions,
+      quizzes,
     });
-    if (savedLive) {
-      const nextProgress = [...unitProgress.filter((u) => u.id !== savedLive.id), savedLive];
-      const nextMastery = computeStudentMasteryDoc({
-        studentId: effectiveProfile.uid,
-        studentName: effectiveProfile.displayName,
-        nickname: effectiveProfile.nickname || '',
-        guardianUid: effectiveProfile.guardianUid || '',
-        levelId,
-        classId: cls?.id || '',
-        teacherIds: cls?.teacherIds || [],
-        attempts: quizAttempts,
-        unitProgress: nextProgress,
-        submissions,
-        quizzes,
-      });
-      saveStudentMastery(nextMastery).catch(() => undefined);
-    }
-    return savedLive;
+    saveStudentMastery(nextMastery).catch(() => undefined);
+    return saved;
   };
 
   const handleJoinWithCode = async (e: React.FormEvent) => {
@@ -3754,6 +3721,25 @@ export const StudentPortal: React.FC = () => {
                       <span className="px-2 py-0.5 rounded-md bg-[#8A1F31] text-white text-[11px] font-bold tabular-nums">
                         Session #{focusResolved.sessionNumber}
                       </span>
+                      <StatusChip
+                        label={focusResolved.sessionStatus}
+                        tone={
+                          focusResolved.sessionStatus === 'Completed'
+                            ? 'success'
+                            : focusResolved.sessionStatus === 'Today' ||
+                                focusResolved.sessionStatus === 'Live now'
+                              ? 'crimson'
+                              : focusResolved.sessionStatus === 'Missed'
+                                ? 'danger'
+                                : 'gold'
+                        }
+                      />
+                      {focusResolved.practiceSummaryBadge && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#2E8B57]/15 text-[#1E633D] dark:text-[#7BE0A8] border border-[#2E8B57]/35 text-[11px] font-bold">
+                          <CheckCircle2 className="w-3 h-3" />
+                          {focusResolved.practiceSummaryBadge}
+                        </span>
+                      )}
                       <span className="text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3]">
                         {focusResolved.unitTitle}
                       </span>
@@ -4257,37 +4243,6 @@ export const StudentPortal: React.FC = () => {
                   `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
                 );
 
-          const handleToggleLessonDone = async (
-            lessonKey: string,
-            currentlyDone: boolean,
-            legacyKeysToClean: string[] = []
-          ) => {
-            if (isGuardian || !effectiveProfile) return;
-            const nextDone = !currentlyDone;
-            const cleanSet = new Set(legacyKeysToClean.filter(Boolean));
-            setLocalCompletedLessonIds((prev) =>
-              nextDone
-                ? Array.from(new Set([...prev, lessonKey]))
-                : prev.filter((id) => id !== lessonKey && !cleanSet.has(id))
-            );
-            if (!useLocalDemo) {
-              await toggleStudentLessonCompleted(effectiveProfile.uid, lessonKey, nextDone).catch(
-                () => undefined
-              );
-              if (!nextDone && cleanSet.size > 0) {
-                for (const legacyKey of cleanSet) {
-                  if (legacyKey !== lessonKey && completedLessonSet.has(legacyKey)) {
-                    await toggleStudentLessonCompleted(
-                      effectiveProfile.uid,
-                      legacyKey,
-                      false
-                    ).catch(() => undefined);
-                  }
-                }
-              }
-            }
-          };
-
           return (
             <div className="space-y-5">
               {/* Top Header + Class Switcher ONLY when student is in 2+ classes (no level pills that mix lessons!) */}
@@ -4344,17 +4299,15 @@ export const StudentPortal: React.FC = () => {
                       sourceMode,
                       isRecentlyUpdated,
                       matchedPracticeQuiz,
-                      isMarkedDone,
                       sessionStatus,
+                      practiceSummaryBadge,
                       availableChips,
                       lockedLaterBlocks,
                       scheduledOpenMessage,
                       lessonGoals,
                       sessionNumber,
                       displayTitle,
-                      doneKey,
                     } = resolved;
-                    const isFutureSession = sessionStatus === 'Upcoming' && sess.date > todayMmt;
 
                     return (
                       <div
@@ -4365,7 +4318,7 @@ export const StudentPortal: React.FC = () => {
                             : undefined
                         }
                         className={`hq-card p-5 transition-all ${
-                          sessionStatus === 'Today'
+                          sessionStatus === 'Today' || sessionStatus === 'Live now'
                             ? 'border-2 border-[#8A1F31] ring-4 ring-[#8A1F31]/10'
                             : isRecentlyUpdated
                               ? 'border-2 border-[#2E8B57]'
@@ -4374,7 +4327,7 @@ export const StudentPortal: React.FC = () => {
                       >
                         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                           <div className="space-y-2 min-w-0 flex-1">
-                            {/* Top Badge Strip: Session #, Status, Unit, Live Sync */}
+                            {/* Top Badge Strip: Session #, Read-Only Session Status, Separate Practice Completion, Unit, Live Sync */}
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white text-xs font-extrabold tabular-nums">
                                 Session #{sessionNumber}
@@ -4382,15 +4335,24 @@ export const StudentPortal: React.FC = () => {
                               <StatusChip
                                 label={sessionStatus}
                                 tone={
-                                  sessionStatus === 'Done'
+                                  sessionStatus === 'Completed'
                                     ? 'success'
-                                    : sessionStatus === 'Today'
+                                    : sessionStatus === 'Today' || sessionStatus === 'Live now'
                                       ? 'crimson'
                                       : sessionStatus === 'Missed'
                                         ? 'danger'
                                         : 'gold'
                                 }
                               />
+                              {practiceSummaryBadge && (
+                                <span
+                                  data-practice-done-badge="true"
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#2E8B57]/15 text-[#1E633D] dark:text-[#7BE0A8] border border-[#2E8B57]/35 text-[11px] font-bold"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  {practiceSummaryBadge}
+                                </span>
+                              )}
                               <span className="text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3]">
                                 {cleanedUnitTitle}
                               </span>
@@ -4488,7 +4450,7 @@ export const StudentPortal: React.FC = () => {
                             </div>
                           </div>
 
-                          {/* Action Buttons: Open Lesson, Practise, Mark as Done */}
+                          {/* Action Buttons: Open Lesson & Practice (Read-only session status — no student "Mark as done" button) */}
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <button
                               type="button"
@@ -4527,7 +4489,8 @@ export const StudentPortal: React.FC = () => {
                               sess.practiceReleaseMode !== 'hidden' &&
                               (sess.practiceReleaseMode === 'open_now' ||
                                 sessionStatus === 'Today' ||
-                                sessionStatus === 'Done' ||
+                                sessionStatus === 'Live now' ||
+                                sessionStatus === 'Completed' ||
                                 sessionStatus === 'Missed' ||
                                 selectedCohort?.defaultReleaseMode === 'open_now') && (
                                 <button
@@ -4563,26 +4526,6 @@ export const StudentPortal: React.FC = () => {
                                   Practice ({matchedPracticeQuiz.questions.length} Qs)
                                 </button>
                               )}
-
-                            {!isGuardian && !isFutureSession && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleToggleLessonDone(doneKey, isMarkedDone, [
-                                    sess.id,
-                                    sess.lessonCode || '',
-                                  ])
-                                }
-                                className={`inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl text-xs font-bold border transition cursor-pointer ${
-                                  isMarkedDone
-                                    ? 'bg-[#2E8B57]/15 text-[#1E633D] dark:text-[#7BE0A8] border-[#2E8B57]'
-                                    : 'bg-white dark:bg-[#1F1A1D] text-[#1B1B1F] dark:text-white border-[#EFE5E3] dark:border-[#2E272B] hover:border-[#2E8B57]'
-                                }`}
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                                {isMarkedDone ? 'Done ✓' : 'Mark as done'}
-                              </button>
-                            )}
                           </div>
                         </div>
                       </div>
@@ -4590,7 +4533,7 @@ export const StudentPortal: React.FC = () => {
                   })}
                 </div>
               ) : (
-                /* Fallback when the student has no scheduled class sessions yet: show published Content Studio lessons & units cleanly */
+                /* Fallback when the student has no scheduled class sessions yet: show published Content Studio lessons & units cleanly (read-only status) */
                 <div className="space-y-4">
                   {publishedStudioLessons
                     .filter((l) => isSameLevel(l.levelId, cohortLevelId))
@@ -4605,13 +4548,23 @@ export const StudentPortal: React.FC = () => {
                       )
                     )
                     .map((lesson) => {
-                      const doneKey = lesson.lessonCode || lesson.id;
-                      const isDone = completedLessonSet.has(doneKey);
                       const canonicalFallbackUnitTitle = getCanonicalEmpowerUnitTitle(
                         cohortLevelId,
                         lesson.unitNumber,
                         lesson.lessonCode
                       );
+                      const fallbackQuiz = lesson.lessonCode
+                        ? levelLockedQuizzes.find(
+                            (q) =>
+                              (q.lessonCode || '').toUpperCase() ===
+                              lesson.lessonCode!.toUpperCase()
+                          )
+                        : null;
+                      const fallbackHasAttempt = Boolean(
+                        fallbackQuiz &&
+                          canonicalQuizAttempts.some((a) => a.quizId === fallbackQuiz.id)
+                      );
+                      const fallbackTotalQs = fallbackQuiz?.questions.length || 10;
                       return (
                         <div
                           key={lesson.id}
@@ -4627,10 +4580,13 @@ export const StudentPortal: React.FC = () => {
                                   {lesson.lessonCode}
                                 </span>
                               )}
-                              <StatusChip
-                                label={isDone ? 'Done' : 'Available'}
-                                tone={isDone ? 'success' : 'gold'}
-                              />
+                              <StatusChip label="Available" tone="gold" />
+                              {fallbackHasAttempt && (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#2E8B57]/15 text-[#1E633D] dark:text-[#7BE0A8] border border-[#2E8B57]/35 text-[11px] font-bold">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Practice {fallbackTotalQs}/{fallbackTotalQs} done
+                                </span>
+                              )}
                             </div>
                             <h3 className="font-bold text-base">{lesson.title}</h3>
                             {lesson.summary && (
@@ -4653,16 +4609,6 @@ export const StudentPortal: React.FC = () => {
                               <BookOpen className="w-4 h-4" />
                               Open lesson
                             </button>
-                            {!isGuardian && (
-                              <button
-                                type="button"
-                                onClick={() => void handleToggleLessonDone(doneKey, isDone)}
-                                className="hq-btn-secondary text-xs"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                                {isDone ? 'Done ✓' : 'Mark as done'}
-                              </button>
-                            )}
                           </div>
                         </div>
                       );
@@ -5840,7 +5786,7 @@ export const StudentPortal: React.FC = () => {
         />
       )}
 
-      {/* Part 6A & Part B: Published Interactive Lesson Modal (with Session Stage Visibility, Mark as Done, and In-Lesson Homework Submission) */}
+      {/* Part 6A & Part B: Published Interactive Lesson Modal (with Session Stage Visibility, Read-Only Status, and In-Lesson Homework Submission) */}
       {(activeStudioLessonContext || activeStudioLesson) && (() => {
         const ctxLesson = activeStudioLessonContext?.lesson || activeStudioLesson!;
         const ctxSession = activeStudioLessonContext?.session;
@@ -5848,18 +5794,16 @@ export const StudentPortal: React.FC = () => {
           activeStudioLessonContext?.classCohort ||
           classes.find((c) => c.levelId === ctxLesson.levelId) ||
           activeClass;
-        const ctxDoneKey = ctxSession
-          ? buildStudentSessionDoneKey(ctxSession.classId, ctxSession.id)
-          : ctxLesson.lessonCode || ctxLesson.id;
-        const isCtxFuture = Boolean(ctxSession && ctxSession.date > todayMmt);
-        const isCtxDone = !isCtxFuture && completedLessonSet.has(ctxDoneKey);
+        const ctxResolved = ctxSession
+          ? getSessionLesson(ctxSession.classId, ctxSession.id, sessionResolverCtx)
+          : null;
         const ctxStage = getCurrentSessionStage(ctxSession, Date.now(), schoolTimeZone);
 
         return (
           <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3 sm:p-5">
             <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
                     Heinfinity English · {ctxClass?.name || `Level ${ctxLesson.levelId}`}
                   </span>
@@ -5868,37 +5812,29 @@ export const StudentPortal: React.FC = () => {
                       {ctxLesson.lessonCode}
                     </span>
                   )}
+                  {ctxResolved && (
+                    <StatusChip
+                      label={ctxResolved.sessionStatus}
+                      tone={
+                        ctxResolved.sessionStatus === 'Completed'
+                          ? 'success'
+                          : ctxResolved.sessionStatus === 'Today' ||
+                              ctxResolved.sessionStatus === 'Live now'
+                            ? 'crimson'
+                            : ctxResolved.sessionStatus === 'Missed'
+                              ? 'danger'
+                              : 'gold'
+                      }
+                    />
+                  )}
+                  {ctxResolved?.practiceSummaryBadge && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#2E8B57]/15 text-[#1E633D] dark:text-[#7BE0A8] border border-[#2E8B57]/35 text-[11px] font-bold">
+                      <CheckCircle2 className="w-3 h-3" />
+                      {ctxResolved.practiceSummaryBadge}
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
-                  {!isGuardian && effectiveProfile && !isCtxFuture && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const nextDone = !isCtxDone;
-                        setLocalCompletedLessonIds((prev) =>
-                          nextDone
-                            ? Array.from(new Set([...prev, ctxDoneKey]))
-                            : prev.filter((id) => id !== ctxDoneKey)
-                        );
-                        if (!useLocalDemo) {
-                          await toggleStudentLessonCompleted({
-                            studentUid: effectiveProfile.uid,
-                            lessonKey: ctxDoneKey,
-                            completed: nextDone,
-                            currentCompletedIds: localCompletedLessonIds,
-                          }).catch(() => undefined);
-                        }
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                        isCtxDone
-                          ? 'bg-[#2E8B57] text-white border-[#2E8B57]'
-                          : 'bg-[#FFF2EC] text-[#8A1F31] border-[#8A1F31]/30'
-                      }`}
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      {isCtxDone ? 'Completed ✓' : 'Mark lesson as done'}
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={() => {

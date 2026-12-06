@@ -479,7 +479,8 @@ service cloud.firestore {
           'studioLessonId', 'sessionKind', 'practiceReleaseMode',
           'unitNumber', 'sessionNumber', 'isMakeup', 'isExtraOrMakeup',
           'meetingUrl', 'lessonNotes', 'manuallyAssigned', 'attendanceConfirmed',
-          'status', 'updatedAt'
+          'status', 'completedBy', 'completedByName', 'completedByRole',
+          'completedAt', 'completedEarlyConfirmed', 'statusHistory', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.classId)
@@ -511,8 +512,14 @@ service cloud.firestore {
         && isOptionalString(data, 'lessonNotes', 2000)
         && isOptionalBool(data, 'manuallyAssigned')
         && isOptionalBool(data, 'attendanceConfirmed')
+        && isOptionalString(data, 'completedBy', 128)
+        && isOptionalString(data, 'completedByName', 120)
+        && (!('completedByRole' in data) || data.completedByRole == null || data.completedByRole in ['owner', 'admin', 'teacher'])
+        && isOptionalString(data, 'completedAt', 40)
+        && isOptionalBool(data, 'completedEarlyConfirmed')
+        && (!('statusHistory' in data) || (data.statusHistory is list && data.statusHistory.size() <= 50))
         && isOptionalString(data, 'updatedAt', 40)
-        && data.status in ['Scheduled', 'Live', 'Completed', 'Not marked', 'Cancelled'];
+        && data.status in ['Scheduled', 'Live', 'Completed', 'Missed', 'Not marked', 'Cancelled'];
     }
 
     function isValidAttendance(data) {
@@ -1883,7 +1890,7 @@ service cloud.firestore {
           && incoming().status == 'Active'
           && (!('trustedTeacher' in incoming()) || incoming().trustedTeacher == false)
         )
-        // Tier 4: Self-updating non-privileged contact profile fields & stale level cleanup (students can NEVER add a level!)
+        // Tier 4: Self-updating non-privileged contact profile fields & stale level cleanup (students can NEVER add a level or edit completedLessonIds / lesson completion maps!)
         || (
           request.auth.uid == userId
           && incoming().uid == existing().uid
@@ -1894,9 +1901,18 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'nickname', 'photoUrl', 'phoneTelegram', 'city',
             'country', 'countryName', 'timeZone', 'timeZoneConfirmed', 'language', 'ageGroup',
-            'guideProgress', 'completedLessonIds', 'privacyNoticeAccepted', 'teacherAlertSettings',
+            'guideProgress', 'privacyNoticeAccepted', 'teacherAlertSettings',
             'activeLevelIds', 'customFields', 'updatedAt'
           ])
+          && (
+            !('customFields' in incoming())
+            || (
+              !('completedLessonIds' in incoming().customFields)
+              && !('completedLessons' in incoming().customFields)
+              && !('lessonProgress' in incoming().customFields)
+              && !('sessionProgress' in incoming().customFields)
+            )
+          )
           && (
             !('activeLevelIds' in incoming().diff(existing()).affectedKeys())
             || (
@@ -1906,7 +1922,7 @@ service cloud.firestore {
             )
           )
         )
-        // Tier 5: Assigned teacher updating privateNotes or practice levels (activeLevelIds) on an enrolled student
+        // Tier 5: Assigned teacher updating privateNotes, completedLessonIds, or practice levels (activeLevelIds) on an enrolled student
         || (
           isTeacher()
           && existing().role == 'student'
@@ -1916,7 +1932,7 @@ service cloud.firestore {
           && incoming().status == existing().status
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'privateNotes', 'activeLevelIds', 'levelHistory', 'customFields', 'updatedAt'
+            'privateNotes', 'activeLevelIds', 'levelHistory', 'completedLessonIds', 'customFields', 'updatedAt'
           ])
         )
       );
@@ -2166,7 +2182,7 @@ service cloud.firestore {
       allow delete: if isValidId(itemId) && isStaff();
     }
 
-    // /unitProgress/{progressId} — Student owns their practice progress; teacher & guardian read-only
+    // /unitProgress/{progressId} — Read-only for students & guardians; ONLY Owner/Admin or assigned class teacher (in teacherIds) can create or update
     match /unitProgress/{progressId} {
       allow get: if isValidId(progressId) && isVerified() && (
         isOwnerOrAdmin()
@@ -2182,26 +2198,113 @@ service cloud.firestore {
       );
       allow create: if isValidId(progressId) && isVerified() && isValidUnitProgress(incoming()) && (
         isOwnerOrAdmin()
-        || incoming().studentId == request.auth.uid
+        || (isTeacher() && 'teacherIds' in incoming() && request.auth.uid in incoming().teacherIds)
       );
       allow update: if isValidId(progressId) && isVerified() && isValidUnitProgress(incoming()) && (
         isOwnerOrAdmin()
         || (
-          existing().studentId == request.auth.uid
-          && incoming().studentId == existing().studentId
-          && incoming().levelId == existing().levelId
-          && incoming().unit == existing().unit
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'unitTitle', 'done', 'correct', 'total', 'completionPct',
-            'scorePct', 'bestScorePct', 'lessons', 'code',
-            'firstCompletedAt', 'sentAt', 'updatedAt', 'classId', 'teacherIds', 'studentName'
-          ])
+          isTeacher()
+          && 'teacherIds' in existing()
+          && request.auth.uid in existing().teacherIds
+          && 'teacherIds' in incoming()
+          && request.auth.uid in incoming().teacherIds
         )
       );
       allow delete: if isValidId(progressId) && isOwnerOrAdmin();
     }
 
-    // /sessions/{sessionId}
+    // /sessionProgress/{progressId} — Session/lesson completion documents (e.g. classId__sessionId); students strictly DENIED from writing
+    match /sessionProgress/{progressId} {
+      allow get: if isValidId(progressId) && isVerified() && (
+        isOwnerOrAdmin()
+        || ('teacherIds' in existing() && request.auth.uid in existing().teacherIds)
+        || ('studentId' in existing() && existing().studentId == request.auth.uid)
+        || ('studentIds' in existing() && request.auth.uid in existing().studentIds)
+      );
+      allow list: if isVerified() && (
+        isOwnerOrAdmin()
+        || ('teacherIds' in resource.data && request.auth.uid in resource.data.teacherIds)
+        || ('studentId' in resource.data && resource.data.studentId == request.auth.uid)
+        || ('studentIds' in resource.data && request.auth.uid in resource.data.studentIds)
+      );
+      allow create: if isValidId(progressId) && isVerified() && (
+        isOwnerOrAdmin()
+        || (isTeacher() && 'teacherIds' in incoming() && request.auth.uid in incoming().teacherIds)
+      );
+      allow update: if isValidId(progressId) && isVerified() && (
+        isOwnerOrAdmin()
+        || (
+          isTeacher()
+          && 'teacherIds' in existing()
+          && request.auth.uid in existing().teacherIds
+          && 'teacherIds' in incoming()
+          && request.auth.uid in incoming().teacherIds
+        )
+      );
+      allow delete: if isValidId(progressId) && isOwnerOrAdmin();
+    }
+
+    // /lessonProgress/{progressId} — Lesson completion documents; students strictly DENIED from writing
+    match /lessonProgress/{progressId} {
+      allow get: if isValidId(progressId) && isVerified() && (
+        isOwnerOrAdmin()
+        || ('teacherIds' in existing() && request.auth.uid in existing().teacherIds)
+        || ('studentId' in existing() && existing().studentId == request.auth.uid)
+        || ('studentIds' in existing() && request.auth.uid in existing().studentIds)
+      );
+      allow list: if isVerified() && (
+        isOwnerOrAdmin()
+        || ('teacherIds' in resource.data && request.auth.uid in resource.data.teacherIds)
+        || ('studentId' in resource.data && resource.data.studentId == request.auth.uid)
+        || ('studentIds' in resource.data && request.auth.uid in resource.data.studentIds)
+      );
+      allow create: if isValidId(progressId) && isVerified() && (
+        isOwnerOrAdmin()
+        || (isTeacher() && 'teacherIds' in incoming() && request.auth.uid in incoming().teacherIds)
+      );
+      allow update: if isValidId(progressId) && isVerified() && (
+        isOwnerOrAdmin()
+        || (
+          isTeacher()
+          && 'teacherIds' in existing()
+          && request.auth.uid in existing().teacherIds
+          && 'teacherIds' in incoming()
+          && request.auth.uid in incoming().teacherIds
+        )
+      );
+      allow delete: if isValidId(progressId) && isOwnerOrAdmin();
+    }
+
+    // /completedLessons/{docId} — Completed lessons collection; students strictly DENIED from writing
+    match /completedLessons/{docId} {
+      allow get: if isValidId(docId) && isVerified() && (
+        isOwnerOrAdmin()
+        || ('teacherIds' in existing() && request.auth.uid in existing().teacherIds)
+        || ('studentId' in existing() && existing().studentId == request.auth.uid)
+      );
+      allow list: if isVerified() && (
+        isOwnerOrAdmin()
+        || ('teacherIds' in resource.data && request.auth.uid in resource.data.teacherIds)
+        || ('studentId' in resource.data && resource.data.studentId == request.auth.uid)
+      );
+      allow create: if isValidId(docId) && isVerified() && (
+        isOwnerOrAdmin()
+        || (isTeacher() && 'teacherIds' in incoming() && request.auth.uid in incoming().teacherIds)
+      );
+      allow update: if isValidId(docId) && isVerified() && (
+        isOwnerOrAdmin()
+        || (
+          isTeacher()
+          && 'teacherIds' in existing()
+          && request.auth.uid in existing().teacherIds
+          && 'teacherIds' in incoming()
+          && request.auth.uid in incoming().teacherIds
+        )
+      );
+      allow delete: if isValidId(docId) && isOwnerOrAdmin();
+    }
+
+    // /sessions/{sessionId} — ONLY Owner/Admin or a teacher of THAT class (request.auth.uid in teacherIds) may create or update session status
     match /sessions/{sessionId} {
       allow get: if isValidId(sessionId) && isVerified() && (
         isOwnerOrAdmin()
@@ -2223,24 +2326,45 @@ service cloud.firestore {
           && request.auth.uid in get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.studentIds
         )
       );
-      allow create: if isOwner() || (isValidId(sessionId) && isStaff() && isValidSession(incoming()));
+      allow create: if isOwner() || (isValidId(sessionId) && isVerified() && isValidSession(incoming()) && (
+        isOwnerOrAdmin()
+        || (isTeacher() && request.auth.uid in incoming().teacherIds)
+      ));
       allow update: if isOwner() || (isValidId(sessionId) && isVerified() && isValidSession(incoming()) && (
         isOwnerOrAdmin()
         || (
-          request.auth.uid in existing().teacherIds
+          isTeacher()
+          && request.auth.uid in existing().teacherIds
           && incoming().classId == existing().classId
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'topic', 'lessonNotes', 'attendanceConfirmed', 'status',
+            'completedBy', 'completedByName', 'completedByRole', 'completedAt',
+            'completedEarlyConfirmed', 'statusHistory',
             'date', 'startTimeMmt', 'endTimeMmt', 'startAtUtc', 'endAtUtc', 'durationHours',
             'lessonCode', 'lessonLevelId', 'lessonTitle', 'practiceSetId',
             'studioLessonId', 'sessionKind', 'practiceReleaseMode', 'studentIds',
             'unitNumber', 'sessionNumber', 'manuallyAssigned', 'updatedAt'
           ])
+          && (
+            incoming().status != 'Completed'
+            || (
+              'completedBy' in incoming()
+              && incoming().completedBy == request.auth.uid
+              && 'completedAt' in incoming()
+              && incoming().completedAt is string
+              && incoming().completedAt.size() >= 10
+            )
+          )
         )
+        // Student joining class via active join code can ONLY append their own uid to studentIds (can NEVER modify status or completion fields!)
         || (
-          incoming().classId == existing().classId
+          isActiveStudent()
+          && incoming().classId == existing().classId
+          && incoming().status == existing().status
           && incoming().diff(existing()).affectedKeys().hasOnly(['studentIds'])
+          && !(request.auth.uid in existing().studentIds)
           && request.auth.uid in incoming().studentIds
+          && incoming().studentIds.size() == existing().studentIds.size() + 1
         )
       ));
       allow delete: if isValidId(sessionId) && isOwnerOrAdmin();

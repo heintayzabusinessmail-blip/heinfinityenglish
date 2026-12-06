@@ -925,7 +925,10 @@
     "allCleanDesc": "You can still expand any class below to inspect its session plan and lesson mapping.",
     "beforeLabel": "Before:",
     "afterLabel": "After:",
-    "keptSafeLabel": "Preserved:"
+    "keptSafeLabel": "Preserved:",
+    "unconfirmedDoneCleanupTitle": "Unconfirmed & Student-Marked \"Done\" Flags",
+    "unconfirmedDoneCleanupDesc": "Sessions marked Done without teacher/owner confirmation (including future-dated Done sessions) and student self-marked completedLessonIds. Resetting keeps attendance, practice attempts, homework, and scores untouched.",
+    "resetUnconfirmedDoneBtn": "Reset unconfirmed Done flags"
   },
   "schedule": {
     "allClasses": "All classes",
@@ -989,6 +992,7 @@
     "statusStartingSoon": "Starting soon",
     "statusLiveNow": "Live now",
     "statusAttended": "Attended",
+    "statusCompleted": "Completed",
     "statusMissed": "Missed",
     "statusNotMarked": "Not marked",
     "statusDone": "Done",
@@ -1017,6 +1021,42 @@
     "previewAndConfirmBtn": "Preview & confirm ({{count}})",
     "confirmCleanupPrompt": "Confirm applying {{count}} non-destructive cleanup actions?",
     "confirmApplyYes": "Yes, apply cleanup now"
+  },
+  "sessionStatus": {
+    "completedLabel": "Completed",
+    "cancelledLabel": "Cancelled",
+    "missedLabel": "Missed",
+    "notMarkedLabel": "Not marked",
+    "scheduledLabel": "Scheduled",
+    "completed": "Completed",
+    "cancelled": "Cancelled",
+    "missed": "Missed",
+    "notMarked": "Not marked",
+    "scheduled": "Scheduled",
+    "suggestMarkCompleted": "Mark as completed?",
+    "suggestMarkCompletedTooltip": "Class time has passed and attendance is recorded. Confirm to mark this session Completed.",
+    "suggestTooltip": "Class time has passed and attendance is recorded — tap to confirm session completed",
+    "markAsCompletedQuestion": "Mark as completed?",
+    "markSessionCompleted": "Mark session completed",
+    "undoBtn": "Undo",
+    "undoCompleted": "Undo",
+    "undoTooltip": "Revert session status back to Scheduled / Not marked",
+    "statusSelectAria": "Session completion status",
+    "completedByMeta": "by {{name}}",
+    "completedByLabel": "Completed by",
+    "historyCount": "History ({{count}})",
+    "viewHistory": "View status history",
+    "history": "History",
+    "futureConfirmPrompt": "This session is in the future ({{date}}). Mark Completed early and log in audit history?",
+    "confirmEarlyYes": "Yes, mark Completed early",
+    "confirmEarlyBtn": "Yes, mark Completed early & log",
+    "statusHistoryTitle": "Session status history (teachers & owner only):",
+    "historyHeading": "Session Status History (Staff Only)",
+    "earlyTag": "(early confirmation)",
+    "onlyAssignedTeacherError": "Only the school owner/admin or an assigned teacher of this class can change session completion status.",
+    "updatedToast": "Session status updated to {{status}}.",
+    "updateFailedError": "Failed to update session status.",
+    "manageSessionsBtn": "Sessions & status"
   }
 }
 

@@ -17,13 +17,17 @@ import {
   ContentLessonDoc,
   HomeworkAssignment,
   LessonItem,
+  UserProfile,
   UserRole,
 } from '../types/hq';
 import {
   applyScheduleCleanupFixes,
+  applyUnconfirmedDoneCleanup,
   buildScheduleCleanupReport,
+  buildUnconfirmedDoneCleanupReport,
   ScheduleCleanupActionRow,
   ScheduleCleanupReport,
+  UnconfirmedDoneCleanupReport,
 } from '../services/firestoreService';
 import { ensureEmpowerStructureLoaded } from '../utils/levelTemplateEngine';
 import { formatShortLevelBadge } from '../utils/sessionLessonResolver';
@@ -38,6 +42,7 @@ interface CleanScheduleModalProps {
   lessonItems?: LessonItem[];
   classLessons?: ClassLessonDoc[];
   contentLessons?: ContentLessonDoc[];
+  users?: UserProfile[];
   schoolTimeZone?: string;
   actor: { uid: string; email: string; role: UserRole };
   isDemoSandbox?: boolean;
@@ -55,6 +60,7 @@ export const CleanScheduleModal: React.FC<CleanScheduleModalProps> = ({
   lessonItems = [],
   classLessons = [],
   contentLessons = [],
+  users = [],
   schoolTimeZone,
   actor,
   isDemoSandbox = false,
@@ -120,12 +126,35 @@ export const CleanScheduleModal: React.FC<CleanScheduleModalProps> = ({
     schoolTimeZone,
   ]);
 
+  const unconfirmedDoneReport = useMemo<UnconfirmedDoneCleanupReport>(() => {
+    if (!open) {
+      return {
+        totalSessionsToReset: 0,
+        totalFutureDoneSessions: 0,
+        totalUnconfirmedCompletedSessions: 0,
+        totalPastScheduledToUnmarked: 0,
+        totalStudentsToClear: 0,
+        totalStudentDoneKeysToClear: 0,
+        classSummaries: [],
+        studentsToClear: [],
+        hasAnyChanges: false,
+      };
+    }
+    return buildUnconfirmedDoneCleanupReport({
+      classes,
+      sessions,
+      users,
+    });
+  }, [open, classes, sessions, users]);
+
   if (!open) return null;
 
   const filteredActions = report.actions.filter((act) => {
     if (categoryFilter === 'all') return true;
     return act.category === categoryFilter;
   });
+
+  const hasAnyCombinedChanges = report.hasAnyChanges || unconfirmedDoneReport.hasAnyChanges;
 
   const handleApply = async () => {
     setApplying(true);
@@ -140,7 +169,7 @@ export const CleanScheduleModal: React.FC<CleanScheduleModalProps> = ({
               report.duplicateSessionsCount +
               report.placeholderSessionsCount +
               report.orphanSessionsCount,
-            updated: report.stalePastScheduledCount,
+            updated: report.stalePastScheduledCount + unconfirmedDoneReport.totalSessionsToReset,
           }
         );
         setAppliedSummary(msg);
@@ -159,7 +188,15 @@ export const CleanScheduleModal: React.FC<CleanScheduleModalProps> = ({
         actor,
       });
 
-      const msg = `Merged/closed ${res.mergedOrClosedCount} duplicate, placeholder & orphan session(s), updated ${res.updatedSessionsCount} session(s) (past status Completed/Not marked & Empower titles), preserved ${res.repointedRecordsCount} attendance/homework/material record(s), and archived ${res.archivedOrphanClassesCount} test/orphan class(es).`;
+      const doneRes = unconfirmedDoneReport.hasAnyChanges
+        ? await applyUnconfirmedDoneCleanup({
+            report: unconfirmedDoneReport,
+            sessions,
+            actor,
+          })
+        : { resetSessionsCount: 0, clearedStudentProfilesCount: 0 };
+
+      const msg = `Merged/closed ${res.mergedOrClosedCount} duplicate, placeholder & orphan session(s), updated ${res.updatedSessionsCount} session(s), reset ${doneRes.resetSessionsCount} unconfirmed Done/Scheduled session(s), cleared ${doneRes.clearedStudentProfilesCount} student Done profile(s), preserved ${res.repointedRecordsCount} attendance/homework/material record(s), and archived ${res.archivedOrphanClassesCount} test/orphan class(es).`;
       setAppliedSummary(msg);
       setConfirming(false);
       onToast?.(msg);
@@ -389,17 +426,54 @@ export const CleanScheduleModal: React.FC<CleanScheduleModalProps> = ({
               </div>
             ))
           )}
+          {/* Unconfirmed Done / Student completedLessonIds Per-Class Preview */}
+          {unconfirmedDoneReport.hasAnyChanges && (
+            <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-800/50 bg-rose-50/70 dark:bg-rose-950/25 space-y-2.5 text-xs">
+              <div className="font-bold text-rose-950 dark:text-rose-200">
+                {t(
+                  'classAudit.unconfirmedDoneCleanupTitle',
+                  'Unconfirmed "Done" Sessions & Student Self-Marked Progress'
+                )}{' '}
+                ({unconfirmedDoneReport.totalSessionsToReset} session(s) ·{' '}
+                {unconfirmedDoneReport.totalStudentsToClear} student profile(s))
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {unconfirmedDoneReport.classSummaries.map((clsRow) => (
+                  <div
+                    key={clsRow.classId}
+                    className="p-2.5 rounded-lg bg-white dark:bg-[#181517] border border-rose-200/70 dark:border-rose-900/50 space-y-0.5"
+                  >
+                    <div className="font-bold text-[#1F1A1C] dark:text-white">
+                      {clsRow.className} ({formatShortLevelBadge(clsRow.levelId)})
+                    </div>
+                    <div className="text-[11px] text-[#5C5256] dark:text-[#D5CBD0]">
+                      {clsRow.teacherConfirmedCompletedCount} teacher-confirmed Completed ·{' '}
+                      {clsRow.unconfirmedSessionsCount} unconfirmed Done ·{' '}
+                      {clsRow.futureDoneSessionsCount} future Done ·{' '}
+                      {clsRow.pastUnmarkedScheduledCount} past Scheduled → Not marked ·{' '}
+                      {clsRow.studentsWithSelfMarkedDoneCount} student(s) with Done key(s)
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer / Confirmation */}
         <div className="p-4 sm:p-5 border-t border-[#E8DFD5] dark:border-[#2E272A] bg-[#FFFDF9] dark:bg-[#1E191B] flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
-            {report.hasAnyChanges ? (
+            {hasAnyCombinedChanges ? (
               <span>
                 {t(
                   'schedule.readyToApplyCount',
                   'Ready to apply {{count}} schedule cleanup action(s).',
-                  { count: report.actions.length }
+                  {
+                    count:
+                      report.actions.length +
+                      unconfirmedDoneReport.totalSessionsToReset +
+                      unconfirmedDoneReport.totalStudentsToClear,
+                  }
                 )}
               </span>
             ) : (
@@ -416,7 +490,7 @@ export const CleanScheduleModal: React.FC<CleanScheduleModalProps> = ({
               {t('common.close', 'Close')}
             </button>
 
-            {report.hasAnyChanges && !confirming && (
+            {hasAnyCombinedChanges && !confirming && (
               <button
                 type="button"
                 onClick={() => setConfirming(true)}
@@ -425,13 +499,16 @@ export const CleanScheduleModal: React.FC<CleanScheduleModalProps> = ({
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>
                   {t('schedule.previewAndConfirmBtn', 'Apply cleanup ({{count}})', {
-                    count: report.actions.length,
+                    count:
+                      report.actions.length +
+                      unconfirmedDoneReport.totalSessionsToReset +
+                      unconfirmedDoneReport.totalStudentsToClear,
                   })}
                 </span>
               </button>
             )}
 
-            {report.hasAnyChanges && confirming && (
+            {hasAnyCombinedChanges && confirming && (
               <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-xl bg-[#FFF6E0] dark:bg-[#B7791F]/20 border border-[#B7791F]/40">
                 <span className="text-xs font-semibold text-[#8F5B14] dark:text-[#FFD23F] px-2 flex items-center gap-1">
                   <AlertTriangle className="w-3.5 h-3.5" />
