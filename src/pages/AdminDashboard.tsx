@@ -274,7 +274,12 @@ import { StaffResultsWorkspace } from '../components/StaffResultsWorkspace';
 import { MaterialInventorySyncModal } from '../components/MaterialInventorySyncModal';
 import { CheckAllClassesModal } from '../components/CheckAllClassesModal';
 import { StaffHomeworkWorkspace } from '../components/StaffHomeworkWorkspace';
-import { buildNormalizedScheduleView } from '../utils/sessionLessonResolver';
+import {
+  buildNormalizedScheduleView,
+  CANONICAL_LEVEL_FILTER_OPTIONS,
+  isSameLevel,
+} from '../utils/sessionLessonResolver';
+import { ensureAllCanonicalLevels } from '../utils/contentStudio';
 import { fetchAndBuildAttachedB2Bank } from '../utils/b2BankLoader';
 import { buildAutoScheduleForLevel } from '../utils/levelTemplateEngine';
 import { computeOwnerPracticeDashboardMetrics } from '../utils/practiceHub';
@@ -625,7 +630,7 @@ export const AdminDashboard: React.FC = () => {
     if (!effectiveProfile || !useLocalDemo) return;
     setUsers(demoData.users);
     setRoleInvites(demoData.roles);
-    setLevels(demoData.levels);
+    setLevels(ensureAllCanonicalLevels(demoData.levels));
     setCourses(demoData.courses);
     setClasses(demoData.classes);
     setEnrollments(demoData.enrollments);
@@ -711,7 +716,7 @@ export const AdminDashboard: React.FC = () => {
     // Immediately hydrate starter curriculum & 323 practice sets from local starter bundle
     // so Content Studio never shows 0 sets / 0 questions while Firestore listeners connect or if quota is reached
     setLevels((prev) =>
-      mergeById(demoData.levels || [], prev).sort((a, b) => a.order - b.order)
+      ensureAllCanonicalLevels(mergeById(demoData.levels || [], prev))
     );
     setUnits((prev) => mergeById(demoData.units || [], prev));
     setLessonItems((prev) => mergeById(demoData.lessonItems || [], prev));
@@ -733,7 +738,7 @@ export const AdminDashboard: React.FC = () => {
     bind<UserProfile>('users', setUsers, 500);
     if (isOwner) bind<RoleInvite>('roles', setRoleInvites, 200);
     bind<Level>('levels', (items) =>
-      setLevels(mergeById(demoData.levels || [], items).sort((a, b) => a.order - b.order))
+      setLevels(ensureAllCanonicalLevels(mergeById(demoData.levels || [], items)))
     );
     bind<Course>('courses', setCourses, 100);
     bind<ClassCohort>('classes', setClasses, 200);
@@ -1005,12 +1010,12 @@ export const AdminDashboard: React.FC = () => {
 
   // Filter helpers
   const filteredClasses = useMemo(
-    () => (levelFilter === 'ALL' ? classes : classes.filter((c) => c.levelId === levelFilter)),
+    () => (levelFilter === 'ALL' ? classes : classes.filter((c) => isSameLevel(c.levelId, levelFilter))),
     [classes, levelFilter]
   );
   const filteredEnrollments = useMemo(
     () =>
-      levelFilter === 'ALL' ? enrollments : enrollments.filter((e) => e.levelId === levelFilter),
+      levelFilter === 'ALL' ? enrollments : enrollments.filter((e) => isSameLevel(e.levelId, levelFilter)),
     [enrollments, levelFilter]
   );
 
@@ -4792,26 +4797,23 @@ export const AdminDashboard: React.FC = () => {
 
             {/* Level Filter Row + Material Inventory & Sync CTA */}
             <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="flex items-center gap-3 flex-wrap">
-                <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
+              <div className="flex items-center gap-3 max-w-full overflow-x-auto">
+                <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0] whitespace-nowrap">
                   Filter by level
                 </span>
-                <div className="hq-segmented">
-                  <button
-                    type="button"
-                    onClick={() => setLevelFilter('ALL')}
-                    className={`hq-segmented-tab ${levelFilter === 'ALL' ? 'hq-segmented-tab-active' : ''}`}
-                  >
-                    All levels
-                  </button>
-                  {levels.map((l) => (
+                <div className="hq-segmented flex-nowrap overflow-x-auto max-w-full">
+                  {CANONICAL_LEVEL_FILTER_OPTIONS.map((opt) => (
                     <button
-                      key={l.id}
+                      key={opt.value}
                       type="button"
-                      onClick={() => setLevelFilter(l.id)}
-                      className={`hq-segmented-tab ${levelFilter === l.id ? 'hq-segmented-tab-active' : ''}`}
+                      onClick={() => setLevelFilter(opt.value)}
+                      className={`hq-segmented-tab whitespace-nowrap ${
+                        (opt.value === 'ALL' ? levelFilter === 'ALL' : isSameLevel(levelFilter, opt.value))
+                          ? 'hq-segmented-tab-active'
+                          : ''
+                      }`}
                     >
-                      {l.code}
+                      {opt.fullLabel}
                     </button>
                   ))}
                 </div>
@@ -5400,7 +5402,7 @@ export const AdminDashboard: React.FC = () => {
                         >
                           {levels.map((l) => (
                             <option key={l.id} value={l.id}>
-                              {l.code} — {l.name}
+                              {l.name}
                             </option>
                           ))}
                         </select>
@@ -8130,6 +8132,7 @@ export const AdminDashboard: React.FC = () => {
         lessonItems={lessonItems}
         classLessons={classLessonsDocs}
         contentLessons={contentLessons}
+        quizzes={quizzes}
         users={users}
         actor={actor}
         initialClassId={checkAllClassesInitialId}

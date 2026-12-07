@@ -209,6 +209,7 @@ import {
   deduplicatePracticeQuizzes,
   getHomeFocusAndUpcomingSessions,
   getSessionLesson,
+  getStudentTodayYmd,
   normalizeClassSessionsForStudent,
   SessionLessonResolverContext,
 } from '../utils/sessionLessonResolver';
@@ -3778,20 +3779,53 @@ export const StudentPortal: React.FC = () => {
                       compactCalendar
                     />
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveStudioLessonContext({
-                        lesson: focusResolved.lessonDoc,
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveStudioLessonContext({
+                          lesson: focusResolved.lessonDoc,
+                          session: focusResolved.session,
+                          classCohort: focusResolved.cohort || activeClass,
+                        });
+                      }}
+                      className="hq-btn-secondary text-xs cursor-pointer shrink-0"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      {t('student.openFullLesson') || 'Open full lesson'}
+                    </button>
+                    {focusResolved.matchedPracticeQuiz &&
+                      evaluatePracticeReleaseForClass({
+                        quiz: focusResolved.matchedPracticeQuiz,
+                        cohort: focusResolved.cohort || activeClass,
                         session: focusResolved.session,
-                        classCohort: focusResolved.cohort || activeClass,
-                      });
-                    }}
-                    className="hq-btn-secondary text-xs cursor-pointer shrink-0"
-                  >
-                    <BookOpen className="w-3.5 h-3.5" />
-                    {t('student.openFullLesson') || 'Open full lesson'}
-                  </button>
+                        todayIso: getStudentTodayYmd(userTimeZone),
+                      }).isOpen && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (softLock.locked) {
+                              setPaymentBanner(
+                                'Quizzes are temporarily paused while an overdue invoice is pending.'
+                              );
+                              return;
+                            }
+                            setActiveQuiz(
+                              stripQuizKeysForStudent({
+                                ...focusResolved.matchedPracticeQuiz!,
+                                mode: 'practice',
+                                displayMode: 'one_per_page',
+                              })
+                            );
+                          }}
+                          className="hq-btn-primary text-xs cursor-pointer shrink-0"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          {t('practice.startPractice', 'Start practice')} (
+                          {focusResolved.matchedPracticeQuiz.questions.length} Qs)
+                        </button>
+                      )}
+                  </div>
                 </div>
 
                 {focusResolved.homeMaterialBlocks.length > 0 ? (
@@ -3969,9 +4003,12 @@ export const StudentPortal: React.FC = () => {
                     Open lesson
                   </button>
                   {upcomingResolved.matchedPracticeQuiz &&
-                    upcomingResolved.session.practiceReleaseMode !== 'hidden' &&
-                    (upcomingResolved.session.practiceReleaseMode === 'open_now' ||
-                      upcomingResolved.cohort?.defaultReleaseMode === 'open_now') && (
+                    evaluatePracticeReleaseForClass({
+                      quiz: upcomingResolved.matchedPracticeQuiz,
+                      cohort: upcomingResolved.cohort || activeClass,
+                      session: upcomingResolved.session,
+                      todayIso: getStudentTodayYmd(userTimeZone),
+                    }).isOpen && (
                       <button
                         type="button"
                         onClick={() => {
@@ -3992,7 +4029,8 @@ export const StudentPortal: React.FC = () => {
                         className="hq-btn-secondary text-xs cursor-pointer"
                       >
                         <Play className="w-3.5 h-3.5" />
-                        Practice ({upcomingResolved.matchedPracticeQuiz.questions.length} Qs)
+                        {t('practice.startPractice', 'Start practice')} (
+                        {upcomingResolved.matchedPracticeQuiz.questions.length} Qs)
                       </button>
                     )}
                 </div>
@@ -4486,13 +4524,12 @@ export const StudentPortal: React.FC = () => {
                             </button>
 
                             {matchedPracticeQuiz &&
-                              sess.practiceReleaseMode !== 'hidden' &&
-                              (sess.practiceReleaseMode === 'open_now' ||
-                                sessionStatus === 'Today' ||
-                                sessionStatus === 'Live now' ||
-                                sessionStatus === 'Completed' ||
-                                sessionStatus === 'Missed' ||
-                                selectedCohort?.defaultReleaseMode === 'open_now') && (
+                              evaluatePracticeReleaseForClass({
+                                quiz: matchedPracticeQuiz,
+                                cohort: selectedCohort,
+                                session: sess,
+                                todayIso: getStudentTodayYmd(userTimeZone),
+                              }).isOpen && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -4523,7 +4560,8 @@ export const StudentPortal: React.FC = () => {
                                   className="hq-btn-secondary relative z-10 text-xs cursor-pointer touch-manipulation"
                                 >
                                   <Play className="w-3.5 h-3.5" />
-                                  Practice ({matchedPracticeQuiz.questions.length} Qs)
+                                  {t('practice.startPractice', 'Start practice')} (
+                                  {matchedPracticeQuiz.questions.length} Qs)
                                 </button>
                               )}
                           </div>
@@ -4595,7 +4633,7 @@ export const StudentPortal: React.FC = () => {
                               </p>
                             )}
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <button
                               type="button"
                               onClick={() =>
@@ -4609,6 +4647,38 @@ export const StudentPortal: React.FC = () => {
                               <BookOpen className="w-4 h-4" />
                               Open lesson
                             </button>
+                            {fallbackQuiz &&
+                              evaluatePracticeReleaseForClass({
+                                quiz: fallbackQuiz,
+                                cohort: selectedCohort,
+                                session: null,
+                                todayIso: getStudentTodayYmd(userTimeZone),
+                              }).isOpen && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (softLock.locked) {
+                                      setPaymentBanner(
+                                        'Quizzes are temporarily paused while an overdue invoice is pending.'
+                                      );
+                                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                                      return;
+                                    }
+                                    setActiveQuiz(
+                                      stripQuizKeysForStudent({
+                                        ...fallbackQuiz,
+                                        mode: 'practice',
+                                        displayMode: 'one_per_page',
+                                      })
+                                    );
+                                  }}
+                                  className="hq-btn-secondary text-xs cursor-pointer"
+                                >
+                                  <Play className="w-3.5 h-3.5" />
+                                  {t('practice.startPractice', 'Start practice')} (
+                                  {fallbackQuiz.questions.length} Qs)
+                                </button>
+                              )}
                           </div>
                         </div>
                       );

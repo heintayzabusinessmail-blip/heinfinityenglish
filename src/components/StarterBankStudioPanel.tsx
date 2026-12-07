@@ -42,6 +42,7 @@ import {
   ParsedStarterBundle,
   parseStarterBundleFromCsvTexts,
 } from '../services/starterSeedService';
+import { CANONICAL_LEVEL_FILTER_OPTIONS } from '../utils/sessionLessonResolver';
 import { StatusChip } from './StatusChip';
 
 interface StarterBankStudioPanelProps {
@@ -544,10 +545,9 @@ export const StarterBankStudioPanel: React.FC<StarterBankStudioPanelProps> = ({
             aria-label="Filter by level"
             className="hq-input text-xs py-2"
           >
-            <option value="all">All levels</option>
-            {orderedLevels.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.code} · {l.name}
+            {CANONICAL_LEVEL_FILTER_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value === 'ALL' ? 'all' : opt.value}>
+                {opt.fullLabel}
               </option>
             ))}
           </select>
@@ -868,6 +868,142 @@ export const StarterBankStudioPanel: React.FC<StarterBankStudioPanelProps> = ({
                                   <option value="required">Required</option>
                                   <option value="hidden">Hidden</option>
                                 </select>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Practice Release Control (Default = Open Now, Optional "Lock this practice until: <date>" OFF by default) */}
+                <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                        Practice release:
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold text-[11px]">
+                        Open now (default)
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] cursor-pointer ml-2">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(draftQuiz.practiceLockUntil)}
+                          onChange={(e) => {
+                            const locked = e.target.checked;
+                            const tomorrowIso = new Date(Date.now() + 86400000)
+                              .toISOString()
+                              .slice(0, 10);
+                            setDraftQuiz({
+                              ...draftQuiz,
+                              defaultReleaseMode: 'open_now',
+                              practiceLockUntil: locked ? tomorrowIso : undefined,
+                            });
+                          }}
+                          className="accent-[#8A1F31]"
+                        />
+                        <span>Lock this practice until:</span>
+                      </label>
+                      {draftQuiz.practiceLockUntil && (
+                        <input
+                          type="date"
+                          value={draftQuiz.practiceLockUntil.slice(0, 10)}
+                          onChange={(e) =>
+                            setDraftQuiz({
+                              ...draftQuiz,
+                              defaultReleaseMode: 'open_now',
+                              practiceLockUntil: e.target.value || undefined,
+                            })
+                          }
+                          className="hq-input text-xs py-1 px-2 w-auto font-mono"
+                        />
+                      )}
+                    </div>
+                    <span className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
+                      Students in this level can practice anytime unless locked until a future date.
+                    </span>
+                  </div>
+
+                  {(() => {
+                    const levelClasses = classes.filter((c) =>
+                      isSameLevel(c.levelId, draftQuiz.levelId)
+                    );
+                    if (levelClasses.length === 0) return null;
+                    return (
+                      <div className="pt-2 border-t border-[#EFE5E3]/70 dark:border-[#2E272B] space-y-1.5">
+                        <p className="text-[11px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                          Optional per-class &ldquo;Lock this practice until&rdquo; date (default OFF):
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {levelClasses.map((cls) => {
+                            const classLockDate =
+                              draftQuiz.practiceLockByClass?.[cls.id] || '';
+                            const isClassLocked = Boolean(classLockDate);
+                            return (
+                              <div
+                                key={cls.id}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] px-2 py-1 text-[11px]"
+                              >
+                                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={isClassLocked}
+                                    onChange={(e) => {
+                                      const nextMap = {
+                                        ...(draftQuiz.practiceLockByClass || {}),
+                                      };
+                                      if (!e.target.checked) {
+                                        delete nextMap[cls.id];
+                                      } else {
+                                        const defaultDate =
+                                          cls.lessonSchedule?.[draftQuiz.lessonCode || ''] ||
+                                          cls.startDate ||
+                                          new Date(Date.now() + 86400000)
+                                            .toISOString()
+                                            .slice(0, 10);
+                                        nextMap[cls.id] = defaultDate;
+                                      }
+                                      setDraftQuiz({
+                                        ...draftQuiz,
+                                        defaultReleaseMode: 'open_now',
+                                        practiceLockByClass:
+                                          Object.keys(nextMap).length > 0
+                                            ? nextMap
+                                            : undefined,
+                                      });
+                                    }}
+                                    className="accent-[#8A1F31]"
+                                  />
+                                  <span className="font-medium text-[#1F1A1C] dark:text-[#F4EDEF] max-w-[150px] truncate">
+                                    {cls.name}
+                                  </span>
+                                </label>
+                                {isClassLocked && (
+                                  <input
+                                    type="date"
+                                    value={classLockDate.slice(0, 10)}
+                                    onChange={(e) => {
+                                      const nextMap = {
+                                        ...(draftQuiz.practiceLockByClass || {}),
+                                      };
+                                      if (!e.target.value) {
+                                        delete nextMap[cls.id];
+                                      } else {
+                                        nextMap[cls.id] = e.target.value;
+                                      }
+                                      setDraftQuiz({
+                                        ...draftQuiz,
+                                        practiceLockByClass:
+                                          Object.keys(nextMap).length > 0
+                                            ? nextMap
+                                            : undefined,
+                                      });
+                                    }}
+                                    className="rounded border border-[#EFE5E3] dark:border-[#2E272B] px-1.5 py-0.5 text-[11px] font-mono"
+                                  />
+                                )}
                               </div>
                             );
                           })}

@@ -856,73 +856,76 @@ export async function loadStaticStarterBundle(
 export function evaluatePracticeReleaseForClass(params: {
   quiz: Quiz;
   cohort?: ClassCohort;
+  session?: { practiceReleaseMode?: string; practiceLockUntil?: string | null } | null;
   lessonDayNo?: number;
   todayIso?: string;
 }): {
   mode: PracticeReleaseMode;
   isVisible: boolean;
   isOpen: boolean;
+  isTeacherLocked: boolean;
   releaseDateIso: string | null;
   reason: string;
 } {
-  const { quiz, cohort, lessonDayNo, todayIso = getMyanmarTodayIso() } = params;
+  const { quiz, cohort, session, todayIso = getMyanmarTodayIso() } = params;
   const classOverride = cohort?.id ? quiz.releaseModeByClass?.[cohort.id] : undefined;
-  const effectiveMode: PracticeReleaseMode =
-    classOverride || cohort?.defaultReleaseMode || 'open_now';
 
-  if (effectiveMode === 'hidden') {
+  // Only hide if the teacher/owner explicitly hid this set (or hid it for this class)
+  if (
+    quiz.published === false ||
+    (classOverride === 'hidden' && quiz.editedByOwner === true) ||
+    session?.practiceReleaseMode === 'hidden'
+  ) {
     return {
       mode: 'hidden',
       isVisible: false,
       isOpen: false,
+      isTeacherLocked: false,
       releaseDateIso: null,
       reason: 'Hidden by teacher',
     };
   }
 
-  if (effectiveMode === 'open_now') {
-    return {
-      mode: 'open_now',
-      isVisible: true,
-      isOpen: true,
-      releaseDateIso: null,
-      reason: 'Open now',
-    };
-  }
+  // Optional teacher/owner control ("Lock this practice until: <date>", default OFF).
+  // Nothing is locked unless a teacher explicitly turned on a lock date in the future.
+  const explicitTeacherLockDate = (
+    (cohort?.id ? quiz.practiceLockByClass?.[cohort.id] : undefined) ||
+    quiz.practiceLockUntil ||
+    session?.practiceLockUntil ||
+    cohort?.practiceLockUntil ||
+    ''
+  ).trim();
 
-  // follow_schedule mode
-  const explicitOverrideDate =
-    quiz.lessonCode && cohort?.lessonSchedule
-      ? cohort.lessonSchedule[quiz.lessonCode]
-      : undefined;
+  if (explicitTeacherLockDate) {
+    const lockYmd = explicitTeacherLockDate.slice(0, 10);
+    const hasTimePart = explicitTeacherLockDate.length > 10;
+    const isFuture = hasTimePart
+      ? (() => {
+          const parsedMs = Date.parse(explicitTeacherLockDate);
+          return !Number.isNaN(parsedMs) ? parsedMs > Date.now() : lockYmd > todayIso;
+        })()
+      : lockYmd > todayIso;
 
-  let releaseDateIso: string | null = explicitOverrideDate || null;
-  if (!releaseDateIso && cohort?.startDate && lessonDayNo && lessonDayNo > 0) {
-    const startMs = Date.parse(`${cohort.startDate}T00:00:00Z`);
-    if (!Number.isNaN(startMs)) {
-      const daysOffset = Math.max(0, lessonDayNo - 1);
-      const targetDate = new Date(startMs + daysOffset * 86400000);
-      releaseDateIso = targetDate.toISOString().slice(0, 10);
+    if (isFuture) {
+      return {
+        mode: 'follow_schedule',
+        isVisible: true,
+        isOpen: false,
+        isTeacherLocked: true,
+        releaseDateIso: explicitTeacherLockDate,
+        reason: `Locked until ${explicitTeacherLockDate}`,
+      };
     }
   }
 
-  if (!releaseDateIso) {
-    return {
-      mode: 'follow_schedule',
-      isVisible: true,
-      isOpen: true,
-      releaseDateIso: null,
-      reason: 'Available',
-    };
-  }
-
-  const isOpen = releaseDateIso <= todayIso;
+  // Default = OPEN NOW for all lesson practice sets and unit review sets in the student's level
   return {
-    mode: 'follow_schedule',
+    mode: 'open_now',
     isVisible: true,
-    isOpen,
-    releaseDateIso,
-    reason: isOpen ? `Released ${releaseDateIso}` : `Opens ${releaseDateIso}`,
+    isOpen: true,
+    isTeacherLocked: false,
+    releaseDateIso: null,
+    reason: 'Open now',
   };
 }
 

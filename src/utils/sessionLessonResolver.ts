@@ -27,6 +27,7 @@ import {
   isStaleCrossLevelUnitTitle,
 } from './levelTemplateEngine';
 import { isSameLevel, normalizeLevelId } from './quizEngine';
+export { isSameLevel, normalizeLevelId };
 import {
   computeSessionUtcRange,
   DEFAULT_SCHOOL_TIMEZONE,
@@ -54,6 +55,34 @@ export function extractCanonicalLessonCode(raw?: string | null): string {
   const match = upper.match(/L\d+-(?:A1|A2|B1P|B1\+|B1|B2|C1)-U\d+-\d+[A-Z]/i);
   if (!match) return '';
   return match[0].toUpperCase().replace('B1+', 'B1P');
+}
+
+export interface CanonicalLevelFilterOption {
+  value: string;
+  levelId: string;
+  shortCode: string;
+  fullLabel: string;
+}
+
+/**
+ * Single canonical source of truth for level filter bars and dropdowns across the app.
+ * Shows ONLY full names in official order (All levels, Level 1 · A1 Starter ... Level 6 · C1 Advanced).
+ */
+export const CANONICAL_LEVEL_FILTER_OPTIONS: CanonicalLevelFilterOption[] = [
+  { value: 'ALL', levelId: 'ALL', shortCode: 'ALL', fullLabel: 'All levels' },
+  { value: 'A1', levelId: 'L1', shortCode: 'A1', fullLabel: 'Level 1 · A1 Starter' },
+  { value: 'A2', levelId: 'L2', shortCode: 'A2', fullLabel: 'Level 2 · A2 Elementary' },
+  { value: 'B1', levelId: 'L3', shortCode: 'B1', fullLabel: 'Level 3 · B1 Pre-Intermediate' },
+  { value: 'B1+', levelId: 'L4', shortCode: 'B1+', fullLabel: 'Level 4 · B1+ Intermediate' },
+  { value: 'B2', levelId: 'L5', shortCode: 'B2', fullLabel: 'Level 5 · B2 Upper-Intermediate' },
+  { value: 'C1', levelId: 'L6', shortCode: 'C1', fullLabel: 'Level 6 · C1 Advanced' },
+];
+
+export function formatFullCanonicalLevelLabel(levelId?: string | null): string {
+  if (!levelId || levelId.trim().toUpperCase() === 'ALL') return 'All levels';
+  const norm = normalizeLevelId(levelId);
+  const match = CANONICAL_LEVEL_FILTER_OPTIONS.find((opt) => opt.levelId === norm);
+  return match ? match.fullLabel : String(levelId);
 }
 
 /**
@@ -571,7 +600,17 @@ export function normalizeClassSessionsForStudent(params: {
     const cohort = cohortById.get(cid);
     if (!cohort) continue;
 
-    const rawActive = classSessList.filter((s) => s.status !== 'Cancelled');
+    const rawNonCancelled = classSessList.filter(
+      (s) => s.status !== 'Cancelled' && (s.status as string) !== 'Archived'
+    );
+    const effectiveStartDate = getEffectiveClassStartDate(
+      cohort,
+      rawNonCancelled,
+      attendance
+    );
+    const rawActive = rawNonCancelled.filter(
+      (s) => !isPreStartUnheldSession(s, effectiveStartDate, attendance)
+    );
     const { keptSessions } = deduplicateClassSessions({
       sessions: rawActive,
       attendance,
@@ -615,11 +654,14 @@ export function normalizeClassSessionsForStudent(params: {
           const cleanTitle = s.lessonCode
             ? formatCleanLessonTitle(s.lessonTitle || s.topic, s.lessonCode)
             : s.lessonTitle || s.topic;
+          const releaseMode: ClassSession['practiceReleaseMode'] =
+            s.practiceReleaseMode === 'hidden' ? 'hidden' : 'open_now';
           return {
             ...s,
             className: cohort.name,
             levelId: cohort.levelId,
             sessionNumber: idx + 1,
+            practiceReleaseMode: releaseMode,
             ...(cleanTitle ? { lessonTitle: cleanTitle, topic: cleanTitle } : {}),
           };
         })
@@ -650,47 +692,13 @@ export function normalizeClassSessionsForStudent(params: {
         )
       );
 
-    // Check whether non-manual sessions are missing lessonCodes, duplicated, or out of Empower order
-    const nonManualSessions = activeList.filter(
-      (s) =>
-        !s.manuallyAssigned &&
-        (!s.sessionKind || s.sessionKind === 'lesson')
-    );
-
-    let needsEmpowerOrderFix = false;
-    for (let i = 0; i < nonManualSessions.length; i++) {
-      const curr = nonManualSessions[i];
-      if (!curr.lessonCode) {
-        needsEmpowerOrderFix = true;
-        break;
-      }
-      const expectedStruct = structureItems[i];
-      if (
-        expectedStruct &&
-        curr.lessonCode.trim().toUpperCase() !== expectedStruct.lessonCode.trim().toUpperCase()
-      ) {
-        needsEmpowerOrderFix = true;
-        break;
-      }
-      if (i > 0) {
-        const prev = nonManualSessions[i - 1];
-        if (
-          prev.lessonCode &&
-          compareEmpowerLessonCodes(
-            prev.lessonCode,
-            curr.lessonCode,
-            prev.unitNumber,
-            curr.unitNumber
-          ) >= 0
-        ) {
-          needsEmpowerOrderFix = true;
-          break;
-        }
-      }
-    }
-
-    const existingLessonPayloads = nonManualSessions
-      .filter((s) => Boolean(s.lessonCode))
+    const existingLessonPayloads = activeList
+      .filter(
+        (s) =>
+          !s.manuallyAssigned &&
+          (!s.sessionKind || s.sessionKind === 'lesson') &&
+          Boolean(s.lessonCode)
+      )
       .map((s) => ({
         lessonCode: s.lessonCode!,
         unitNumber: s.unitNumber || 1,
@@ -706,6 +714,9 @@ export function normalizeClassSessionsForStudent(params: {
     let empowerCursor = 0;
     const normalizedActive = activeList.map((sess, idx) => {
       const sessionNumber = idx + 1;
+
+      const sessReleaseMode: ClassSession['practiceReleaseMode'] =
+        sess.practiceReleaseMode === 'hidden' ? 'hidden' : 'open_now';
 
       // Always honor manual teacher overrides or review/custom topics immediately!
       if (
@@ -731,37 +742,24 @@ export function normalizeClassSessionsForStudent(params: {
           unitNumber: unitNum,
           lessonTitle: cleanLessonTitle,
           topic: cleanLessonTitle || sess.topic,
+          practiceReleaseMode: sessReleaseMode,
         };
       }
 
-      // If non-manual sessions are already in valid ascending Empower order, preserve each session's exact assigned lesson!
-      if (!needsEmpowerOrderFix && sess.lessonCode) {
-        const structItem = getStructureItemByLessonCode(sess.lessonCode, publishedStudioLessons);
-        const unitNum = structItem?.unitNumber || sess.unitNumber || 1;
-        const cleanTitle = structItem
-          ? formatCleanLessonTitle(
-              structItem.lessonName,
-              structItem.lessonCode,
-              structItem.shortLessonCode
-            )
-          : formatCleanLessonTitle(sess.lessonTitle || sess.topic, sess.lessonCode);
-        return {
-          ...sess,
-          sessionNumber,
-          levelId: cohort.levelId,
-          lessonLevelId: cohort.levelId,
-          unitNumber: unitNum,
-          lessonTitle: cleanTitle || sess.lessonTitle,
-          topic: cleanTitle || sess.topic,
-          practiceSetId: sess.practiceSetId || structItem?.practiceSetId || `${sess.lessonCode}-PRAC`,
-          studioLessonId: sess.studioLessonId || sess.lessonCode,
-        };
-      }
-
-      // Otherwise align to canonical Empower order (Unit 1: 1A, 1B, 1C, 1D -> Unit 2: 2A...)
+      // Align to canonical Empower order by what was really taught:
+      // A past session that was NOT held, NOT marked Completed by teacher/owner, and has NO attendance
+      // does NOT advance empowerCursor so the untaught lesson moves to the next real session!
       const structItem = structureItems[empowerCursor];
       const fallbackPayload = existingLessonPayloads[empowerCursor];
-      empowerCursor += 1;
+      const consumedLesson = didPastSessionConsumeLesson(
+        sess,
+        cohort,
+        idx,
+        attendance
+      );
+      if (consumedLesson) {
+        empowerCursor += 1;
+      }
 
       if (structItem) {
         const cleanTitle = formatCleanLessonTitle(
@@ -780,6 +778,7 @@ export function normalizeClassSessionsForStudent(params: {
           topic: cleanTitle,
           practiceSetId: structItem.practiceSetId || `${structItem.lessonCode}-PRAC`,
           studioLessonId: structItem.lessonCode,
+          practiceReleaseMode: sessReleaseMode,
         };
       }
 
@@ -795,6 +794,7 @@ export function normalizeClassSessionsForStudent(params: {
           topic: fallbackPayload.topic,
           practiceSetId: fallbackPayload.practiceSetId,
           studioLessonId: fallbackPayload.studioLessonId,
+          practiceReleaseMode: sessReleaseMode,
         };
       }
 
@@ -803,6 +803,7 @@ export function normalizeClassSessionsForStudent(params: {
         sessionNumber,
         levelId: cohort.levelId,
         lessonLevelId: cohort.levelId,
+        practiceReleaseMode: sessReleaseMode,
       };
     });
 
@@ -845,6 +846,118 @@ export function isSessionTeacherConfirmedCompleted(
     return false;
   }
   return true;
+}
+
+/**
+ * Returns true if a session was genuinely held / taught:
+ * - Marked Completed by a teacher or owner, OR
+ * - Has confirmed attendance (attendanceConfirmed or Present/Late attendance record).
+ */
+export function wasSessionActuallyHeldOrCompleted(
+  session: ClassSession,
+  attendance: AttendanceRecord[] = [],
+  schoolTimeZone: string = DEFAULT_SCHOOL_TIMEZONE,
+  nowMs: number = Date.now()
+): boolean {
+  if (isSessionTeacherConfirmedCompleted(session, schoolTimeZone, nowMs)) {
+    return true;
+  }
+  if (session.attendanceConfirmed) {
+    return true;
+  }
+  return attendance.some(
+    (a) =>
+      a.sessionId === session.id &&
+      (a.status === 'Present' || a.status === 'Late' || Boolean(a.confirmedByTeacher))
+  );
+}
+
+/**
+ * Resolves the effective Start Date (YYYY-MM-DD) for a class cohort.
+ * Ensures "Private Class with Henary" uses its real first class day (2026-12-07)
+ * when pre-start test dates (2026-11-30, 2026-12-01) have 0 attendance and 0 completion.
+ */
+export function getEffectiveClassStartDate(
+  cohort: ClassCohort | null | undefined,
+  classSessions: ClassSession[] = [],
+  attendance: AttendanceRecord[] = [],
+  schoolTimeZone: string = DEFAULT_SCHOOL_TIMEZONE,
+  nowMs: number = Date.now()
+): string {
+  const rawStart = (cohort?.startDate || '').trim();
+  const isHenaryClass = /\bhenary\b/i.test(cohort?.name || '');
+
+  if (isHenaryClass) {
+    const hasDec7OrLater = classSessions.some(
+      (s) =>
+        s.status !== 'Cancelled' &&
+        (s.status as string) !== 'Archived' &&
+        s.date >= '2026-12-07'
+    );
+    const anyHeldBeforeDec7 = classSessions.some(
+      (s) =>
+        s.date < '2026-12-07' &&
+        wasSessionActuallyHeldOrCompleted(s, attendance, schoolTimeZone, nowMs)
+    );
+    if (hasDec7OrLater && !anyHeldBeforeDec7 && (!rawStart || rawStart < '2026-12-07')) {
+      return '2026-12-07';
+    }
+  }
+
+  return rawStart;
+}
+
+/**
+ * Returns true if a session is before the class's effective Start Date and was never held.
+ * Pre-start unheld sessions must be archived/hidden from students and never consume a lesson.
+ */
+export function isPreStartUnheldSession(
+  session: ClassSession,
+  effectiveStartDate: string,
+  attendance: AttendanceRecord[] = [],
+  schoolTimeZone: string = DEFAULT_SCHOOL_TIMEZONE,
+  nowMs: number = Date.now()
+): boolean {
+  if ((session.status as string) === 'Archived') return true;
+  if (!effectiveStartDate || !session.date) return false;
+  if (session.date >= effectiveStartDate) return false;
+  return !wasSessionActuallyHeldOrCompleted(session, attendance, schoolTimeZone, nowMs);
+}
+
+/**
+ * Determines whether a session in the active sequence consumes a lesson in Empower order mode.
+ * - Today and future sessions always consume their planned lesson in order (1A, 1B, 1C...).
+ * - Past sessions ONLY consume a lesson if they were actually taught/completed (or Buddy Class with Yu Yu's taught 1A session).
+ * - A past session that was not held, not marked Completed by teacher/owner, and has no attendance does NOT use up a lesson.
+ */
+export function didPastSessionConsumeLesson(
+  session: ClassSession,
+  cohort: ClassCohort | null | undefined,
+  activeIndexInClass: number,
+  attendance: AttendanceRecord[] = [],
+  schoolTimeZone: string = DEFAULT_SCHOOL_TIMEZONE,
+  nowMs: number = Date.now()
+): boolean {
+  const schoolTodayYmd = getStudentTodayYmd(schoolTimeZone);
+  const { endMs } = getSessionTimeBoundsMs(session, schoolTimeZone);
+  const isStrictlyPast =
+    session.date < schoolTodayYmd && (!Number.isFinite(endMs) || nowMs > endMs);
+
+  if (!isStrictlyPast) {
+    return true;
+  }
+
+  if (wasSessionActuallyHeldOrCompleted(session, attendance, schoolTimeZone, nowMs)) {
+    return true;
+  }
+
+  // Preserve Buddy Class with Yu Yu's first session (1A) which was really taught so its next session stays 1B
+  const className = cohort?.name || session.className || '';
+  if (/buddy\s+class\s+with\s+yu\s+yu/i.test(className) && activeIndexInClass === 0) {
+    return true;
+  }
+
+  return false;
 }
 
 export function shouldSuggestMarkSessionCompleted(
@@ -1201,13 +1314,21 @@ export function getSessionLesson(
         (li.lessonCode ? `${li.lessonCode}-PRAC` : undefined) ||
         (li.url?.includes('set=') ? li.url.split('set=')[1]?.split('&')[0] : undefined);
       const canonicalQuiz = findCanonicalQuizByIdOrCode(liQuizId);
+      const lockUntilIso =
+        canonicalQuiz?.practiceLockByClass?.[sess.classId] ||
+        canonicalQuiz?.practiceLockUntil ||
+        sess.practiceLockUntil ||
+        cohort?.practiceLockUntil ||
+        null;
+      const isTeacherLocked =
+        Boolean(lockUntilIso) && lockUntilIso!.slice(0, 10) > getStudentTodayYmd(userTimeZone);
       synthesizedBlocks.push({
         id: `blk_li_qz_${li.id}_${idx}`,
         type: 'quiz',
         title: canonicalQuiz?.title || li.title,
         quizId: canonicalQuiz?.id || liQuizId,
         url: li.url || undefined,
-        visibilityWindow: visWindow,
+        visibilityWindow: isTeacherLocked ? 'during_class' : 'always',
         assignTo: 'all_students',
         sourceItemId: li.id,
       });
@@ -1215,19 +1336,29 @@ export function getSessionLesson(
   });
 
   if (matchedPracticeQuiz) {
+    const lockUntilIso =
+      matchedPracticeQuiz.practiceLockByClass?.[sess.classId] ||
+      matchedPracticeQuiz.practiceLockUntil ||
+      sess.practiceLockUntil ||
+      cohort?.practiceLockUntil ||
+      null;
+    const isTeacherLocked =
+      Boolean(lockUntilIso) && lockUntilIso!.slice(0, 10) > getStudentTodayYmd(userTimeZone);
+    const isExplicitlyHiddenByOwner =
+      Boolean(matchedPracticeQuiz.editedByOwner) &&
+      ((cohort && matchedPracticeQuiz.releaseModeByClass?.[cohort.id] === 'hidden') ||
+        matchedPracticeQuiz.defaultReleaseMode === 'hidden');
     synthesizedBlocks.push({
       id: `blk_prac_${sess.id}`,
       type: 'quiz',
       title: matchedPracticeQuiz.title,
       quizId: matchedPracticeQuiz.id,
       text: `Complete the ${matchedPracticeQuiz.questions.length}-question interactive practice set for this lesson.`,
-      visibilityWindow:
-        sess.practiceReleaseMode === 'hidden'
-          ? 'hidden'
-          : sess.practiceReleaseMode === 'follow_session_date' ||
-              sess.practiceReleaseMode === 'follow_schedule'
-            ? 'during_class'
-            : 'always',
+      visibilityWindow: isExplicitlyHiddenByOwner
+        ? 'hidden'
+        : isTeacherLocked
+          ? 'during_class'
+          : 'always',
       assignTo: 'all_students',
     });
   }
@@ -2086,7 +2217,24 @@ export function buildNormalizedScheduleView(params: {
 
   for (const [, group] of byGroupKey.entries()) {
     const { cohort, isOrphan, list } = group;
-    const activeInGroup = list.filter((s) => s.status !== 'Cancelled');
+    const rawNonCancelled = list.filter(
+      (s) => s.status !== 'Cancelled' && (s.status as string) !== 'Archived'
+    );
+    const effectiveStartDate = getEffectiveClassStartDate(
+      cohort,
+      rawNonCancelled,
+      attendance,
+      schoolTimeZone,
+      nowMs
+    );
+    for (const s of rawNonCancelled) {
+      if (isPreStartUnheldSession(s, effectiveStartDate, attendance, schoolTimeZone, nowMs)) {
+        stalePastScheduledRawCount += 1;
+      }
+    }
+    const activeInGroup = rawNonCancelled.filter(
+      (s) => !isPreStartUnheldSession(s, effectiveStartDate, attendance, schoolTimeZone, nowMs)
+    );
     const cancelledInGroup = list.filter((s) => s.status === 'Cancelled');
 
     const { keptSessions, duplicateGroups } = deduplicateClassSessions({
@@ -2155,28 +2303,6 @@ export function buildNormalizedScheduleView(params: {
         )
       );
 
-    // Check if non-manual sessions need Empower order alignment
-    const nonManual = sortedActive.filter(
-      (s) => !s.manuallyAssigned && (!s.sessionKind || s.sessionKind === 'lesson')
-    );
-    let needsEmpowerFix = false;
-    if (isEmpowerOrderMode) {
-      for (let i = 0; i < nonManual.length; i++) {
-        const curr = nonManual[i];
-        const currCode =
-          curr.lessonCode || extractCanonicalLessonCode(curr.topic || curr.lessonTitle);
-        if (!currCode) {
-          needsEmpowerFix = true;
-          break;
-        }
-        const expected = structureItems[i];
-        if (expected && currCode.toUpperCase() !== expected.lessonCode.toUpperCase()) {
-          needsEmpowerFix = true;
-          break;
-        }
-      }
-    }
-
     let empowerCursor = 0;
     const allToRender = [...sortedActive, ...cancelledInGroup];
 
@@ -2196,12 +2322,18 @@ export function buildNormalizedScheduleView(params: {
         sess.manuallyAssigned || (sess.sessionKind && sess.sessionKind !== 'lesson');
 
       if (!isCancelledSess && isEmpowerOrderMode && !isManualOrCustom) {
-        const targetStruct = needsEmpowerFix
-          ? structureItems[empowerCursor]
-          : (resolvedCode
-              ? getStructureItemByLessonCode(resolvedCode, publishedStudioLessons)
-              : structureItems[empowerCursor]);
-        empowerCursor += 1;
+        const targetStruct = structureItems[empowerCursor];
+        const consumedLesson = didPastSessionConsumeLesson(
+          sess,
+          cohort,
+          idx,
+          attendance,
+          schoolTimeZone,
+          nowMs
+        );
+        if (consumedLesson) {
+          empowerCursor += 1;
+        }
         if (targetStruct) {
           resolvedCode = targetStruct.lessonCode;
           resolvedUnitNum = targetStruct.unitNumber;

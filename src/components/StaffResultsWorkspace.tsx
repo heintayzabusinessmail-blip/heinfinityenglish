@@ -591,7 +591,7 @@ export const StaffResultsWorkspace: React.FC<StaffResultsWorkspaceProps> = ({
             <option value="ALL">All levels</option>
             {levels.map((l) => (
               <option key={l.id} value={l.id}>
-                {l.code} · {l.name}
+                {l.name}
               </option>
             ))}
           </select>

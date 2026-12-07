@@ -911,7 +911,7 @@ export function sanitizeAssessmentForStudent(assessment: StudioAssessment): Stud
 export const CANONICAL_CEFR_LEVELS: Level[] = [
   {
     id: 'A1',
-    code: 'A1',
+    code: 'Level 1 · A1 Starter',
     name: 'Level 1 · A1 Starter',
     description: 'Cambridge Empower 2nd Edition · A1 Starter structured curriculum with automatic lesson practice.',
     order: 1,
@@ -920,7 +920,7 @@ export const CANONICAL_CEFR_LEVELS: Level[] = [
   },
   {
     id: 'A2',
-    code: 'A2',
+    code: 'Level 2 · A2 Elementary',
     name: 'Level 2 · A2 Elementary',
     description: 'Cambridge Empower 2nd Edition · A2 Elementary structured curriculum with automatic lesson practice.',
     order: 2,
@@ -929,7 +929,7 @@ export const CANONICAL_CEFR_LEVELS: Level[] = [
   },
   {
     id: 'B1',
-    code: 'B1',
+    code: 'Level 3 · B1 Pre-Intermediate',
     name: 'Level 3 · B1 Pre-Intermediate',
     description: 'Cambridge Empower 2nd Edition · B1 Pre-Intermediate structured curriculum with automatic lesson practice.',
     order: 3,
@@ -938,7 +938,7 @@ export const CANONICAL_CEFR_LEVELS: Level[] = [
   },
   {
     id: 'B1P',
-    code: 'B1+',
+    code: 'Level 4 · B1+ Intermediate',
     name: 'Level 4 · B1+ Intermediate',
     description: 'Cambridge Empower 2nd Edition · B1+ Intermediate structured curriculum with automatic lesson practice.',
     order: 4,
@@ -947,7 +947,7 @@ export const CANONICAL_CEFR_LEVELS: Level[] = [
   },
   {
     id: 'B2',
-    code: 'B2',
+    code: 'Level 5 · B2 Upper-Intermediate',
     name: 'Level 5 · B2 Upper-Intermediate',
     description: 'Cambridge Empower 2nd Edition · B2 Upper-Intermediate structured curriculum with automatic lesson practice.',
     order: 5,
@@ -956,7 +956,7 @@ export const CANONICAL_CEFR_LEVELS: Level[] = [
   },
   {
     id: 'C1',
-    code: 'C1',
+    code: 'Level 6 · C1 Advanced',
     name: 'Level 6 · C1 Advanced',
     description: 'Cambridge Empower 2nd Edition · C1 Advanced structured curriculum with automatic lesson practice.',
     order: 6,
@@ -965,15 +965,37 @@ export const CANONICAL_CEFR_LEVELS: Level[] = [
   },
 ];
 
-export function ensureAllCanonicalLevels(existingLevels: Level[]): Level[] {
+export function normalizeCanonicalLevelId(rawId?: string): string {
+  const u = (rawId || '').trim().toUpperCase();
+  if (u === 'L1' || u === 'A1' || u.includes('A1')) return 'A1';
+  if (u === 'L2' || u === 'A2' || u.includes('A2')) return 'A2';
+  if (u === 'L4' || u === 'B1P' || u === 'B1+' || u.includes('B1+')) return 'B1P';
+  if (u === 'L3' || u === 'B1' || u.includes('B1')) return 'B1';
+  if (u === 'L5' || u === 'B2' || u.includes('B2')) return 'B2';
+  if (u === 'L6' || u === 'C1' || u.includes('C1')) return 'C1';
+  return rawId || 'A1';
+}
+
+export function ensureAllCanonicalLevels(existingLevels?: Level[]): Level[] {
   const byId = new Map<string, Level>();
   for (const c of CANONICAL_CEFR_LEVELS) {
     byId.set(c.id, { ...c });
   }
   for (const l of existingLevels || []) {
-    const normId = l.id === 'B1+' ? 'B1P' : l.id;
+    const normId = normalizeCanonicalLevelId(l.id || l.code || l.name);
     const base = byId.get(normId);
-    byId.set(normId, base ? { ...base, ...l, id: normId, code: normId === 'B1P' ? 'B1+' : l.code || normId } : l);
+    if (base) {
+      byId.set(normId, {
+        ...base,
+        description: l.description || base.description,
+        unitCount: l.unitCount || base.unitCount,
+        published: l.published !== undefined ? l.published : base.published,
+        id: base.id,
+        code: base.code,
+        name: base.name,
+        order: base.order,
+      });
+    }
   }
   return Array.from(byId.values()).sort((a, b) => (a.order || 99) - (b.order || 99));
 }

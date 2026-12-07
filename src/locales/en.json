@@ -928,7 +928,8 @@
     "keptSafeLabel": "Preserved:",
     "unconfirmedDoneCleanupTitle": "Unconfirmed & Student-Marked \"Done\" Flags",
     "unconfirmedDoneCleanupDesc": "Sessions marked Done without teacher/owner confirmation (including future-dated Done sessions) and student self-marked completedLessonIds. Resetting keeps attendance, practice attempts, homework, and scores untouched.",
-    "resetUnconfirmedDoneBtn": "Reset unconfirmed Done flags"
+    "resetUnconfirmedDoneBtn": "Reset unconfirmed Done flags",
+    "preStartSessions": "pre-start unheld sessions"
   },
   "schedule": {
     "allClasses": "All classes",
@@ -1057,6 +1058,19 @@
     "updatedToast": "Session status updated to {{status}}.",
     "updateFailedError": "Failed to update session status.",
     "manageSessionsBtn": "Sessions & status"
+  },
+  "practice": {
+    "startPractice": "Start practice",
+    "lockUntilSwitch": "Lock this practice until:",
+    "lockUntilOff": "Open now (default — students can start any time)",
+    "opensAt": "Opens {{date}}",
+    "lockedByTeacher": "Locked until {{date}}",
+    "opensAtLocalTime": "Opens {{date}}",
+    "teacherLockedUntilMsg": "Locked by your teacher — opens {{date}}",
+    "openNowMigrationTitle": "Practice Release Migration: Open All Practice Sets Now (Preview & Apply)",
+    "openNowMigrationDesc": "Sets all lesson practice sets, B2 unit review sets, sessions, and class overrides to open_now and clears future release dates (including 31 Dec dates). Preserves student attempts, scores, and results.",
+    "setAllOpenNowBtn": "Set all to open_now",
+    "confirmOpenNowYes": "Confirm & open all now"
   }
 }
 

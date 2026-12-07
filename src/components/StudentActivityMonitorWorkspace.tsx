@@ -67,6 +67,7 @@ import {
 import { getCountryFlag, getShortTimeZoneLabel } from '../utils/worldTime';
 import { useTranslation } from '../i18n';
 import { StudentPracticeLevelsCard } from './StudentPracticeLevelsCard';
+import { isSameLevel } from '../utils/sessionLessonResolver';
 
 // ==========================================
 // Helper: Parse Timestamp or ISO to Epoch MS
@@ -1023,7 +1024,7 @@ export const StudentActivityMonitorWorkspace: React.FC<
       ) {
         return false;
       }
-      if (levelFilter !== 'ALL' && row.levelId !== levelFilter) {
+      if (levelFilter !== 'ALL' && !isSameLevel(row.levelId, levelFilter)) {
         return false;
       }
       if (flagFilter === 'ONLINE' && row.presenceInfo.effectiveStatus !== 'online') {
@@ -2696,10 +2697,10 @@ export const StudentActivityMonitorWorkspace: React.FC<
             onChange={(e) => setLevelFilter(e.target.value)}
             className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold"
           >
-            <option value="ALL">{isMy ? 'Level အားလုံး' : 'All Levels'}</option>
+            <option value="ALL">{isMy ? 'Level အားလုံး' : 'All levels'}</option>
             {levels.map((l) => (
               <option key={l.id} value={l.id}>
-                {l.code} · {l.name}
+                {l.name}
               </option>
             ))}
           </select>

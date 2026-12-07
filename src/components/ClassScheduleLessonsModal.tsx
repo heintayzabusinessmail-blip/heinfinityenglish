@@ -124,10 +124,9 @@ export function SessionSetLessonModal({
   const [practiceReleaseMode, setPracticeReleaseMode] = useState<
     'follow_session_date' | 'open_now' | 'hidden'
   >(
-    initialAssignment?.practiceReleaseMode === 'open_now' ||
-      initialAssignment?.practiceReleaseMode === 'hidden'
-      ? initialAssignment.practiceReleaseMode
-      : 'follow_session_date'
+    initialAssignment?.practiceReleaseMode === 'hidden'
+      ? 'hidden'
+      : 'open_now'
   );
   const [structureTick, setStructureTick] = useState(0);
 
@@ -275,13 +274,13 @@ export function SessionSetLessonModal({
                     }}
                     className="mt-1 w-full rounded-xl border border-black/15 px-3 py-2 text-xs font-bold"
                   >
-                    <option value="ALL">All 6 Levels (A1–C1)</option>
-                    <option value="A1">A1 Starter</option>
-                    <option value="A2">A2 Elementary</option>
-                    <option value="B1">B1 Pre-Intermediate</option>
-                    <option value="B1P">B1+ Intermediate</option>
-                    <option value="B2">B2 Upper-Intermediate</option>
-                    <option value="C1">C1 Advanced</option>
+                    <option value="ALL">All levels</option>
+                    <option value="A1">Level 1 · A1 Starter</option>
+                    <option value="A2">Level 2 · A2 Elementary</option>
+                    <option value="B1">Level 3 · B1 Pre-Intermediate</option>
+                    <option value="B1+">Level 4 · B1+ Intermediate</option>
+                    <option value="B2">Level 5 · B2 Upper-Intermediate</option>
+                    <option value="C1">Level 6 · C1 Advanced</option>
                   </select>
                 </div>
                 <div>
@@ -371,8 +370,7 @@ export function SessionSetLessonModal({
                   }
                   className="rounded-xl border border-black/15 bg-white px-3 py-1.5 text-xs font-semibold"
                 >
-                  <option value="follow_session_date">Opens on this session&apos;s date</option>
-                  <option value="open_now">Open now (unlocked immediately)</option>
+                  <option value="open_now">Open now (default · unlocked immediately)</option>
                   <option value="hidden">Hidden</option>
                 </select>
               </div>
@@ -1190,25 +1188,64 @@ export function EditClassScheduleAndLessonsModal({
                   <label className="text-xs font-bold text-[#1F1A1C]">
                     2B. Lesson Materials Sync Mode (Per Class)
                   </label>
-                  <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1F1A1C] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={notifyStudentsOnLessonUpdate}
-                      onChange={async (e) => {
-                        const val = e.target.checked;
-                        setNotifyStudentsOnLessonUpdate(val);
-                        try {
-                          await updateDoc(doc(db, 'classes', cohort.id), {
-                            notifyStudentsOnLessonUpdate: val,
-                          });
-                        } catch {
-                          // saved on Apply Schedule
-                        }
-                      }}
-                      className="accent-[#8A1F31]"
-                    />
-                    <span>Notify students in-app when lesson materials are updated</span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1F1A1C] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(cohort.practiceLockUntil)}
+                        onChange={async (e) => {
+                          const enabled = e.target.checked;
+                          const nextDate = enabled ? cohort.endDate || startDate : '';
+                          try {
+                            await updateDoc(doc(db, 'classes', cohort.id), {
+                              practiceLockUntil: nextDate || null,
+                              defaultReleaseMode: 'open_now',
+                            });
+                          } catch {
+                            // non-fatal
+                          }
+                        }}
+                        className="accent-[#8A1F31]"
+                      />
+                      <span>Lock this practice until:</span>
+                    </label>
+                    {cohort.practiceLockUntil && (
+                      <input
+                        type="date"
+                        value={cohort.practiceLockUntil.slice(0, 10)}
+                        onChange={async (e) => {
+                          const nextVal = e.target.value;
+                          try {
+                            await updateDoc(doc(db, 'classes', cohort.id), {
+                              practiceLockUntil: nextVal || null,
+                            });
+                          } catch {
+                            // non-fatal
+                          }
+                        }}
+                        className="rounded-lg border border-black/15 px-2 py-1 text-xs font-mono"
+                      />
+                    )}
+                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1F1A1C] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={notifyStudentsOnLessonUpdate}
+                        onChange={async (e) => {
+                          const val = e.target.checked;
+                          setNotifyStudentsOnLessonUpdate(val);
+                          try {
+                            await updateDoc(doc(db, 'classes', cohort.id), {
+                              notifyStudentsOnLessonUpdate: val,
+                            });
+                          } catch {
+                            // saved on Apply Schedule
+                          }
+                        }}
+                        className="accent-[#8A1F31]"
+                      />
+                      <span>Notify students in-app when lesson materials are updated</span>
+                    </label>
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                   {[

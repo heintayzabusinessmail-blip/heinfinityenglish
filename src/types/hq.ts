@@ -155,6 +155,7 @@ export interface ClassCohort {
   lessonNotes?: string;
   leaderboardEnabled?: boolean;
   defaultReleaseMode?: 'follow_schedule' | 'open_now' | 'hidden';
+  practiceLockUntil?: string | null;
   defaultSpeakingMode?: SpeakingMode;
   includeOptionalLessons?: boolean;
   linkedPracticeSetIds?: string[];
@@ -312,9 +313,9 @@ export interface UnitProgress {
 }
 
 export interface SessionStatusHistoryEntry {
-  status: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled';
-  fromStatus?: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled';
-  toStatus?: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled';
+  status: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled' | 'Archived';
+  fromStatus?: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled' | 'Archived';
+  toStatus?: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled' | 'Archived';
   changedBy: string;
   changedByName: string;
   changedByRole: string;
@@ -352,6 +353,7 @@ export interface ClassSession {
   isMakeup?: boolean;
   isExtraOrMakeup?: boolean;
   practiceReleaseMode?: 'follow_schedule' | 'follow_session_date' | 'open_now' | 'hidden';
+  practiceLockUntil?: string | null;
   meetingUrl?: string;
   lessonNotes?: string;
   manuallyAssigned?: boolean;
@@ -362,8 +364,11 @@ export interface ClassSession {
   completedAt?: string;
   completedEarlyConfirmed?: boolean;
   statusHistory?: SessionStatusHistoryEntry[];
+  archivedAt?: string;
+  archivedBy?: string;
+  archivedReason?: string;
   updatedAt?: string;
-  status: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled';
+  status: 'Scheduled' | 'Live' | 'Completed' | 'Missed' | 'Not marked' | 'Cancelled' | 'Archived';
 }
 
 export type AttendanceStatus = 'Present' | 'Late' | 'Absent' | 'Excused';
@@ -690,7 +695,11 @@ export interface Quiz {
   practiceKind?: 'lesson_practice' | 'unit_review';
   starterBank?: boolean;
   editedByOwner?: boolean;
+  defaultReleaseMode?: 'open_now' | 'follow_schedule' | 'hidden';
+  releaseAt?: string | null;
   releaseModeByClass?: Record<string, 'open_now' | 'follow_schedule' | 'hidden'>;
+  practiceLockUntil?: string | null;
+  practiceLockByClass?: Record<string, string>;
   speakingMode?: SpeakingMode; // default 'optional'
   speakingModeByClass?: Record<string, SpeakingMode>; // per-class teacher/owner override
   teacherIds?: string[];

@@ -26,13 +26,18 @@ import {
   buildStudentSessionDoneKey,
   deduplicateClassSessions,
   deduplicatePracticeQuizzes,
+  didPastSessionConsumeLesson,
   DuplicateSessionMergeGroup,
   extractCanonicalLessonCode,
+  formatFullCanonicalLevelLabel,
+  getEffectiveClassStartDate,
   getSessionTimeBoundsMs,
   isOrphanOrTestClass,
   isPlaceholderSession,
+  isPreStartUnheldSession,
   isSessionTeacherConfirmedCompleted,
   normalizeClassNameKey,
+  wasSessionActuallyHeldOrCompleted,
 } from '../utils/sessionLessonResolver';
 import {
   Announcement,
@@ -140,7 +145,7 @@ import {
   sanitizeId,
   sha256Hex,
 } from '../utils/myanmar';
-import { extractQuizKeyDocument, isSameLevel } from '../utils/quizEngine';
+import { extractQuizKeyDocument, isSameLevel, normalizeLevelId } from '../utils/quizEngine';
 import {
   CANONICAL_CEFR_LEVELS,
   cleanUnitTitle,
@@ -232,9 +237,7 @@ export function toFirestoreSessionPayload(
     : Timestamp.fromMillis(startTs.toMillis() + Math.round((session.durationHours || 1.5) * 3600 * 1000));
 
   const normalizedReleaseMode =
-    session.practiceReleaseMode === 'open_now' || session.practiceReleaseMode === 'hidden'
-      ? session.practiceReleaseMode
-      : 'follow_schedule';
+    session.practiceReleaseMode === 'hidden' ? 'hidden' : 'open_now';
 
   const normalizedKind =
     session.sessionKind === 'review' ? 'review_conversation' : session.sessionKind;
@@ -247,6 +250,7 @@ export function toFirestoreSessionPayload(
     teacherIds: Array.from(new Set(session.teacherIds || [])).slice(0, 5),
     studentIds: Array.from(new Set(session.studentIds || [])).slice(0, 50),
     ...(session.guardianIds ? { guardianIds: Array.from(new Set(session.guardianIds)).slice(0, 50) } : {}),
+    ...(session.sessionNumber !== undefined ? { sessionNumber: Number(session.sessionNumber) } : {}),
     date: session.date,
     startTimeMmt: session.startTimeMmt || '19:00',
     endTimeMmt: session.endTimeMmt || '20:30',
@@ -262,12 +266,26 @@ export function toFirestoreSessionPayload(
     ...(session.studioLessonId ? { studioLessonId: session.studioLessonId.slice(0, 120) } : {}),
     ...(normalizedKind ? { sessionKind: normalizedKind } : {}),
     practiceReleaseMode: normalizedReleaseMode,
+    ...(session.practiceLockUntil ? { practiceLockUntil: session.practiceLockUntil.slice(0, 40) } : {}),
+    ...(session.manuallyAssigned !== undefined ? { manuallyAssigned: Boolean(session.manuallyAssigned) } : {}),
     ...(session.unitNumber !== undefined ? { unitNumber: Number(session.unitNumber) } : {}),
     ...(session.isMakeup !== undefined ? { isMakeup: Boolean(session.isMakeup) } : {}),
     ...(session.isExtraOrMakeup !== undefined ? { isExtraOrMakeup: Boolean(session.isExtraOrMakeup) } : {}),
     ...(session.meetingUrl !== undefined ? { meetingUrl: (session.meetingUrl || '').slice(0, 500) } : {}),
     ...(session.lessonNotes !== undefined ? { lessonNotes: (session.lessonNotes || '').slice(0, 2000) } : {}),
     ...(session.attendanceConfirmed !== undefined ? { attendanceConfirmed: Boolean(session.attendanceConfirmed) } : {}),
+    ...(session.completedBy ? { completedBy: session.completedBy.slice(0, 128) } : {}),
+    ...(session.completedByName ? { completedByName: session.completedByName.slice(0, 140) } : {}),
+    ...(session.completedByRole ? { completedByRole: session.completedByRole } : {}),
+    ...(session.completedAt ? { completedAt: session.completedAt.slice(0, 40) } : {}),
+    ...(session.completedEarlyConfirmed !== undefined
+      ? { completedEarlyConfirmed: Boolean(session.completedEarlyConfirmed) }
+      : {}),
+    ...(session.archivedAt ? { archivedAt: session.archivedAt.slice(0, 40) } : {}),
+    ...(session.archivedBy ? { archivedBy: session.archivedBy.slice(0, 128) } : {}),
+    ...(session.archivedReason ? { archivedReason: session.archivedReason.slice(0, 240) } : {}),
+    ...(session.statusHistory ? { statusHistory: session.statusHistory.slice(-25) } : {}),
+    ...(session.updatedAt ? { updatedAt: session.updatedAt.slice(0, 40) } : {}),
     status: session.status || 'Scheduled',
   }) as ClassSession;
 }
@@ -4847,6 +4865,7 @@ export async function saveClassFromWizard(
     topics: (payload.cohort.topics || []).slice(0, 150),
     linkedPracticeSetIds: (payload.cohort.linkedPracticeSetIds || []).slice(0, 150),
     skippedDates: (payload.cohort.skippedDates || []).slice(0, 150),
+    defaultReleaseMode: payload.cohort.defaultReleaseMode === 'hidden' ? 'hidden' : 'open_now',
     updatedAt: now,
     createdAt: payload.cohort.createdAt || now,
   });
@@ -6382,7 +6401,8 @@ export async function assignLessonOrTopicToSession(params: {
   let practiceSetId: string | undefined;
   let studioLessonId: string | undefined;
   const sessionKind: SessionKind = assignment.kind;
-  const practiceReleaseMode = assignment.practiceReleaseMode || 'follow_session_date';
+  const practiceReleaseMode =
+    assignment.practiceReleaseMode === 'hidden' ? 'hidden' : 'open_now';
 
   let savedLessonItem: LessonItem | undefined;
   const nextLinkedPracticeSets = new Set<string>(cohort.linkedPracticeSetIds || []);
@@ -6875,16 +6895,35 @@ export async function updateClassScheduleAndSessions(params: {
   const activeStudentIds = Array.from(mergedStudentIdsSet).slice(0, 50);
   const activeGuardianIds = Array.from(mergedGuardianIdsSet).slice(0, 50);
 
-  // Separate past/completed sessions (NEVER modified or removed) from future scheduled sessions
+  // Separate genuinely held past/completed sessions from pre-start unheld sessions and future scheduled sessions.
+  // Sessions before newStartDate that were NOT held (no teacher completion and no attendance) are archived so the class starts from 1A on newStartDate!
   const classSessions = existingSessions
-    .filter((s) => s.classId === cohort.id)
+    .filter((s) => s.classId === cohort.id && (s.status as string) !== 'Archived')
     .sort((a, b) => a.date.localeCompare(b.date));
 
-  const pastOrCompletedSessions = classSessions.filter(
-    (s) => s.date < todayIso || s.status === 'Completed' || s.attendanceConfirmed
+  const preStartSessionsToArchive = classSessions.filter(
+    (s) =>
+      s.date < newStartDate &&
+      !isSessionTeacherConfirmedCompleted(s) &&
+      !s.attendanceConfirmed
   );
-  const futureScheduledSessions = classSessions.filter(
-    (s) => !(s.date < todayIso || s.status === 'Completed' || s.attendanceConfirmed)
+  const preStartArchiveIds = new Set(preStartSessionsToArchive.map((s) => s.id));
+
+  const remainingClassSessions = classSessions.filter((s) => !preStartArchiveIds.has(s.id));
+
+  const pastOrCompletedSessions = remainingClassSessions.filter(
+    (s) =>
+      isSessionTeacherConfirmedCompleted(s) ||
+      Boolean(s.attendanceConfirmed) ||
+      (s.date >= newStartDate && s.date < todayIso)
+  );
+  const futureScheduledSessions = remainingClassSessions.filter(
+    (s) =>
+      !(
+        isSessionTeacherConfirmedCompleted(s) ||
+        Boolean(s.attendanceConfirmed) ||
+        (s.date >= newStartDate && s.date < todayIso)
+      )
   );
 
   // Build ordered list of existing lesson assignments so changing dates NEVER scrambles or loses lesson order or quizzes
@@ -6905,7 +6944,7 @@ export async function updateClassScheduleAndSessions(params: {
         practiceSetId: s.practiceSetId,
         studioLessonId: s.studioLessonId,
         topic: s.topic,
-        practiceReleaseMode: s.practiceReleaseMode || 'follow_schedule',
+        practiceReleaseMode: s.practiceReleaseMode === 'hidden' ? 'hidden' : 'open_now',
       };
       orderedExistingAssignments.push(assignment);
       existingAssignmentsByKey[s.date] = assignment;
@@ -6926,9 +6965,22 @@ export async function updateClassScheduleAndSessions(params: {
       )
     );
 
-  const usedLessonCodesInOrder = new Set<string>(
-    orderedExistingAssignments.map((a) => a.lessonCode || '').filter(Boolean)
+  // Only mark a lesson code as already taught if a past/completed session genuinely completed it!
+  const taughtPastLessonCodes = new Set<string>(
+    pastOrCompletedSessions
+      .filter((s) => isSessionTeacherConfirmedCompleted(s) || Boolean(s.attendanceConfirmed))
+      .map((s) => (s.lessonCode || '').trim())
+      .filter(Boolean)
   );
+  if (lessonPlanMode === 'empower_order') {
+    // Remove untaught lessons from orderedExistingAssignments so we rebuild in strict Empower order starting from the first untaught lesson (1A for a new class)
+    orderedExistingAssignments.length = 0;
+  }
+
+  const usedLessonCodesInOrder = new Set<string>([
+    ...Array.from(taughtPastLessonCodes),
+    ...orderedExistingAssignments.map((a) => a.lessonCode || '').filter(Boolean),
+  ]);
   for (const li of sortedClassLessons) {
     if (li.lessonCode && !usedLessonCodesInOrder.has(li.lessonCode)) {
       usedLessonCodesInOrder.add(li.lessonCode);
@@ -6939,7 +6991,7 @@ export async function updateClassScheduleAndSessions(params: {
         lessonTitle: li.title,
         practiceSetId: li.practiceSetId,
         topic: li.title,
-        practiceReleaseMode: 'follow_schedule',
+        practiceReleaseMode: 'open_now',
       });
     }
   }
@@ -6956,7 +7008,7 @@ export async function updateClassScheduleAndSessions(params: {
         lessonTitle: `${item.shortLessonCode}: ${item.lessonName}`,
         practiceSetId: item.practiceSetId,
         topic: `Unit ${item.unitNumber} · ${item.shortLessonCode}: ${item.lessonName}`,
-        practiceReleaseMode: 'follow_schedule',
+        practiceReleaseMode: 'open_now',
       });
     }
   }
@@ -7034,6 +7086,7 @@ export async function updateClassScheduleAndSessions(params: {
       teacherIds: cohort.teacherIds || [],
       studentIds: activeStudentIds,
       guardianIds: activeGuardianIds,
+      practiceReleaseMode: 'open_now',
       ...(shouldPreserveOrderedLesson && preservedAssignment
         ? {
             topic:
@@ -7047,7 +7100,7 @@ export async function updateClassScheduleAndSessions(params: {
             studioLessonId: preservedAssignment.studioLessonId,
             sessionKind: preservedAssignment.kind || 'lesson',
             practiceReleaseMode:
-              preservedAssignment.practiceReleaseMode || 'follow_schedule',
+              preservedAssignment.practiceReleaseMode === 'hidden' ? 'hidden' : 'open_now',
           }
         : {}),
     });
@@ -7076,9 +7129,12 @@ export async function updateClassScheduleAndSessions(params: {
     finalSessionsMap.set(payload.id, payload);
   }
 
-  const finalSessions = Array.from(finalSessionsMap.values()).sort((a, b) =>
-    a.date.localeCompare(b.date)
-  );
+  const finalSessions = Array.from(finalSessionsMap.values())
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map((s, idx) => ({
+      ...s,
+      sessionNumber: idx + 1,
+    }));
   const finalSessionIds = new Set(finalSessions.map((s) => s.id));
 
   // Only remove future sessions whose ID is no longer in finalSessions
@@ -7133,6 +7189,7 @@ export async function updateClassScheduleAndSessions(params: {
     scheduleTimeMmt: scheduleTimeMmt.slice(0, 20),
     durationMinutes: Math.max(15, Math.min(360, Number(durationMinutes) || 90)),
     lessonPlanMode,
+    defaultReleaseMode: cohort.defaultReleaseMode === 'hidden' ? 'hidden' : 'open_now',
     studentIds: activeStudentIds,
     guardianIds: activeGuardianIds,
     enrolledCount: activeStudentIds.length,
@@ -7178,6 +7235,19 @@ export async function updateClassScheduleAndSessions(params: {
 
   for (const s of finalSessions) {
     ops.push({ type: 'set', col: 'sessions', id: s.id, data: s });
+  }
+
+  // Archive pre-start unheld sessions (hidden from students, kept for Owner history, never consumes a lesson)
+  for (const archSess of preStartSessionsToArchive) {
+    const archivedPayload = toFirestoreSessionPayload({
+      ...archSess,
+      status: 'Archived',
+      archivedAt: now,
+      archivedBy: actor.uid,
+      archivedReason: `Before class start date (${newStartDate}) with 0 attendance`,
+      updatedAt: now,
+    });
+    ops.push({ type: 'set', col: 'sessions', id: archivedPayload.id, data: archivedPayload });
   }
 
   // Merge existingClassLessons + built.lessonItems so no lesson item or quiz link is ever lost
@@ -10288,6 +10358,18 @@ export interface ClassAuditReport {
   className: string;
   levelId: string;
   lessonPlanMode: LessonPlanMode;
+  currentStartDate: string;
+  effectiveStartDate: string;
+  startDateNeedsUpdate: boolean;
+  preStartSessionsToArchive: Array<{
+    sessionId: string;
+    date: string;
+    startTimeMmt: string;
+    lessonCode: string;
+    title: string;
+    status: string;
+  }>;
+  untaughtPastSessionsSkippedCount: number;
   rawSessionCount: number;
   cleanSessionCount: number;
   duplicateGroups: DuplicateSessionMergeGroup[];
@@ -10307,10 +10389,11 @@ export interface ClassAuditReport {
 
 /**
  * Audits all classes (or a subset) for:
- * 1) Duplicate sessions (same class + date + time, or same class + date + lessonCode)
- * 2) Empower order mismatches (for empower_order classes)
- * 3) Sessions missing a lesson code
- * 4) Wrong "Done" flags on future sessions (or bare lessonCodes in student completedLessonIds)
+ * 1) Pre-start unheld sessions before the class's effective Start Date (e.g. Mon 30 Nov & Tue 1 Dec on Private Class with Henary before Mon 7 Dec start)
+ * 2) Duplicate sessions (same class + date + time, or same class + date + lessonCode)
+ * 3) Empower order mismatches & untaught past sessions that shifted lesson progression
+ * 4) Sessions missing a lesson code
+ * 5) Wrong "Done" flags on future sessions (or bare lessonCodes in student completedLessonIds)
  */
 export function buildCheckAllClassesAuditReport(params: {
   classes: ClassCohort[];
@@ -10341,7 +10424,7 @@ export function buildCheckAllClassesAuditReport(params: {
     const cohortNormName = normalizeClassNameKey(cohort.name);
     const rawClassSessions = sessions
       .filter((s) => {
-        if (s.status === 'Cancelled') return false;
+        if (s.status === 'Cancelled' || (s.status as string) === 'Archived') return false;
         if (s.classId === cohort.id) return true;
         if (
           !activeClassIdSet.has(s.classId) &&
@@ -10358,15 +10441,64 @@ export function buildCheckAllClassesAuditReport(params: {
           : { ...s, classId: cohort.id, className: cohort.name, levelId: cohort.levelId }
       );
 
+    const currentStartDate = (cohort.startDate || '').trim();
+    const effectiveStartDate = getEffectiveClassStartDate(
+      cohort,
+      rawClassSessions,
+      attendance
+    );
+    const startDateNeedsUpdate = Boolean(
+      effectiveStartDate && effectiveStartDate !== currentStartDate
+    );
+
+    const preStartUnheld = rawClassSessions
+      .filter((s) => isPreStartUnheldSession(s, effectiveStartDate, attendance))
+      .sort((a, b) => `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`));
+    const preStartUnheldIds = new Set(preStartUnheld.map((s) => s.id));
+
+    const postStartSessions = rawClassSessions.filter((s) => !preStartUnheldIds.has(s.id));
+
     const { keptSessions, duplicateGroups } = deduplicateClassSessions({
-      sessions: rawClassSessions,
+      sessions: postStartSessions,
       attendance,
       lessonItems,
       classLessons,
       activeClassIds: activeClassIdSet,
     });
 
-    const sortedClean = [...keptSessions].sort((a, b) =>
+    // Also filter out standalone empty "Session 1" placeholder if the class already has a 1A session and 0 attendance
+    const hasRealLesson1A = keptSessions.some((s) =>
+      /-1A$/i.test((s.lessonCode || extractCanonicalLessonCode(s.topic || s.lessonTitle)).trim())
+    );
+    const attSessionIds = new Set(attendance.map((a) => a.sessionId));
+    const extraRedundantPlaceholders: ClassSession[] = [];
+    const postPlaceholderKept = keptSessions.filter((s) => {
+      if (!isPlaceholderSession(s)) return true;
+      if (attSessionIds.has(s.id) || s.attendanceConfirmed || (s.lessonNotes && s.lessonNotes.trim())) {
+        return true;
+      }
+      if (
+        hasRealLesson1A &&
+        /^(?:[a-z0-9+]+\s+)?(?:live\s+)?session\s*#?1$/i.test((s.topic || s.lessonTitle || '').trim())
+      ) {
+        extraRedundantPlaceholders.push(s);
+        return false;
+      }
+      return true;
+    });
+
+    const preStartSessionsToArchive = [...preStartUnheld, ...extraRedundantPlaceholders].map(
+      (s) => ({
+        sessionId: s.id,
+        date: s.date,
+        startTimeMmt: s.startTimeMmt,
+        lessonCode: s.lessonCode || extractCanonicalLessonCode(s.topic || s.lessonTitle) || '',
+        title: s.lessonTitle || s.topic || 'Unheld pre-start session',
+        status: s.status,
+      })
+    );
+
+    const sortedClean = [...postPlaceholderKept].sort((a, b) =>
       `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
     );
 
@@ -10409,11 +10541,13 @@ export function buildCheckAllClassesAuditReport(params: {
     let orderMismatchCount = 0;
     let missingLessonCount = 0;
     let wrongFutureDoneSessionCount = 0;
+    let untaughtPastSessionsSkippedCount = 0;
 
     // Map of sessionId -> whether it is a future session
     const futureSessionIds = new Set<string>();
     const pastOrTodaySessionByCode = new Map<string, string[]>();
 
+    let empowerCursor = 0;
     sortedClean.forEach((sess, idx) => {
       const sessionNumber = idx + 1;
       const dupGroup = dupGroupByKeptId.get(sess.id);
@@ -10431,7 +10565,20 @@ export function buildCheckAllClassesAuditReport(params: {
       const beforeCode = codeBelongsToClassLevel ? rawCode : '';
       const beforeTitle = sess.lessonTitle || sess.topic || 'Unassigned';
 
-      const targetStructure = isEmpowerOrder ? structureItems[idx] : undefined;
+      const isManualOrCustom =
+        sess.manuallyAssigned || (sess.sessionKind && sess.sessionKind !== 'lesson');
+
+      let targetStructure = undefined;
+      if (isEmpowerOrder && !isManualOrCustom) {
+        targetStructure = structureItems[empowerCursor];
+        const consumed = didPastSessionConsumeLesson(sess, cohort, idx, attendance);
+        if (consumed) {
+          empowerCursor += 1;
+        } else {
+          untaughtPastSessionsSkippedCount += 1;
+        }
+      }
+
       const afterCode =
         isEmpowerOrder && targetStructure
           ? targetStructure.lessonCode
@@ -10474,8 +10621,6 @@ export function buildCheckAllClassesAuditReport(params: {
       if (wasMissingLesson) missingLessonCount += 1;
       if (isOrderMismatch && !wasMissingLesson) orderMismatchCount += 1;
 
-      // Check if session has an unconfirmed Completed status (no teacher completedBy, or future-dated without completedEarlyConfirmed)
-      // or if any student has self-marked this session/lesson Done in completedLessonIds
       const teacherConfirmed = isSessionTeacherConfirmedCompleted(sess);
       const sessionStatusUnconfirmedDone =
         (sess.status === 'Completed' && !teacherConfirmed) ||
@@ -10601,6 +10746,9 @@ export function buildCheckAllClassesAuditReport(params: {
     );
 
     const needsAnyFix =
+      startDateNeedsUpdate ||
+      preStartSessionsToArchive.length > 0 ||
+      untaughtPastSessionsSkippedCount > 0 ||
       duplicateExtraSessionsCount > 0 ||
       orderMismatchCount > 0 ||
       missingLessonCount > 0 ||
@@ -10612,6 +10760,11 @@ export function buildCheckAllClassesAuditReport(params: {
       className: cohort.name,
       levelId: cohort.levelId,
       lessonPlanMode: cohort.lessonPlanMode || 'empower_order',
+      currentStartDate,
+      effectiveStartDate,
+      startDateNeedsUpdate,
+      preStartSessionsToArchive,
+      untaughtPastSessionsSkippedCount,
       rawSessionCount: rawClassSessions.length,
       cleanSessionCount: sortedClean.length,
       duplicateGroups,
@@ -10630,10 +10783,12 @@ export function buildCheckAllClassesAuditReport(params: {
 
 /**
  * Applies the audited fixes for a SINGLE class after the Owner/Teacher previews and confirms:
+ * - Archives unheld pre-start sessions (e.g. Mon 30 Nov & Tue 1 Dec on Private Class with Henary) with status: 'Archived'.
+ * - Updates the class's Start Date and lessonSchedule map so Session #1 on the real Start Date is Unit 1 · 1A.
  * - Merges duplicate sessions into the richest kept session, re-pointing attendance, homework,
  *   classLessons, and lessonItems so ZERO attendance, homework, or quiz results are ever deleted.
- * - Re-orders sessions to canonical Empower order with single clean titles ("1A · Ask and answer personal questions").
- * - Cleans wrong "Done" flags on future sessions and migrates student completedLessonIds to `${classId}__${sessionId}`.
+ * - Re-orders sessions to canonical Empower order by what was really taught.
+ * - Cleans wrong "Done" flags on future sessions and student self-marked completedLessonIds.
  */
 export async function applyClassAuditFixes(params: {
   report: ClassAuditReport;
@@ -10646,6 +10801,7 @@ export async function applyClassAuditFixes(params: {
   users: UserProfile[];
   actor: { uid: string; email: string; role: UserRole };
 }): Promise<{
+  archivedPreStartSessions: number;
   mergedDuplicateSessions: number;
   updatedSessions: number;
   repointedAttendance: number;
@@ -10666,6 +10822,7 @@ export async function applyClassAuditFixes(params: {
 
   const nowIso = new Date().toISOString();
   const batch = writeBatch(db);
+  let archivedPreStartSessions = 0;
   let mergedDuplicateSessions = 0;
   let updatedSessions = 0;
   let repointedAttendance = 0;
@@ -10680,11 +10837,39 @@ export async function applyClassAuditFixes(params: {
     }
   }
 
+  // 0. Archive pre-start unheld sessions (hidden from students, kept for Owner history, never consumes a lesson)
+  const sessionMapById = new Map(sessions.map((s) => [s.id, s]));
+  for (const preRow of report.preStartSessionsToArchive) {
+    const preSess = sessionMapById.get(preRow.sessionId);
+    if (preSess) {
+      batch.set(
+        doc(db, 'sessions', preRow.sessionId),
+        stripUndefinedDeep({
+          ...preSess,
+          status: 'Archived' as const,
+          archivedAt: nowIso,
+          archivedBy: actor.uid,
+          archivedReason: `Before class start date (${report.effectiveStartDate || cohort.startDate}) with 0 attendance`,
+          updatedAt: nowIso,
+        }),
+        { merge: true }
+      );
+    } else {
+      batch.update(doc(db, 'sessions', preRow.sessionId), {
+        status: 'Archived',
+        archivedAt: nowIso,
+        archivedBy: actor.uid,
+        archivedReason: `Before class start date (${report.effectiveStartDate || cohort.startDate}) with 0 attendance`,
+        updatedAt: nowIso,
+      });
+    }
+    archivedPreStartSessions += 1;
+  }
+
   // 1. Re-point any attendance records from mergedSessionIds to keptSessionId (never delete attendance!)
   for (const att of attendance) {
     const targetKeptId = mergedToKept.get(att.sessionId);
     if (!targetKeptId) continue;
-    // Check if keptSessionId already has an attendance record for this student
     const existingForStudent = attendance.find(
       (a) => a.sessionId === targetKeptId && a.studentId === att.studentId
     );
@@ -10718,13 +10903,13 @@ export async function applyClassAuditFixes(params: {
     repointedHomework += 1;
   }
 
-  // 3. Update kept sessions with canonical Empower order, clean title, and status, and delete redundant duplicate session docs
-  const sessionMapById = new Map(sessions.map((s) => [s.id, s]));
+  // 3. Update kept sessions with canonical Empower order, clean title, and status, and close redundant duplicate session docs
   const dupGroupByKeptId = new Map(report.duplicateGroups.map((g) => [g.keptSession.id, g]));
   const sessionByLessonCode = new Map<
     string,
     { sessionId: string; sessionNumber: number; date: string; unitNumber: number; unitTitle: string }
   >();
+  const nextLessonSchedule: Record<string, string> = {};
 
   for (const row of report.previewRows) {
     const dupGroup = dupGroupByKeptId.get(row.keptSessionId);
@@ -10739,6 +10924,7 @@ export async function applyClassAuditFixes(params: {
         unitNumber: row.afterUnitNumber,
         unitTitle: row.afterUnitTitle,
       });
+      nextLessonSchedule[row.afterLessonCode] = row.date;
     }
 
     const updatedPayload = stripUndefinedDeep({
@@ -10754,6 +10940,7 @@ export async function applyClassAuditFixes(params: {
       studioLessonId:
         row.afterLessonCode !== 'Unassigned' ? row.afterLessonCode : baseSess.studioLessonId,
       sessionKind: (baseSess.sessionKind || 'lesson') as SessionKind,
+      practiceReleaseMode: baseSess.practiceReleaseMode === 'hidden' ? 'hidden' : 'open_now',
       status: row.afterStatus,
       updatedAt: nowIso,
     });
@@ -10782,6 +10969,23 @@ export async function applyClassAuditFixes(params: {
       mergedDuplicateSessions += 1;
     }
   }
+
+  // Update cohort startDate, lessonSchedule, and defaultReleaseMode ('open_now')
+  const effectiveStart =
+    report.effectiveStartDate || report.previewRows[0]?.date || cohort.startDate;
+  batch.set(
+    doc(db, 'classes', cohort.id),
+    stripUndefinedDeep({
+      ...cohort,
+      ...(effectiveStart ? { startDate: effectiveStart } : {}),
+      defaultReleaseMode: cohort.defaultReleaseMode === 'hidden' ? 'hidden' : 'open_now',
+      ...(Object.keys(nextLessonSchedule).length > 0
+        ? { lessonSchedule: nextLessonSchedule }
+        : {}),
+      updatedAt: nowIso,
+    }),
+    { merge: true }
+  );
 
   // 4. Re-link classLessons and lessonItems for this cohort so custom materials stay attached to their lessonCode & keptSessionId
   for (const cl of classLessons) {
@@ -10830,8 +11034,15 @@ export async function applyClassAuditFixes(params: {
           parseCanonicalLessonCode(li.lessonCode)?.lessonCode
         )
       : li.title;
+    const openReleaseDate = effectiveStart || mapped?.date || li.releaseDate;
 
-    if (nextSid !== li.sessionId || cleanTitle !== li.title || li.levelId !== cohort.levelId) {
+    if (
+      nextSid !== li.sessionId ||
+      cleanTitle !== li.title ||
+      li.levelId !== cohort.levelId ||
+      li.releaseDate !== openReleaseDate ||
+      !li.published
+    ) {
       batch.set(
         doc(db, 'lessonItems', li.id),
         stripUndefinedDeep({
@@ -10839,7 +11050,8 @@ export async function applyClassAuditFixes(params: {
           levelId: cohort.levelId,
           title: cleanTitle,
           sessionId: nextSid,
-          releaseDate: mapped?.date || li.releaseDate,
+          releaseDate: openReleaseDate,
+          published: true,
         }),
         { merge: true }
       );
@@ -10872,10 +11084,11 @@ export async function applyClassAuditFixes(params: {
     'class',
     cohort.id,
     cohort.name,
-    `Merged ${mergedDuplicateSessions} duplicate session(s), updated ${updatedSessions} session(s) to Empower order, re-pointed ${repointedAttendance} attendance & ${repointedHomework} homework record(s), cleaned ${cleanedStudentProfiles} student Done profile(s).`
+    `Archived ${archivedPreStartSessions} pre-start unheld session(s), merged ${mergedDuplicateSessions} duplicate session(s), updated ${updatedSessions} session(s) to Empower order (Start: ${effectiveStart}), re-pointed ${repointedAttendance} attendance & ${repointedHomework} homework record(s), cleaned ${cleanedStudentProfiles} student Done profile(s).`
   ).catch(() => undefined);
 
   return {
+    archivedPreStartSessions,
     mergedDuplicateSessions,
     updatedSessions,
     repointedAttendance,
@@ -11902,6 +12115,378 @@ export async function applyUnconfirmedDoneCleanup(params: {
     clearedStudentProfilesCount,
   };
 }
+
+// ==========================================
+// PRACTICE OPEN_NOW MIGRATION (Preview First, Apply After Confirmation)
+// ==========================================
+
+export interface PracticeOpenNowQuizMigrationRow {
+  quizId: string;
+  lessonCode: string;
+  title: string;
+  levelId: string;
+  levelLabel: string;
+  beforeDefaultMode: string;
+  beforeReleaseAt: string | null;
+  classOverrides: Array<{ classId: string; className: string; mode: string }>;
+  isOwnerDeliberateHidden: boolean;
+  afterMode: 'open_now' | 'hidden';
+}
+
+export interface PracticeOpenNowLevelSummary {
+  levelId: string;
+  levelLabel: string;
+  quizzesToOpenCount: number;
+  sessionsToOpenCount: number;
+  lessonItemsToOpenCount: number;
+}
+
+export interface PracticeOpenNowClassSummary {
+  classId: string;
+  className: string;
+  levelId: string;
+  levelLabel: string;
+  beforeDefaultReleaseMode: string;
+  scheduledSessionsCount: number;
+  quizClassOverridesCount: number;
+  futureLessonItemsCount: number;
+  wrongDec31DatesCount: number;
+  sampleLessonCodes: string[];
+  needsMigration: boolean;
+}
+
+export interface PracticeOpenNowMigrationReport {
+  totalQuizzesToOpen: number;
+  totalClassesToOpen: number;
+  totalSessionsToOpen: number;
+  totalLessonItemsToOpen: number;
+  totalWrongDec31Dates: number;
+  ownerDeliberateHiddenQuizzes: PracticeOpenNowQuizMigrationRow[];
+  quizRows: PracticeOpenNowQuizMigrationRow[];
+  levelSummaries: PracticeOpenNowLevelSummary[];
+  classSummaries: PracticeOpenNowClassSummary[];
+  sessionIdsToOpen: string[];
+  lessonItemIdsToOpen: Array<{ id: string; targetReleaseDate: string }>;
+  hasAnyChanges: boolean;
+}
+
+export function buildPracticeOpenNowMigrationReport(params: {
+  quizzes: Quiz[];
+  classes: ClassCohort[];
+  sessions: ClassSession[];
+  lessonItems: LessonItem[];
+  todayMmtIso?: string;
+}): PracticeOpenNowMigrationReport {
+  const {
+    quizzes,
+    classes,
+    sessions,
+    lessonItems,
+    todayMmtIso = getMyanmarTodayIso(),
+  } = params;
+
+  const classById = new Map<string, ClassCohort>(classes.map((c) => [c.id, c]));
+  const quizRows: PracticeOpenNowQuizMigrationRow[] = [];
+  const ownerDeliberateHiddenQuizzes: PracticeOpenNowQuizMigrationRow[] = [];
+  let totalWrongDec31Dates = 0;
+
+  const levelMap = new Map<string, PracticeOpenNowLevelSummary>();
+  const ensureLevelEntry = (rawLevelId: string): PracticeOpenNowLevelSummary => {
+    const norm = normalizeLevelId(rawLevelId || 'B1');
+    const existing = levelMap.get(norm);
+    if (existing) return existing;
+    const created: PracticeOpenNowLevelSummary = {
+      levelId: norm,
+      levelLabel: formatFullCanonicalLevelLabel(norm),
+      quizzesToOpenCount: 0,
+      sessionsToOpenCount: 0,
+      lessonItemsToOpenCount: 0,
+    };
+    levelMap.set(norm, created);
+    return created;
+  };
+
+  for (const q of quizzes) {
+    const beforeDefaultMode = q.defaultReleaseMode || 'open_now';
+    const beforeReleaseAt = q.releaseAt || null;
+    const hasFutureOrStaleReleaseAt = Boolean(
+      beforeReleaseAt && beforeReleaseAt.slice(0, 10) > todayMmtIso
+    );
+    if (beforeReleaseAt && beforeReleaseAt.includes('12-31')) {
+      totalWrongDec31Dates += 1;
+    }
+
+    const classOverrides: Array<{ classId: string; className: string; mode: string }> = [];
+    if (q.releaseModeByClass) {
+      for (const [cid, mode] of Object.entries(q.releaseModeByClass)) {
+        if (mode !== 'open_now') {
+          classOverrides.push({
+            classId: cid,
+            className: classById.get(cid)?.name || cid,
+            mode,
+          });
+        }
+      }
+    }
+
+    const isOwnerDeliberateHidden =
+      Boolean(q.editedByOwner) &&
+      (beforeDefaultMode === 'hidden' ||
+        classOverrides.some((o) => o.mode === 'hidden'));
+
+    const needsQuizMigration =
+      beforeDefaultMode !== 'open_now' ||
+      Boolean(beforeReleaseAt) ||
+      hasFutureOrStaleReleaseAt ||
+      classOverrides.length > 0 ||
+      q.published === false;
+
+    if (!needsQuizMigration) continue;
+
+    const row: PracticeOpenNowQuizMigrationRow = {
+      quizId: q.id,
+      lessonCode: q.lessonCode || extractCanonicalLessonCode(q.id || q.title) || q.id,
+      title: q.title,
+      levelId: normalizeLevelId(q.levelId || 'B1'),
+      levelLabel: formatFullCanonicalLevelLabel(q.levelId || 'B1'),
+      beforeDefaultMode,
+      beforeReleaseAt,
+      classOverrides,
+      isOwnerDeliberateHidden,
+      afterMode: isOwnerDeliberateHidden ? 'hidden' : 'open_now',
+    };
+
+    if (isOwnerDeliberateHidden) {
+      ownerDeliberateHiddenQuizzes.push(row);
+    } else {
+      quizRows.push(row);
+      ensureLevelEntry(q.levelId).quizzesToOpenCount += 1;
+    }
+  }
+
+  const sessionIdsToOpen: string[] = [];
+  const sessionsToOpenByClass = new Map<string, ClassSession[]>();
+  for (const s of sessions) {
+    if (s.status === 'Cancelled' || (s.status as string) === 'Archived') continue;
+    const mode = s.practiceReleaseMode;
+    if (!mode || mode !== 'open_now') {
+      sessionIdsToOpen.push(s.id);
+      const list = sessionsToOpenByClass.get(s.classId) || [];
+      list.push(s);
+      sessionsToOpenByClass.set(s.classId, list);
+      ensureLevelEntry(s.levelId).sessionsToOpenCount += 1;
+    }
+  }
+
+  const lessonItemIdsToOpen: Array<{ id: string; targetReleaseDate: string }> = [];
+  const lessonItemsByClass = new Map<string, LessonItem[]>();
+  for (const li of lessonItems) {
+    const isFutureRelease = Boolean(li.releaseDate && li.releaseDate.slice(0, 10) > todayMmtIso);
+    const isDec31 = Boolean(li.releaseDate && li.releaseDate.includes('12-31'));
+    if (isDec31) {
+      totalWrongDec31Dates += 1;
+    }
+    if (isFutureRelease || isDec31 || li.published === false) {
+      const parentCls = li.classId ? classById.get(li.classId) : undefined;
+      const targetDate = parentCls?.startDate || todayMmtIso;
+      lessonItemIdsToOpen.push({ id: li.id, targetReleaseDate: targetDate });
+      if (li.classId) {
+        const list = lessonItemsByClass.get(li.classId) || [];
+        list.push(li);
+        lessonItemsByClass.set(li.classId, list);
+      }
+      ensureLevelEntry(li.levelId).lessonItemsToOpenCount += 1;
+    }
+  }
+
+  const classSummaries: PracticeOpenNowClassSummary[] = [];
+  let totalClassesToOpen = 0;
+
+  for (const cohort of classes) {
+    if (isOrphanOrTestClass(cohort.id, cohort.name, cohort)) continue;
+    const clsSessionsToOpen = sessionsToOpenByClass.get(cohort.id) || [];
+    const clsLessonItemsToOpen = lessonItemsByClass.get(cohort.id) || [];
+    const quizOverridesCount = quizRows.filter((qr) =>
+      qr.classOverrides.some((co) => co.classId === cohort.id)
+    ).length;
+
+    let wrongDec31InSchedule = 0;
+    const futureScheduleCodes: string[] = [];
+    for (const [code, dateStr] of Object.entries(cohort.lessonSchedule || {})) {
+      if (dateStr.includes('12-31')) {
+        wrongDec31InSchedule += 1;
+        totalWrongDec31Dates += 1;
+      }
+      if (dateStr > todayMmtIso) {
+        futureScheduleCodes.push(`${code} (${dateStr})`);
+      }
+    }
+
+    const beforeDefaultReleaseMode = cohort.defaultReleaseMode || 'follow_schedule';
+    const classNeedsOpen =
+      beforeDefaultReleaseMode !== 'open_now' ||
+      clsSessionsToOpen.length > 0 ||
+      quizOverridesCount > 0 ||
+      clsLessonItemsToOpen.length > 0;
+
+    if (classNeedsOpen) {
+      totalClassesToOpen += 1;
+    }
+
+    const sampleCodes = Array.from(
+      new Set([
+        ...clsSessionsToOpen
+          .map((s) => s.lessonCode || extractCanonicalLessonCode(s.topic || s.lessonTitle))
+          .filter(Boolean),
+        ...futureScheduleCodes.slice(0, 6),
+      ])
+    ).slice(0, 8) as string[];
+
+    classSummaries.push({
+      classId: cohort.id,
+      className: cohort.name,
+      levelId: normalizeLevelId(cohort.levelId),
+      levelLabel: formatFullCanonicalLevelLabel(cohort.levelId),
+      beforeDefaultReleaseMode,
+      scheduledSessionsCount: clsSessionsToOpen.length,
+      quizClassOverridesCount: quizOverridesCount,
+      futureLessonItemsCount: clsLessonItemsToOpen.length,
+      wrongDec31DatesCount: wrongDec31InSchedule,
+      sampleLessonCodes: sampleCodes,
+      needsMigration: classNeedsOpen,
+    });
+  }
+
+  const levelSummaries = Array.from(levelMap.values()).sort((a, b) =>
+    a.levelId.localeCompare(b.levelId)
+  );
+
+  const hasAnyChanges =
+    quizRows.length > 0 ||
+    totalClassesToOpen > 0 ||
+    sessionIdsToOpen.length > 0 ||
+    lessonItemIdsToOpen.length > 0;
+
+  return {
+    totalQuizzesToOpen: quizRows.length,
+    totalClassesToOpen,
+    totalSessionsToOpen: sessionIdsToOpen.length,
+    totalLessonItemsToOpen: lessonItemIdsToOpen.length,
+    totalWrongDec31Dates,
+    ownerDeliberateHiddenQuizzes,
+    quizRows,
+    levelSummaries,
+    classSummaries,
+    sessionIdsToOpen,
+    lessonItemIdsToOpen,
+    hasAnyChanges,
+  };
+}
+
+export async function applyPracticeOpenNowMigration(params: {
+  report: PracticeOpenNowMigrationReport;
+  quizzes: Quiz[];
+  classes: ClassCohort[];
+  keepOwnerHidden?: boolean;
+  actor: { uid: string; email: string; role: UserRole };
+}): Promise<{
+  migratedQuizzesCount: number;
+  migratedClassesCount: number;
+  migratedSessionsCount: number;
+  migratedLessonItemsCount: number;
+}> {
+  const { report, quizzes, classes, keepOwnerHidden = true, actor } = params;
+  const nowIso = new Date().toISOString();
+  const quizById = new Map<string, Quiz>(quizzes.map((q) => [q.id, q]));
+  const classById = new Map<string, ClassCohort>(classes.map((c) => [c.id, c]));
+
+  const ops: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
+  let migratedQuizzesCount = 0;
+  let migratedClassesCount = 0;
+  let migratedSessionsCount = 0;
+  let migratedLessonItemsCount = 0;
+
+  const targetQuizRows = keepOwnerHidden
+    ? report.quizRows
+    : [...report.quizRows, ...report.ownerDeliberateHiddenQuizzes];
+
+  for (const row of targetQuizRows) {
+    const q = quizById.get(row.quizId);
+    if (!q) continue;
+    const cleanedOverrides: Record<string, 'follow_schedule' | 'open_now' | 'hidden'> = {};
+    for (const cid of Object.keys(q.releaseModeByClass || {})) {
+      cleanedOverrides[cid] = 'open_now';
+    }
+    ops.push((b) => {
+      b.update(doc(db, 'quizzes', q.id), {
+        defaultReleaseMode: 'open_now',
+        releaseModeByClass: cleanedOverrides,
+        releaseAt: deleteField(),
+        published: true,
+        updatedAt: nowIso,
+      });
+    });
+    migratedQuizzesCount += 1;
+  }
+
+  for (const cs of report.classSummaries) {
+    if (!cs.needsMigration) continue;
+    const cohort = classById.get(cs.classId);
+    if (!cohort) continue;
+    ops.push((b) => {
+      b.update(doc(db, 'classes', cohort.id), {
+        defaultReleaseMode: 'open_now',
+        updatedAt: nowIso,
+      });
+    });
+    migratedClassesCount += 1;
+  }
+
+  for (const sid of report.sessionIdsToOpen) {
+    ops.push((b) => {
+      b.update(doc(db, 'sessions', sid), {
+        practiceReleaseMode: 'open_now',
+        updatedAt: nowIso,
+      });
+    });
+    migratedSessionsCount += 1;
+  }
+
+  for (const liRow of report.lessonItemIdsToOpen) {
+    ops.push((b) => {
+      b.update(doc(db, 'lessonItems', liRow.id), {
+        releaseDate: liRow.targetReleaseDate,
+        published: true,
+      });
+    });
+    migratedLessonItemsCount += 1;
+  }
+
+  const CHUNK_SIZE = 350;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    chunk.forEach((fn) => fn(batch));
+    await batch.commit();
+  }
+
+  await writeAuditLog(
+    actor,
+    'PRACTICE_OPEN_NOW_MIGRATION_APPLIED',
+    'quizzes',
+    'all_practice_sets',
+    'Practice Release Mode -> open_now',
+    `Opened ${migratedQuizzesCount} practice set(s), ${migratedClassesCount} class default(s), ${migratedSessionsCount} session(s), and ${migratedLessonItemsCount} lesson item(s) to open_now. Student attempts, scores, and results untouched.`
+  ).catch(() => undefined);
+
+  return {
+    migratedQuizzesCount,
+    migratedClassesCount,
+    migratedSessionsCount,
+    migratedLessonItemsCount,
+  };
+}
+
 
 
 

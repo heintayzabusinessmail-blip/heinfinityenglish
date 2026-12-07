@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -9,6 +10,7 @@ import {
   Loader2,
   ShieldCheck,
   Sparkles,
+  Unlock,
   X,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -20,18 +22,23 @@ import {
   ContentLessonDoc,
   HomeworkAssignment,
   LessonItem,
+  Quiz,
   UserProfile,
   UserRole,
 } from '../types/hq';
 import {
   applyClassAuditFixes,
+  applyPracticeOpenNowMigration,
   applyUnconfirmedDoneCleanup,
   buildCheckAllClassesAuditReport,
+  buildPracticeOpenNowMigrationReport,
   buildUnconfirmedDoneCleanupReport,
   ClassAuditReport,
+  PracticeOpenNowMigrationReport,
   UnconfirmedDoneCleanupReport,
 } from '../services/firestoreService';
 import { ensureEmpowerStructureLoaded } from '../utils/levelTemplateEngine';
+import { formatFullCanonicalLevelLabel } from '../utils/sessionLessonResolver';
 
 interface CheckAllClassesModalProps {
   open: boolean;
@@ -43,6 +50,7 @@ interface CheckAllClassesModalProps {
   lessonItems: LessonItem[];
   classLessons: ClassLessonDoc[];
   contentLessons?: ContentLessonDoc[];
+  quizzes?: Quiz[];
   users: UserProfile[];
   actor: { uid: string; email: string; role: UserRole };
   initialClassId?: string;
@@ -59,6 +67,7 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
   lessonItems,
   classLessons,
   contentLessons,
+  quizzes = [],
   users,
   actor,
   initialClassId,
@@ -74,6 +83,14 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
   const [confirmingUnconfirmedDone, setConfirmingUnconfirmedDone] = useState(false);
   const [applyingUnconfirmedDone, setApplyingUnconfirmedDone] = useState(false);
   const [unconfirmedDoneAppliedMsg, setUnconfirmedDoneAppliedMsg] = useState<string | null>(null);
+
+  const [showPracticeMigrationDetails, setShowPracticeMigrationDetails] = useState(false);
+  const [keepOwnerHiddenSets, setKeepOwnerHiddenSets] = useState(true);
+  const [confirmingPracticeMigration, setConfirmingPracticeMigration] = useState(false);
+  const [applyingPracticeMigration, setApplyingPracticeMigration] = useState(false);
+  const [practiceMigrationAppliedMsg, setPracticeMigrationAppliedMsg] = useState<string | null>(
+    null
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -131,6 +148,31 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
     });
   }, [open, classes, sessions, users]);
 
+  const practiceMigrationReport = useMemo<PracticeOpenNowMigrationReport>(() => {
+    if (!open) {
+      return {
+        totalQuizzesToOpen: 0,
+        totalClassesToOpen: 0,
+        totalSessionsToOpen: 0,
+        totalLessonItemsToOpen: 0,
+        totalWrongDec31Dates: 0,
+        ownerDeliberateHiddenQuizzes: [],
+        quizRows: [],
+        levelSummaries: [],
+        classSummaries: [],
+        sessionIdsToOpen: [],
+        lessonItemIdsToOpen: [],
+        hasAnyChanges: false,
+      };
+    }
+    return buildPracticeOpenNowMigrationReport({
+      quizzes,
+      classes,
+      sessions,
+      lessonItems,
+    });
+  }, [open, quizzes, classes, sessions, lessonItems]);
+
   useEffect(() => {
     if (!open || reports.length === 0) return;
     if (initialClassId && reports.some((r) => r.classId === initialClassId)) {
@@ -145,6 +187,10 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
 
   if (!open) return null;
 
+  const totalPreStartSessions = reports.reduce(
+    (sum, r) => sum + r.preStartSessionsToArchive.length,
+    0
+  );
   const totalDuplicateSessions = reports.reduce(
     (sum, r) => sum + r.duplicateExtraSessionsCount,
     0
@@ -173,7 +219,7 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
         users,
         actor,
       });
-      const summary = `Merged ${res.mergedDuplicateSessions} duplicate session(s), updated ${res.updatedSessions} session(s) in Empower order, preserved ${res.repointedAttendance} attendance & ${res.repointedHomework} homework record(s), and cleaned ${res.cleanedStudentProfiles} student Done profile(s).`;
+      const summary = `Archived ${res.archivedPreStartSessions} pre-start unheld session(s), merged ${res.mergedDuplicateSessions} duplicate session(s), updated ${res.updatedSessions} session(s) in Empower order (starting from Unit 1 · 1A on ${report.effectiveStartDate || cohort.startDate}), preserved ${res.repointedAttendance} attendance & ${res.repointedHomework} homework record(s), and cleaned ${res.cleanedStudentProfiles} student Done profile(s).`;
       setAppliedSummaryByClass((prev) => ({
         ...prev,
         [report.classId]: summary,
@@ -201,12 +247,15 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
               <span>{t('classAudit.badge', 'All Classes Session & Order Audit')}</span>
             </div>
             <h2 className="text-lg sm:text-xl font-bold text-[#1F1A1C] dark:text-white">
-              {t('classAudit.title', 'Check All Classes: Duplicates, Empower Order & Done Status')}
+              {t(
+                'classAudit.title',
+                'Check All Classes: Start Date, Empower Order, Duplicates & Open Practice'
+              )}
             </h2>
             <p className="text-xs text-[#6E6468] dark:text-[#A89CA0] max-w-3xl">
               {t(
                 'classAudit.subtitle',
-                'Scans every class for duplicate sessions (same date + time or same date + lesson code), Empower 1A→1B→1C→1D order mismatches, missing lessons, and wrong future "Done" flags. Preview each class and confirm before applying.'
+                'Scans every class for pre-start unheld sessions before the real Start Date, duplicate sessions, Empower 1A→1B→1C→1D order mismatches (progressing only by taught lessons), wrong future Done flags, and scheduled/locked practice sets. Preview each change and confirm before applying.'
               )}
             </p>
           </div>
@@ -225,6 +274,16 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-bold text-[#1F1A1C] dark:text-white">
               {reports.length} {t('classAudit.classesScanned', 'classes scanned')}:
+            </span>
+            <span
+              className={`px-2.5 py-1 rounded-md font-bold ${
+                totalPreStartSessions > 0
+                  ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
+                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+              }`}
+            >
+              {totalPreStartSessions}{' '}
+              {t('classAudit.preStartSessions', 'pre-start unheld sessions')}
             </span>
             <span
               className={`px-2.5 py-1 rounded-md font-bold ${
@@ -275,8 +334,238 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
           </label>
         </div>
 
-        {/* Body: List of Classes */}
+        {/* Body: List of Classes & Migrations */}
         <div className="p-4 sm:p-6 overflow-y-auto space-y-4 flex-1">
+          {/* Practice Open-Now Migration Card (Preview First, Apply After Confirmation) */}
+          {(practiceMigrationReport.hasAnyChanges || practiceMigrationAppliedMsg) && (
+            <div className="p-4 rounded-xl border border-[#8A1F31]/40 bg-[#FFF8F5] dark:bg-[#221A1D] space-y-3 text-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 max-w-3xl">
+                  <div className="font-bold text-sm text-[#8A1F31] dark:text-[#FF8FA3] flex items-center gap-1.5">
+                    <Unlock className="w-4 h-4" />
+                    <span>
+                      {t(
+                        'practice.openNowMigrationTitle',
+                        'Practice Release Migration: Open All Practice Sets Now (No Pending / Locked Sets)'
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-[#5C5256] dark:text-[#D5CBD0]">
+                    {t(
+                      'practice.openNowMigrationDesc',
+                      'Lists all practice sets, sessions, and class overrides that still have practiceReleaseMode = follow_schedule / follow_session_date or future release dates (including wrong 31 Dec dates), and sets them all to open_now. Student attempts, scores, and results are never touched.'
+                    )}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <span className="px-2 py-0.5 rounded bg-white dark:bg-black/30 border border-[#E8DFD5] dark:border-white/10 font-bold">
+                      {practiceMigrationReport.totalQuizzesToOpen} practice set(s) to set open_now
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-white dark:bg-black/30 border border-[#E8DFD5] dark:border-white/10 font-bold">
+                      {practiceMigrationReport.totalClassesToOpen} class default(s) to set open_now
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-white dark:bg-black/30 border border-[#E8DFD5] dark:border-white/10 font-bold">
+                      {practiceMigrationReport.totalSessionsToOpen} session(s) to set open_now
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-white dark:bg-black/30 border border-[#E8DFD5] dark:border-white/10 font-bold">
+                      {practiceMigrationReport.totalLessonItemsToOpen} future release date(s) to clear
+                    </span>
+                    {practiceMigrationReport.totalWrongDec31Dates > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 font-bold">
+                        {practiceMigrationReport.totalWrongDec31Dates} wrong 31 Dec date(s) found
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowPracticeMigrationDetails((prev) => !prev)}
+                    className="hq-btn-secondary text-xs px-3 min-h-[36px]"
+                  >
+                    <span>
+                      {showPracticeMigrationDetails ? 'Hide preview counts' : 'Preview counts by class & level'}
+                    </span>
+                    {showPracticeMigrationDetails ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+
+                  {practiceMigrationReport.hasAnyChanges && !confirmingPracticeMigration && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPracticeMigrationDetails(true);
+                        setConfirmingPracticeMigration(true);
+                      }}
+                      className="hq-btn-primary text-xs px-3.5 min-h-[36px]"
+                    >
+                      <Unlock className="w-3.5 h-3.5" />
+                      <span>
+                        {t('practice.setAllOpenNowBtn', 'Set all practice sets to Open Now')}
+                      </span>
+                    </button>
+                  )}
+
+                  {confirmingPracticeMigration && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={applyingPracticeMigration}
+                        onClick={() => setConfirmingPracticeMigration(false)}
+                        className="hq-btn-secondary text-xs px-3 min-h-[34px]"
+                      >
+                        {t('common.cancel', 'Cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={applyingPracticeMigration}
+                        onClick={async () => {
+                          setApplyingPracticeMigration(true);
+                          try {
+                            const res = await applyPracticeOpenNowMigration({
+                              report: practiceMigrationReport,
+                              quizzes,
+                              classes,
+                              keepOwnerHidden: keepOwnerHiddenSets,
+                              actor,
+                            });
+                            const msg = `Migrated ${res.migratedQuizzesCount} practice set(s), ${res.migratedClassesCount} class default(s), ${res.migratedSessionsCount} session(s), and cleared ${res.migratedLessonItemsCount} future release date(s) to open_now. All student attempts and scores were kept untouched.`;
+                            setPracticeMigrationAppliedMsg(msg);
+                            setConfirmingPracticeMigration(false);
+                            onToast?.(msg);
+                          } catch (err) {
+                            onToast?.(
+                              err instanceof Error
+                                ? err.message
+                                : 'Failed to apply practice open_now migration'
+                            );
+                          } finally {
+                            setApplyingPracticeMigration(false);
+                          }
+                        }}
+                        className="hq-btn-primary text-xs px-3.5 min-h-[34px]"
+                      >
+                        {applyingPracticeMigration ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>{t('practice.confirmOpenNowYes', 'Confirm & Open All Now')}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {practiceMigrationAppliedMsg && (
+                <div className="p-2.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 font-semibold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{practiceMigrationAppliedMsg}</span>
+                </div>
+              )}
+
+              {showPracticeMigrationDetails && (
+                <div className="space-y-3 pt-2 border-t border-[#E8DFD5] dark:border-white/10">
+                  {/* Counts per Class */}
+                  <div className="space-y-1.5">
+                    <div className="font-bold text-[#1F1A1C] dark:text-white">
+                      Counts per Class ({practiceMigrationReport.classSummaries.length} active class(es)):
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {practiceMigrationReport.classSummaries.map((cs) => (
+                        <div
+                          key={cs.classId}
+                          className="p-2.5 rounded-lg bg-white dark:bg-[#181517] border border-[#E8DFD5] dark:border-[#2E272A] space-y-1"
+                        >
+                          <div className="font-bold text-[#1F1A1C] dark:text-white flex items-center justify-between gap-2">
+                            <span>{cs.className}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-[#FFF2EC] dark:bg-white/10 text-[#8A1F31] dark:text-[#FF8FA3] text-[10px]">
+                              {cs.levelLabel}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#5C5256] dark:text-[#D5CBD0]">
+                            Default mode: <code className="font-mono font-bold">{cs.beforeDefaultReleaseMode}</code> →{' '}
+                            <code className="font-mono font-bold text-emerald-700 dark:text-emerald-400">open_now</code>
+                          </div>
+                          <div className="text-[11px] text-[#5C5256] dark:text-[#D5CBD0]">
+                            {cs.scheduledSessionsCount} scheduled session mode(s) ·{' '}
+                            {cs.futureLessonItemsCount} future release item(s)
+                            {cs.wrongDec31DatesCount > 0
+                              ? ` · ${cs.wrongDec31DatesCount} wrong 31 Dec date(s)`
+                              : ''}
+                          </div>
+                          {cs.sampleLessonCodes.length > 0 && (
+                            <div className="text-[10px] font-mono text-[#6E6468] dark:text-neutral-400 truncate">
+                              Lessons: {cs.sampleLessonCodes.join(', ')}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Counts per Level */}
+                  {practiceMigrationReport.levelSummaries.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="font-bold text-[#1F1A1C] dark:text-white">
+                        Counts per Official Level:
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {practiceMigrationReport.levelSummaries.map((ls) => (
+                          <div
+                            key={ls.levelId}
+                            className="p-2 rounded-lg bg-white dark:bg-[#181517] border border-[#E8DFD5] dark:border-[#2E272A] flex items-center justify-between gap-2"
+                          >
+                            <span className="font-semibold text-[#1F1A1C] dark:text-white">
+                              {ls.levelLabel}
+                            </span>
+                            <span className="text-[11px] text-[#5C5256] dark:text-[#D5CBD0]">
+                              {ls.quizzesToOpenCount} set(s) · {ls.sessionsToOpenCount} session(s) ·{' '}
+                              {ls.lessonItemsToOpenCount} item(s)
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Owner-deliberate hidden sets */}
+                  {practiceMigrationReport.ownerDeliberateHiddenQuizzes.length > 0 && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-amber-950 dark:text-amber-200">
+                          Sets explicitly set to &ldquo;Hidden&rdquo; by Owner ({practiceMigrationReport.ownerDeliberateHiddenQuizzes.length}):
+                        </span>
+                        <label className="inline-flex items-center gap-1.5 font-semibold text-amber-950 dark:text-amber-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={keepOwnerHiddenSets}
+                            onChange={(e) => setKeepOwnerHiddenSets(e.target.checked)}
+                            className="rounded border-amber-400 text-[#8A1F31]"
+                          />
+                          <span>Keep owner-hidden sets hidden</span>
+                        </label>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {practiceMigrationReport.ownerDeliberateHiddenQuizzes.map((hq) => (
+                          <span
+                            key={hq.quizId}
+                            className="px-2 py-0.5 rounded bg-white dark:bg-black/30 font-mono text-[11px]"
+                          >
+                            {hq.lessonCode} · {hq.title}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {classesNeedingFixCount === 0 && (
             <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 flex items-center gap-3 text-emerald-900 dark:text-emerald-200 text-sm">
               <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
@@ -284,7 +573,7 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
                 <p className="font-bold">
                   {t(
                     'classAudit.allCleanTitle',
-                    'Every class is in clean Empower order with zero duplicate sessions and zero future Done flags.'
+                    'Every class is in clean Empower order starting from Unit 1 · 1A on its real start date, with zero duplicate sessions and zero future Done flags.'
                   )}
                 </p>
                 <p className="text-xs opacity-80">
@@ -388,7 +677,7 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
                     className="p-2.5 rounded-lg bg-white dark:bg-[#181517] border border-rose-200/80 dark:border-rose-900/50 space-y-0.5"
                   >
                     <div className="font-bold text-[#1F1A1C] dark:text-white">
-                      {clsRow.className} (Level {clsRow.levelId})
+                      {clsRow.className} ({formatFullCanonicalLevelLabel(clsRow.levelId)})
                     </div>
                     <div className="text-[11px] text-[#5C5256] dark:text-[#D5CBD0]">
                       {clsRow.teacherConfirmedCompletedCount} teacher-confirmed Completed ·{' '}
@@ -446,16 +735,37 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
                           {report.className}
                         </span>
                         <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-[#8A1F31] text-white">
-                          Level {report.levelId}
+                          {formatFullCanonicalLevelLabel(report.levelId)}
                         </span>
                         <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[#F4ECE4] dark:bg-white/10 text-[#5C5256] dark:text-neutral-300">
                           {report.rawSessionCount !== report.cleanSessionCount
                             ? `${report.rawSessionCount} → ${report.cleanSessionCount} sessions`
                             : `${report.cleanSessionCount} sessions`}
                         </span>
+                        {(report.effectiveStartDate || report.currentStartDate) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-[#FAF5F4] dark:bg-white/10 text-[#1F1A1C] dark:text-neutral-200 border border-[#E8DFD5] dark:border-white/10">
+                            <Calendar className="w-3 h-3 text-[#8A1F31]" />
+                            {report.startDateNeedsUpdate
+                              ? `Start Date: ${report.currentStartDate || 'unset'} → ${report.effectiveStartDate}`
+                              : `Start Date: ${report.effectiveStartDate || report.currentStartDate}`}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs">
+                        {report.preStartSessionsToArchive.length > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 font-semibold">
+                            <AlertTriangle className="w-3 h-3" />
+                            {report.preStartSessionsToArchive.length} pre-start unheld session(s) to archive (
+                            {report.preStartSessionsToArchive.map((s) => s.date).join(', ')})
+                          </span>
+                        )}
+                        {report.untaughtPastSessionsSkippedCount > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 font-semibold">
+                            <Sparkles className="w-3 h-3" />
+                            {report.untaughtPastSessionsSkippedCount} untaught past session(s) did not consume a lesson
+                          </span>
+                        )}
                         {report.duplicateExtraSessionsCount > 0 && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 font-semibold">
                             <AlertTriangle className="w-3 h-3" />
@@ -528,10 +838,10 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
                   <div className="px-4 py-3 bg-[#FFF2EC] dark:bg-[#2A1D21] border-t border-b border-[#8A1F31]/30 flex flex-wrap items-center justify-between gap-3">
                     <div className="text-xs text-[#1F1A1C] dark:text-white space-y-0.5 max-w-3xl">
                       <p className="font-bold text-[#8A1F31] dark:text-[#E0596F]">
-                        Confirm applying fixes to {report.className} ({report.levelId})?
+                        Confirm applying fixes to {report.className} ({formatFullCanonicalLevelLabel(report.levelId)})?
                       </p>
                       <p className="text-[#5C5256] dark:text-neutral-300">
-                        This will keep the session with attendance, teacher notes, custom materials, or Zoom link when merging duplicates, set lessons to canonical Empower order (1A, 1B, 1C, 1D…), and remove wrong future &ldquo;Done&rdquo; flags. Attendance, homework, and quiz results are never deleted.
+                        This will archive {report.preStartSessionsToArchive.length} unheld pre-start session(s) before {report.effectiveStartDate || report.currentStartDate}, start Session #1 from Unit 1 · 1A on the real first day, keep attendance/teacher notes/custom materials when merging duplicates, and remove wrong future &ldquo;Done&rdquo; flags. Attendance, homework, and quiz results are never deleted.
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -575,6 +885,36 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
                 {/* Expanded Preview Section */}
                 {isExpanded && (
                   <div className="p-4 border-t border-[#E8DFD5] dark:border-[#2E272A] space-y-4 bg-white dark:bg-[#161315]">
+                    {/* Pre-start unheld sessions to archive detail */}
+                    {report.preStartSessionsToArchive.length > 0 && (
+                      <div className="p-3 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 space-y-2">
+                        <p className="text-xs font-bold text-amber-950 dark:text-amber-200">
+                          Pre-Start Unheld Sessions to Archive ({report.preStartSessionsToArchive.length} session(s) before Start Date {report.effectiveStartDate} — 0 attendance, not taught):
+                        </p>
+                        <div className="space-y-1.5">
+                          {report.preStartSessionsToArchive.map((pre) => (
+                            <div
+                              key={pre.sessionId}
+                              className="text-xs text-amber-900 dark:text-amber-200/90 flex flex-wrap items-center gap-2 bg-white/80 dark:bg-black/20 px-2.5 py-1.5 rounded border border-amber-200/60 dark:border-amber-800/40"
+                            >
+                              <span className="font-mono font-bold">
+                                {pre.date} ({pre.startTimeMmt} MMT)
+                              </span>
+                              <span>·</span>
+                              <span>
+                                {pre.lessonCode ? `${pre.lessonCode} · ` : ''}
+                                {pre.title}
+                              </span>
+                              <span>·</span>
+                              <span className="font-semibold text-[#8A1F31] dark:text-[#FF8FA3]">
+                                → Archive (hidden from students, kept in Owner history, does not consume a lesson)
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {/* Duplicate groups detail */}
                     {report.duplicateGroups.length > 0 && (
                       <div className="p-3 rounded-lg bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 space-y-2">
@@ -596,7 +936,7 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
                               </span>
                               <span>·</span>
                               <span>
-                                Merging & removing duplicate ID(s):{' '}
+                                Merging & closing duplicate ID(s):{' '}
                                 <code className="font-mono">
                                   {grp.mergedSessions.map((m) => m.id).join(', ')}
                                 </code>
@@ -718,7 +1058,7 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
                                       </span>
                                     </div>
                                     <div className="text-[11px] text-[#6E6468] dark:text-neutral-400 mt-0.5">
-                                      Unit {row.afterUnitNumber} · {row.afterUnitTitle} · Status:{' '}
+                                      {row.afterUnitTitle} · Status:{' '}
                                       <span className="font-semibold">{row.afterStatus}</span>
                                     </div>
                                   </td>

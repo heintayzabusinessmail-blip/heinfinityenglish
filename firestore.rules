@@ -108,7 +108,10 @@ service cloud.firestore {
     function isVisibleNow(data) {
       return !('visibleFrom' in data)
         || data.visibleFrom == null
-        || (data.visibleFrom is timestamp && data.visibleFrom <= request.time);
+        || (data.visibleFrom is timestamp && data.visibleFrom <= request.time)
+        || ('practiceKind' in data && data.practiceKind in ['lesson_practice', 'unit_review'])
+        || ('starterBank' in data && data.starterBank == true)
+        || ('type' in data && data.type in ['Quiz', 'Practice website', 'Slides']);
     }
 
     function isAssignedToStudent(data) {
@@ -212,7 +215,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'code', 'name', 'order', 'unitCount', 'published'])
         && data.keys().hasOnly(['id', 'code', 'name', 'description', 'order', 'unitCount', 'published'])
         && isValidId(data.id)
-        && isValidString(data.code, 1, 16)
+        && isValidString(data.code, 1, 80)
         && isValidString(data.name, 1, 120)
         && isOptionalString(data, 'description', 600)
         && data.order is number
@@ -253,7 +256,7 @@ service cloud.firestore {
           'scheduleTimeMmt', 'createdInTimeZone', 'durationMinutes', 'startDate', 'endDate',
           'durationPreset', 'lessonPlanMode', 'classLessonMode', 'notifyStudentsOnLessonUpdate', 'selectedLessonCodes',
           'meetingUrl', 'joinCode', 'joinCodeActive', 'joinCodeExpiresAt',
-          'lessonNotes', 'defaultReleaseMode', 'defaultSpeakingMode',
+          'lessonNotes', 'defaultReleaseMode', 'defaultSpeakingMode', 'practiceLockUntil',
           'includeOptionalLessons', 'linkedPracticeSetIds', 'lessonSchedule',
           'skippedDates', 'templateAppliedAt', 'status', 'published', 'createdAt', 'updatedAt'
         ])
@@ -295,6 +298,7 @@ service cloud.firestore {
         && isOptionalString(data, 'lessonNotes', 3000)
         && (!('defaultReleaseMode' in data) || data.defaultReleaseMode in ['follow_schedule', 'open_now', 'hidden'])
         && (!('defaultSpeakingMode' in data) || data.defaultSpeakingMode in ['optional', 'required', 'hidden'])
+        && isOptionalString(data, 'practiceLockUntil', 40)
         && isOptionalBool(data, 'includeOptionalLessons')
         && (!('linkedPracticeSetIds' in data) || isBoundedStringList(data.linkedPracticeSetIds, 150))
         && (!('lessonSchedule' in data) || data.lessonSchedule is map)
@@ -476,11 +480,12 @@ service cloud.firestore {
           'guardianIds', 'date', 'startTimeMmt', 'endTimeMmt',
           'startAtUtc', 'endAtUtc', 'createdInTimeZone', 'durationHours',
           'topic', 'lessonCode', 'lessonLevelId', 'lessonTitle', 'practiceSetId',
-          'studioLessonId', 'sessionKind', 'practiceReleaseMode',
+          'studioLessonId', 'sessionKind', 'practiceReleaseMode', 'practiceLockUntil',
           'unitNumber', 'sessionNumber', 'isMakeup', 'isExtraOrMakeup',
           'meetingUrl', 'lessonNotes', 'manuallyAssigned', 'attendanceConfirmed',
           'status', 'completedBy', 'completedByName', 'completedByRole',
-          'completedAt', 'completedEarlyConfirmed', 'statusHistory', 'updatedAt'
+          'completedAt', 'completedEarlyConfirmed', 'statusHistory',
+          'archivedAt', 'archivedBy', 'archivedReason', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.classId)
@@ -504,6 +509,7 @@ service cloud.firestore {
         && isOptionalString(data, 'studioLessonId', 120)
         && (!('sessionKind' in data) || data.sessionKind in ['lesson', 'studio_lesson', 'custom_topic', 'review_conversation', 'review', 'makeup', 'extra'])
         && (!('practiceReleaseMode' in data) || data.practiceReleaseMode in ['follow_schedule', 'follow_session_date', 'open_now', 'hidden'])
+        && isOptionalString(data, 'practiceLockUntil', 40)
         && isOptionalNumber(data, 'unitNumber')
         && isOptionalNumber(data, 'sessionNumber')
         && isOptionalBool(data, 'isMakeup')
@@ -518,8 +524,11 @@ service cloud.firestore {
         && isOptionalString(data, 'completedAt', 40)
         && isOptionalBool(data, 'completedEarlyConfirmed')
         && (!('statusHistory' in data) || (data.statusHistory is list && data.statusHistory.size() <= 50))
+        && isOptionalString(data, 'archivedAt', 40)
+        && isOptionalString(data, 'archivedBy', 128)
+        && isOptionalString(data, 'archivedReason', 300)
         && isOptionalString(data, 'updatedAt', 40)
-        && data.status in ['Scheduled', 'Live', 'Completed', 'Missed', 'Not marked', 'Cancelled'];
+        && data.status in ['Scheduled', 'Live', 'Completed', 'Missed', 'Not marked', 'Cancelled', 'Archived'];
     }
 
     function isValidAttendance(data) {
@@ -898,6 +907,7 @@ service cloud.firestore {
           'passingScorePct', 'showAnswersMode', 'autoReleaseAiScores', 'countsTowardGrade',
           'resultsReleased', 'versionLabel', 'authorName', 'status', 'teacherIds',
           'lessonCode', 'practiceCode', 'practiceKind', 'starterBank', 'editedByOwner', 'releaseModeByClass',
+          'practiceLockUntil', 'practiceLockByClass',
           'speakingMode', 'speakingModeByClass',
           'published', 'createdBy', 'createdAt', 'updatedAt'
         ])
@@ -940,6 +950,8 @@ service cloud.firestore {
         && isOptionalBool(data, 'starterBank')
         && isOptionalBool(data, 'editedByOwner')
         && (!('releaseModeByClass' in data) || data.releaseModeByClass is map)
+        && isOptionalString(data, 'practiceLockUntil', 40)
+        && (!('practiceLockByClass' in data) || data.practiceLockByClass is map)
         && (!('speakingMode' in data) || data.speakingMode in ['optional', 'required', 'hidden'])
         && (!('speakingModeByClass' in data) || data.speakingModeByClass is map)
         && data.published is bool
@@ -1997,6 +2009,7 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'lessonNotes', 'studentIds', 'guardianIds', 'enrolledCount',
             'startDate', 'endDate', 'durationPreset', 'lessonPlanMode', 'classLessonMode',
+            'defaultReleaseMode', 'practiceLockUntil',
             'notifyStudentsOnLessonUpdate', 'selectedLessonCodes',
             'linkedPracticeSetIds', 'lessonSchedule', 'skippedDates', 'topics', 'updatedAt'
           ])
@@ -2342,8 +2355,9 @@ service cloud.firestore {
             'completedEarlyConfirmed', 'statusHistory',
             'date', 'startTimeMmt', 'endTimeMmt', 'startAtUtc', 'endAtUtc', 'durationHours',
             'lessonCode', 'lessonLevelId', 'lessonTitle', 'practiceSetId',
-            'studioLessonId', 'sessionKind', 'practiceReleaseMode', 'studentIds',
-            'unitNumber', 'sessionNumber', 'manuallyAssigned', 'updatedAt'
+            'studioLessonId', 'sessionKind', 'practiceReleaseMode', 'practiceLockUntil', 'studentIds',
+            'unitNumber', 'sessionNumber', 'manuallyAssigned',
+            'archivedAt', 'archivedBy', 'archivedReason', 'updatedAt'
           ])
           && (
             incoming().status != 'Completed'

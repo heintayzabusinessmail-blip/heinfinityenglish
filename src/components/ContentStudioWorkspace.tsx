@@ -85,6 +85,7 @@ import {
   ContentStudioHelpDrawer,
 } from './ContentImportExportModals';
 import { StarterBankStudioPanel } from './StarterBankStudioPanel';
+import { CANONICAL_LEVEL_FILTER_OPTIONS, isSameLevel } from '../utils/sessionLessonResolver';
 
 type SelectedStudioItem =
   | { kind: 'lesson'; id: string }
@@ -644,7 +645,7 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
     if (typeFilter === 'assessment') return [];
     const q = searchQuery.trim().toLowerCase();
     return normalizedContentLessons.filter((l) => {
-      if (levelFilter !== 'all' && l.levelId !== levelFilter) return false;
+      if (levelFilter !== 'all' && !isSameLevel(l.levelId, levelFilter)) return false;
       if (unitFilter !== 'all' && String(l.unitNumber) !== unitFilter) return false;
       if (skillFilter !== 'all' && l.skill !== skillFilter) return false;
       if (statusFilter !== 'all' && l.status !== statusFilter) return false;
@@ -661,7 +662,7 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
     if (typeFilter === 'lesson') return [];
     const q = searchQuery.trim().toLowerCase();
     return assessments.filter((a) => {
-      if (levelFilter !== 'all' && a.levelId !== levelFilter) return false;
+      if (levelFilter !== 'all' && !isSameLevel(a.levelId, levelFilter)) return false;
       if (unitFilter !== 'all' && String(a.unitNumber) !== unitFilter) return false;
       if (skillFilter !== 'all' && a.skill !== skillFilter) return false;
       if (statusFilter !== 'all' && a.status !== statusFilter) return false;
@@ -678,9 +679,9 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
   const treeHierarchy = useMemo(() => {
     const levelList: Level[] = canonicalLevels;
     return levelList
-      .filter((lvl) => levelFilter === 'all' || lvl.id === levelFilter)
+      .filter((lvl) => levelFilter === 'all' || isSameLevel(lvl.id, levelFilter))
       .map((lvl) => {
-        const lvlCourses = courses.filter((c) => c.levelId === lvl.id);
+        const lvlCourses = courses.filter((c) => isSameLevel(c.levelId, lvl.id));
         const effectiveCourses: Course[] =
           lvlCourses.length > 0
             ? lvlCourses
@@ -699,14 +700,14 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
 
         const courseNodes = effectiveCourses.map((course) => {
           const courseLessons = filteredLessons.filter(
-            (l) => l.levelId === lvl.id && (l.courseId === course.id || lvlCourses.length <= 1)
+            (l) => isSameLevel(l.levelId, lvl.id) && (l.courseId === course.id || lvlCourses.length <= 1)
           );
           const courseAssessments = filteredAssessments.filter(
-            (a) => a.levelId === lvl.id && (a.courseId === course.id || lvlCourses.length <= 1)
+            (a) => isSameLevel(a.levelId, lvl.id) && (a.courseId === course.id || lvlCourses.length <= 1)
           );
           const courseQuizzes = quizzes.filter(
             (qz) =>
-              qz.levelId === lvl.id &&
+              isSameLevel(qz.levelId, lvl.id) &&
               (unitFilter === 'all' || String(qz.unitNumber) === unitFilter) &&
               (!searchQuery.trim() ||
                 qz.title.toLowerCase().includes(searchQuery.trim().toLowerCase()))
@@ -1844,13 +1845,12 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
           <select
             value={levelFilter}
             onChange={(e) => setLevelFilter(e.target.value)}
-            className="hq-input text-xs w-auto min-w-[132px]"
+            className="hq-input text-xs w-auto min-w-[164px]"
             aria-label="Filter by level"
           >
-            <option value="all">All levels</option>
-            {canonicalLevels.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.id} — {l.name}
+            {CANONICAL_LEVEL_FILTER_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value === 'ALL' ? 'all' : opt.value}>
+                {opt.fullLabel}
               </option>
             ))}
           </select>
@@ -3042,7 +3042,7 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
                   >
                     {canonicalLevels.map((l) => (
                       <option key={l.id} value={l.id}>
-                        {l.id}
+                        {l.name}
                       </option>
                     ))}
                   </select>
@@ -3530,9 +3530,9 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
                   onChange={(e) => setNewItemLevelId(e.target.value)}
                   className="hq-input text-xs"
                 >
-                  {levels.map((l) => (
+                  {canonicalLevels.map((l) => (
                     <option key={l.id} value={l.id}>
-                      {l.id} — {l.name}
+                      {l.name}
                     </option>
                   ))}
                 </select>
@@ -3625,9 +3625,9 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
                   onChange={(e) => setNewItemLevelId(e.target.value)}
                   className="hq-input text-xs"
                 >
-                  {levels.map((l) => (
+                  {canonicalLevels.map((l) => (
                     <option key={l.id} value={l.id}>
-                      {l.id} — {l.name}
+                      {l.name}
                     </option>
                   ))}
                 </select>
@@ -3976,9 +3976,9 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
                   onChange={(e) => setCopyTargetLevelId(e.target.value)}
                   className="hq-input text-xs"
                 >
-                  {levels.map((l) => (
+                  {canonicalLevels.map((l) => (
                     <option key={l.id} value={l.id}>
-                      {l.id} — {l.name}
+                      {l.name}
                     </option>
                   ))}
                 </select>

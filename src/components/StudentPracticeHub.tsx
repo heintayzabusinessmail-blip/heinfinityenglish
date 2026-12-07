@@ -986,13 +986,16 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                             speakingInfo,
                             visibleQCount,
                           }) => {
-                            const releaseLocal = release.releaseDateIso
-                              ? formatDeadlineInTimeZone(
-                                  `${release.releaseDateIso}T09:00`,
-                                  userTimeZone,
-                                  schoolTimeZone
-                                )?.localLabel || release.releaseDateIso
-                              : null;
+                            const releaseLocal =
+                              release.isTeacherLocked && release.releaseDateIso
+                                ? formatDeadlineInTimeZone(
+                                    release.releaseDateIso.includes('T')
+                                      ? release.releaseDateIso
+                                      : `${release.releaseDateIso}T09:00`,
+                                    userTimeZone,
+                                    schoolTimeZone
+                                  )?.localLabel || release.releaseDateIso
+                                : null;
 
                             return (
                               <div
@@ -1020,9 +1023,9 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                     ) : release.isOpen ? (
                                       <span className="text-[11px] text-[#6E6468]">{t('quiz.notDone')}</span>
                                     ) : (
-                                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6E6468]">
+                                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8A1F31] dark:text-[#FF8FA3]">
                                         <Lock className="w-3 h-3" />
-                                        {t('common.pending')}
+                                        {t('practice.lockedByTeacher', 'Locked until set date')}
                                       </span>
                                     )}
                                   </div>
@@ -1044,10 +1047,13 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                         {qAttempts.length}×
                                       </span>
                                     )}
-                                    {releaseLocal && (
-                                      <span className="inline-flex items-center gap-1">
+                                    {release.isTeacherLocked && releaseLocal && (
+                                      <span className="inline-flex items-center gap-1 text-[#8A1F31] dark:text-[#FF8FA3] font-medium">
                                         <CalendarClock className="w-3 h-3" />
-                                        {releaseLocal}
+                                        {t('practice.opensAtLocalTime', {
+                                          date: releaseLocal,
+                                          defaultValue: `Opens ${releaseLocal}`,
+                                        })}
                                       </span>
                                     )}
                                   </div>
@@ -1091,14 +1097,14 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                     {qAttempts.length > 0 ? t('student.tryAgain') : t('student.startPractice')}
                                   </button>
                                 ) : (
-                                  <span className="inline-flex items-center gap-1.5 text-xs text-[#6E6468]">
-                                    <Lock className="w-3.5 h-3.5" />
-                                    {releaseLocal || t('common.pending')}
-                                  </span>
-                                )}
-                                {release.mode === 'open_now' && (
-                                  <span className="text-[11px] text-[#2E8B57] font-medium">
-                                    Opened by teacher
+                                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8A1F31] dark:text-[#FF8FA3]">
+                                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      {t('practice.teacherLockedUntilMsg', {
+                                        date: releaseLocal || release.releaseDateIso || '',
+                                        defaultValue: `Opens ${releaseLocal || release.releaseDateIso}`,
+                                      })}
+                                    </span>
                                   </span>
                                 )}
                               </div>

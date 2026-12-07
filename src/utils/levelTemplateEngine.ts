@@ -1115,9 +1115,10 @@ export function buildAutoScheduleForLevel(params: {
             `Complete lesson practice ${matchedStructure.practiceSetId}.`
           ).slice(0, 2000),
           releaseDate:
-            assign?.practiceReleaseMode === 'open_now'
-              ? startDate
-              : dateIso,
+            assign?.practiceReleaseMode === 'follow_session_date' ||
+            assign?.practiceReleaseMode === 'follow_schedule'
+              ? dateIso
+              : startDate,
           order: sIdx + 1,
           published: assign?.practiceReleaseMode !== 'hidden',
           lessonCode: matchedStructure.lessonCode,
@@ -1203,7 +1204,10 @@ export function buildAutoScheduleForLevel(params: {
             2000
           ),
           releaseDate:
-            assign?.practiceReleaseMode === 'open_now' ? startDate : dateIso,
+            assign?.practiceReleaseMode === 'follow_session_date' ||
+            assign?.practiceReleaseMode === 'follow_schedule'
+              ? dateIso
+              : startDate,
           order: sIdx + 1,
           published: assign?.practiceReleaseMode !== 'hidden',
           ...(lessonCode ? { lessonCode } : {}),
@@ -1239,7 +1243,7 @@ export function buildAutoScheduleForLevel(params: {
         ...(practiceSetId ? { practiceSetId } : {}),
         ...(studioLessonId ? { studioLessonId } : {}),
         sessionKind: effectiveKind,
-        practiceReleaseMode: assign?.practiceReleaseMode || 'follow_session_date',
+        practiceReleaseMode: assign?.practiceReleaseMode || 'open_now',
         meetingUrl,
         attendanceConfirmed: false,
         status: 'Scheduled',
@@ -1315,9 +1319,9 @@ export function buildAutoScheduleForLevel(params: {
         type: 'Quiz',
         url: `/app/practice?set=${item.practiceSetId}`,
         instructions: (item.objective || `Complete lesson practice ${item.practiceSetId}.`).slice(0, 2000),
-        ...(effectivePracticeReleaseDateIso ? { releaseDate: effectivePracticeReleaseDateIso } : {}),
+        ...(startDate ? { releaseDate: startDate } : effectivePracticeReleaseDateIso ? { releaseDate: effectivePracticeReleaseDateIso } : {}),
         order: idx + 1,
-        published: scheduledAsClassDay,
+        published: true,
         lessonCode: item.lessonCode,
         shortLessonCode: item.shortLessonCode,
         lessonType: item.lessonType,
@@ -1385,7 +1389,7 @@ export function buildAutoScheduleForLevel(params: {
         lessonTitle: cleanTitle.slice(0, 190),
         practiceSetId: r.practiceSetId,
         sessionKind: 'lesson',
-        practiceReleaseMode: 'follow_session_date',
+        practiceReleaseMode: 'open_now',
         meetingUrl,
         attendanceConfirmed: false,
         status: 'Scheduled',
@@ -1407,7 +1411,7 @@ export function buildAutoScheduleForLevel(params: {
       durationHours: Number((durationMinutes / 60).toFixed(2)),
       topic: 'Review / Free conversation',
       sessionKind: 'review',
-      practiceReleaseMode: 'follow_session_date',
+      practiceReleaseMode: 'open_now',
       meetingUrl,
       attendanceConfirmed: false,
       status: 'Scheduled',

@@ -387,12 +387,12 @@ export function buildDemoDataset(ownerUid = 'demo_owner_hein'): DemoDataset {
   ];
 
   const levels: Level[] = [
-    { id: 'A1', code: 'A1', name: 'Beginner (CEFR A1)', description: 'Everyday survival English, pronunciation foundations, and confidence speaking out loud.', order: 1, unitCount: 10, published: true },
-    { id: 'A2', code: 'A2', name: 'Elementary (CEFR A2)', description: 'Everyday conversations, storytelling in past & future tenses, and practical grammar.', order: 2, unitCount: 10, published: true },
-    { id: 'B1', code: 'B1', name: 'Intermediate (CEFR B1)', description: 'Independent speaking, workplace communication, opinions, and structured writing.', order: 3, unitCount: 10, published: true },
-    { id: 'B1P', code: 'B1+', name: 'Upper-Intermediate Bridge (B1+)', description: 'Fluency acceleration bridging everyday English into nuanced academic & professional expression.', order: 4, unitCount: 10, published: true },
-    { id: 'B2', code: 'B2', name: 'Upper-Intermediate (CEFR B2)', description: 'Empower B2 full mastery: debating, natural idioms, essay writing, and confident accuracy.', order: 5, unitCount: 10, published: true },
-    { id: 'C1', code: 'C1', name: 'Advanced (CEFR C1)', description: 'Empower C1 advanced communication, academic writing, and discourse precision with Teacher Hein.', order: 6, unitCount: 10, published: true },
+    { id: 'A1', code: 'Level 1 · A1 Starter', name: 'Level 1 · A1 Starter', description: 'Everyday survival English, pronunciation foundations, and confidence speaking out loud.', order: 1, unitCount: 12, published: true },
+    { id: 'A2', code: 'Level 2 · A2 Elementary', name: 'Level 2 · A2 Elementary', description: 'Everyday conversations, storytelling in past & future tenses, and practical grammar.', order: 2, unitCount: 12, published: true },
+    { id: 'B1', code: 'Level 3 · B1 Pre-Intermediate', name: 'Level 3 · B1 Pre-Intermediate', description: 'Independent speaking, workplace communication, opinions, and structured writing.', order: 3, unitCount: 12, published: true },
+    { id: 'B1P', code: 'Level 4 · B1+ Intermediate', name: 'Level 4 · B1+ Intermediate', description: 'Fluency acceleration bridging everyday English into nuanced academic & professional expression.', order: 4, unitCount: 10, published: true },
+    { id: 'B2', code: 'Level 5 · B2 Upper-Intermediate', name: 'Level 5 · B2 Upper-Intermediate', description: 'Empower B2 full mastery: debating, natural idioms, essay writing, and confident accuracy.', order: 5, unitCount: 10, published: true },
+    { id: 'C1', code: 'Level 6 · C1 Advanced', name: 'Level 6 · C1 Advanced', description: 'Empower C1 advanced communication, academic writing, and discourse precision with Teacher Hein.', order: 6, unitCount: 10, published: true },
   ];
 
   const courses: Course[] = [
