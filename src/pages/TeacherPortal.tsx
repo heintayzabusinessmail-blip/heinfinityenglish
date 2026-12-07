@@ -129,6 +129,10 @@ import {
   formatMyanmarDate,
   getMyanmarTodayIso,
   hasTwoConsecutiveAbsences,
+  normalizeClassCohort,
+  normalizeEnrollment,
+  normalizeSession,
+  safeList,
   sanitizeId,
 } from '../utils/myanmar';
 import {
@@ -469,21 +473,21 @@ export const TeacherPortal: React.FC = () => {
     unsubs.push(
       onSnapshot(
         query(collection(db, 'classes'), where('teacherIds', 'array-contains', teacherUid)),
-        (snap) => setClasses(snap.docs.map((d) => d.data() as ClassCohort)),
+        (snap) => setClasses(snap.docs.map((d) => normalizeClassCohort(d.data() as ClassCohort))),
         (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
       )
     );
     unsubs.push(
       onSnapshot(
         query(collection(db, 'enrollments'), where('teacherIds', 'array-contains', teacherUid)),
-        (snap) => setEnrollments(snap.docs.map((d) => d.data() as Enrollment)),
+        (snap) => setEnrollments(snap.docs.map((d) => normalizeEnrollment(d.data() as Enrollment))),
         (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
       )
     );
     unsubs.push(
       onSnapshot(
         query(collection(db, 'sessions'), where('teacherIds', 'array-contains', teacherUid)),
-        (snap) => setSessions(snap.docs.map((d) => d.data() as ClassSession)),
+        (snap) => setSessions(snap.docs.map((d) => normalizeSession(d.data() as ClassSession))),
         (err) => handleFirestoreError(err, OperationType.LIST, 'sessions')
       )
     );
@@ -1681,7 +1685,7 @@ export const TeacherPortal: React.FC = () => {
         id: `t_cls_${c.id}`,
         category: 'Class',
         title: c.name,
-        subtitle: `${c.levelId} · ${c.scheduleDays.join(', ')} ${c.scheduleTimeMmt} MMT`,
+        subtitle: `${c.levelId} · ${safeList(c.scheduleDays).join(', ')} ${c.scheduleTimeMmt || ''} MMT`.trim(),
         badge: c.joinCode,
         onSelect: () => setActiveTab('classes'),
       });

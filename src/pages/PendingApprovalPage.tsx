@@ -13,10 +13,13 @@ export const PendingApprovalPage: React.FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
 
-  const [code, setCode] = useState(() => sessionStorage.getItem('heinfinity_pending_join_code') || '');
+  const [code, setCode] = useState(() =>
+    formatJoinCodeInput(sessionStorage.getItem('heinfinity_pending_join_code') || '')
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const autoRedeemAttemptedRef = React.useRef(false);
 
   useEffect(() => {
     if (effectiveRole && effectiveRole !== 'pending') {
@@ -26,25 +29,50 @@ export const PendingApprovalPage: React.FC = () => {
     }
   }, [effectiveRole, navigate]);
 
+  const executeJoinCodeRedeem = React.useCallback(
+    async (targetCode: string) => {
+      if (!profile) return;
+      setError(null);
+      setSubmitting(true);
+      try {
+        const result = await redeemJoinCode(targetCode, profile);
+        try {
+          sessionStorage.removeItem('heinfinity_pending_join_code');
+        } catch {
+          // Ignore storage error
+        }
+        setSuccessMsg(
+          result.alreadyEnrolled
+            ? `You are already in this class (${result.className} · Level ${result.levelId}).`
+            : result.status === 'Waitlisted'
+              ? t('auth.waitlistedSuccess', { className: result.className })
+              : t('auth.joinedSuccess', { className: result.className })
+        );
+        setTimeout(() => navigate('/app', { replace: true }), 900);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('auth.redeemError'));
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [navigate, profile, t]
+  );
+
+  // Automatically redeem join code if student came from a class join link + Google Sign-In
+  useEffect(() => {
+    if (!profile || autoRedeemAttemptedRef.current) return;
+    const pendingCode = formatJoinCodeInput(
+      sessionStorage.getItem('heinfinity_pending_join_code') || ''
+    );
+    if (pendingCode && isJoinCodeComplete(pendingCode)) {
+      autoRedeemAttemptedRef.current = true;
+      executeJoinCodeRedeem(pendingCode);
+    }
+  }, [profile, executeJoinCodeRedeem]);
+
   const handleRedeem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!profile) return;
-    setError(null);
-    setSubmitting(true);
-    try {
-      const result = await redeemJoinCode(code, profile);
-      sessionStorage.removeItem('heinfinity_pending_join_code');
-      setSuccessMsg(
-        result.status === 'Waitlisted'
-          ? t('auth.waitlistedSuccess', { className: result.className })
-          : t('auth.joinedSuccess', { className: result.className })
-      );
-      setTimeout(() => navigate('/app', { replace: true }), 1100);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('auth.redeemError'));
-    } finally {
-      setSubmitting(false);
-    }
+    await executeJoinCodeRedeem(code);
   };
 
   return (

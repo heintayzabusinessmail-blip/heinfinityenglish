@@ -1880,7 +1880,7 @@ service cloud.firestore {
           && 'activeLevelIds' in incoming()
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId in incoming().activeLevelIds
           && (
-            !('activeLevelIds' in existing())
+            (!('activeLevelIds' in existing()) || !(existing().activeLevelIds is list))
             ? incoming().activeLevelIds.hasOnly([get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId])
             : incoming().activeLevelIds.hasOnly(existing().activeLevelIds.concat([get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId]))
           )
@@ -2021,9 +2021,9 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/joinCodes/$(existing().joinCode))
           && get(/databases/$(database)/documents/joinCodes/$(existing().joinCode)).data.active == true
           && get(/databases/$(database)/documents/joinCodes/$(existing().joinCode)).data.classId == classId
-          && !(request.auth.uid in existing().studentIds)
+          && (!('studentIds' in existing()) || !(request.auth.uid in existing().studentIds))
           && request.auth.uid in incoming().studentIds
-          && incoming().studentIds.size() == existing().studentIds.size() + 1
+          && incoming().studentIds.size() == (('studentIds' in existing() && existing().studentIds is list) ? existing().studentIds.size() + 1 : 1)
           && incoming().enrolledCount == incoming().studentIds.size()
           && incoming().enrolledCount <= existing().capacity
           && incoming().diff(existing()).affectedKeys().hasOnly(['studentIds', 'enrolledCount', 'updatedAt'])
@@ -3745,6 +3745,35 @@ service cloud.firestore {
       allow create, update: if isValidId(courseId) && isOwnerOrAdmin() && isValidWebsiteCourse(incoming(), courseId);
       allow delete: if isValidId(courseId) && isOwnerOrAdmin();
     }
+
+    function isValidErrorLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'message', 'stack', 'route', 'userId', 'userEmail', 'userRole', 'componentName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'message', 'stack', 'route', 'userId', 'userEmail', 'userRole', 'componentName', 'createdAt'
+        ])
+        && data.id == logId
+        && isValidString(data.message, 1, 600)
+        && data.stack is string && data.stack.size() <= 4000
+        && isValidString(data.route, 1, 300)
+        && isValidString(data.userId, 1, 128)
+        && data.userEmail is string && data.userEmail.size() <= 200
+        && isValidString(data.userRole, 1, 40)
+        && isValidString(data.componentName, 1, 120)
+        && isValidString(data.createdAt, 1, 40);
+    }
+
+    // /errorLogs/{logId} — Owner-readable client error logs; signed-in users can create only their own bounded entries
+    match /errorLogs/{logId} {
+      allow get, list, delete: if isOwnerOrAdmin();
+      allow create: if isValidId(logId)
+        && isSignedIn()
+        && incoming().userId == request.auth.uid
+        && isValidErrorLog(incoming(), logId);
+      allow update: if false;
+    }
   }
 }
+
 

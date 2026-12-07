@@ -1353,7 +1353,7 @@ export function exportQuestionsToCsv(questions: QuestionBankItem[]): string {
     } else if (norm === 'ordering' && order) {
       opts = order;
     } else if (norm === 'dropdown_gaps' && q.dropdownGaps) {
-      opts = q.dropdownGaps.map((g) => g.options.join('|'));
+      opts = q.dropdownGaps.map((g) => (g.options || []).join('|'));
     }
 
     let correct = '';

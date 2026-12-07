@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { ClassCohort, LessonItem, Quiz } from '../types/hq';
+import { safeList } from '../utils/myanmar';
 
 export type StudentPreviewTarget =
   | { kind: 'class'; cohort: ClassCohort; lessons: LessonItem[]; quizzes: Quiz[] }
@@ -76,7 +77,7 @@ export function StudentPreviewModal({
                       {target.cohort.name}
                     </h2>
                     <p className="mt-1 text-xs text-white/85">
-                      Teacher(s): {(target.cohort.teacherNames || []).join(', ') || 'Teacher Hein'}
+                      Teacher(s): {safeList(target.cohort.teacherNames).join(', ') || 'Teacher Hein'}
                     </p>
                   </div>
                   {target.cohort.meetingUrl && (
@@ -95,7 +96,7 @@ export function StudentPreviewModal({
                 <div className="mt-4 flex flex-wrap gap-4 text-xs text-white/90">
                   <span className="inline-flex items-center gap-1.5">
                     <Calendar className="h-3.5 w-3.5" />
-                    {target.cohort.scheduleDays.join(', ')}
+                    {safeList(target.cohort.scheduleDays).join(', ') || 'Flexible schedule'}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <Clock className="h-3.5 w-3.5" />

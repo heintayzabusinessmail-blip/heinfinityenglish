@@ -125,6 +125,7 @@ import {
   WebsiteCourseFormat,
   WebsiteCourseLevelLabel,
   WebsiteCourseStatus,
+  ErrorLogEntry,
 } from '../types/hq';
 import {
   DEFAULT_WEBSITE_COURSES,
@@ -142,6 +143,7 @@ import {
   formatJoinCodeInput,
   generateJoinCode,
   getMyanmarTodayIso,
+  safeList,
   sanitizeId,
   sha256Hex,
 } from '../utils/myanmar';
@@ -416,9 +418,9 @@ export async function saveClassWithJoinCode(
   });
 
   const teacherDisplay =
-    (classPayload.teacherNames && classPayload.teacherNames.filter(Boolean).join(', ')) ||
+    (classPayload.teacherNames && safeList(classPayload.teacherNames).filter(Boolean).join(', ')) ||
     'Teacher Hein';
-  const scheduleSummary = `${classPayload.scheduleDays.join('/')} ${classPayload.scheduleTimeMmt}`;
+  const scheduleSummary = `${safeList(classPayload.scheduleDays).join('/')} ${classPayload.scheduleTimeMmt || ''}`.trim();
 
   const joinCodePayload: JoinCode = stripUndefinedDeep({
     code: cleanCode,
@@ -649,8 +651,8 @@ export async function checkJoinCodeDetails(rawCode: string): Promise<JoinCodeChe
     joinCodeDoc.teacherName ||
     'Teacher Hein';
   const scheduleDisplay =
-    clsData && clsData.scheduleDays?.length
-      ? `${clsData.scheduleDays.join('/')} ${clsData.scheduleTimeMmt || ''}`.trim()
+    clsData && safeList(clsData.scheduleDays).length
+      ? `${safeList(clsData.scheduleDays).join('/')} ${clsData.scheduleTimeMmt || ''}`.trim()
       : joinCodeDoc.scheduleSummary || '';
   const startRaw = clsData?.startDate || joinCodeDoc.startDate || '';
   let startDisplay = '';
@@ -692,7 +694,13 @@ export async function checkJoinCodeDetails(rawCode: string): Promise<JoinCodeChe
 export async function redeemJoinCode(
   rawCode: string,
   user: UserProfile
-): Promise<{ status: 'Active' | 'Waitlisted'; className: string; levelId: string; classId: string }> {
+): Promise<{
+  status: 'Active' | 'Waitlisted';
+  className: string;
+  levelId: string;
+  classId: string;
+  alreadyEnrolled?: boolean;
+}> {
   const code = formatJoinCodeInput(rawCode);
   if (code.replace(/-/g, '').length < 6) {
     throw new Error("This code doesn't work. Check it with your teacher.");
@@ -735,26 +743,40 @@ export async function redeemJoinCode(
     throw new Error('This class join code has expired. Please ask your teacher for a new code.');
   }
 
-  const currentStudentIds = Array.from(new Set(cls.studentIds || []));
+  const currentStudentIds = Array.from(new Set(safeList(cls.studentIds)));
   const alreadyInRoster = currentStudentIds.includes(user.uid);
-  const isFull = !alreadyInRoster && currentStudentIds.length >= cls.capacity;
+  const enrId = sanitizeId(`enr_${user.uid}_${cls.id}`);
+
+  let existingEnrollment: Enrollment | null = null;
+  try {
+    const enrSnap = await getDoc(doc(db, 'enrollments', enrId));
+    if (enrSnap.exists()) {
+      existingEnrollment = enrSnap.data() as Enrollment;
+    }
+  } catch {
+    // Non-fatal check
+  }
+
+  const alreadyEnrolledActive =
+    alreadyInRoster && existingEnrollment !== null && existingEnrollment.status === 'Active';
+
+  const isFull = !alreadyInRoster && currentStudentIds.length >= (Number(cls.capacity) || 12);
 
   if (isFull && !cls.waitlistEnabled) {
     throw new Error('This class is full. Please contact Teacher Hein.');
   }
 
   const now = new Date().toISOString();
-  const enrId = sanitizeId(`enr_${user.uid}_${cls.id}`);
   const batch = writeBatch(db);
 
   const nextActiveLevels = Array.from(
-    new Set([...(user.activeLevelIds || []), cls.levelId])
+    new Set([...safeList(user.activeLevelIds), cls.levelId].filter(Boolean))
   ).slice(0, 12);
   const nextLevelHistory = Array.from(
-    new Set([...(user.levelHistory || []), cls.levelId])
+    new Set([...safeList(user.levelHistory), cls.levelId].filter(Boolean))
   ).slice(0, 12);
 
-  // Update users/{uid}
+  // Update users/{uid} (always write explicit arrays for activeLevelIds and levelHistory)
   if (user.role === 'pending') {
     batch.update(doc(db, 'users', user.uid), {
       role: 'student',
@@ -766,12 +788,44 @@ export async function redeemJoinCode(
     });
   } else {
     batch.update(doc(db, 'users', user.uid), {
+      role: user.role === 'student' ? 'student' : user.role,
       status: 'Active',
       joinedWithCode: code,
       activeLevelIds: nextActiveLevels,
       levelHistory: nextLevelHistory,
       updatedAt: now,
     });
+  }
+
+  // If the student is already enrolled and active in this class, ensure their profile levels are synced and return immediately with alreadyEnrolled: true
+  if (alreadyEnrolledActive) {
+    try {
+      await batch.commit();
+    } catch {
+      // Non-fatal if profile was already up to date
+    }
+    try {
+      sessionStorage.setItem('heinfinity_selected_class_id', cls.id);
+      sessionStorage.setItem(
+        'heinfinity_join_welcome_banner',
+        JSON.stringify({
+          classId: cls.id,
+          className: cls.name,
+          levelId: cls.levelId,
+          status: 'Active',
+          alreadyEnrolled: true,
+        })
+      );
+    } catch {
+      // Ignore sessionStorage errors
+    }
+    return {
+      status: 'Active',
+      className: cls.name,
+      levelId: cls.levelId,
+      classId: cls.id,
+      alreadyEnrolled: true,
+    };
   }
 
   const enrollmentStatus: 'Active' | 'Waitlisted' = isFull ? 'Waitlisted' : 'Active';
@@ -792,20 +846,20 @@ export async function redeemJoinCode(
   const enrollmentPayload: Enrollment = stripUndefinedDeep({
     id: enrId,
     studentId: user.uid,
-    studentName: user.displayName.slice(0, 120),
-    studentEmail: user.email.slice(0, 200),
+    studentName: (user.displayName || 'Student').slice(0, 120),
+    studentEmail: (user.email || '').slice(0, 200),
     guardianUid: user.guardianUid || '',
     classId: cls.id,
     className: cls.name,
     levelId: cls.levelId,
-    teacherIds: cls.teacherIds,
+    teacherIds: safeList(cls.teacherIds),
     startDate: cls.startDate || todayIso,
     pricePlan: realPricePlan.slice(0, 80),
     priceMmk: realPriceMmk,
     discountMmk: 0,
     status: enrollmentStatus,
     joinCodeUsed: code,
-    createdAt: now,
+    createdAt: existingEnrollment?.createdAt || now,
     updatedAt: now,
   });
 
@@ -818,14 +872,14 @@ export async function redeemJoinCode(
       classId: cls.id,
       className: cls.name,
       studentId: user.uid,
-      studentName: user.displayName.slice(0, 120),
-      studentEmail: user.email.slice(0, 200),
+      studentName: (user.displayName || 'Student').slice(0, 120),
+      studentEmail: (user.email || '').slice(0, 200),
       position: currentStudentIds.length + 1,
       status: 'Waiting',
       createdAt: now,
     };
     batch.set(doc(db, 'waitlist', wlId), wlEntry);
-    batch.update(doc(db, 'joinCodes', code), { usedCount: joinCodeDoc.usedCount + 1 });
+    batch.update(doc(db, 'joinCodes', code), { usedCount: (joinCodeDoc.usedCount || 0) + 1 });
   } else {
     const nextStudentIds = alreadyInRoster
       ? currentStudentIds
@@ -858,8 +912,8 @@ export async function redeemJoinCode(
         id: invId,
         invoiceNumber: `HE-${todayIso.slice(0, 4)}-${code.replace(/[^A-Z0-9]/g, '').slice(-4)}-${user.uid.slice(0, 4).toUpperCase()}`,
         studentId: user.uid,
-        studentName: user.displayName.slice(0, 120),
-        studentEmail: user.email.slice(0, 200),
+        studentName: (user.displayName || 'Student').slice(0, 120),
+        studentEmail: (user.email || '').slice(0, 200),
         studentPhoneTelegram: (user.phoneTelegram || '').slice(0, 80),
         guardianUid: user.guardianUid || '',
         enrollmentId: enrId,
@@ -904,7 +958,7 @@ export async function redeemJoinCode(
         let postOps = 0;
         for (const sDoc of sessSnap.docs) {
           const s = sDoc.data() as ClassSession;
-          const sStudents = Array.from(new Set(s.studentIds || []));
+          const sStudents = Array.from(new Set(safeList(s.studentIds)));
           if (s.date >= todayIso && !sStudents.includes(user.uid)) {
             postBatch.update(sDoc.ref, {
               studentIds: [...sStudents, user.uid].slice(0, 50),
@@ -914,7 +968,7 @@ export async function redeemJoinCode(
         }
         for (const lDoc of liSnap.docs) {
           const li = lDoc.data() as LessonItem;
-          const lStudents = Array.from(new Set(li.studentIds || []));
+          const lStudents = Array.from(new Set(safeList(li.studentIds)));
           if (!lStudents.includes(user.uid)) {
             postBatch.update(lDoc.ref, {
               studentIds: [...lStudents, user.uid].slice(0, 50),
@@ -930,6 +984,22 @@ export async function redeemJoinCode(
       }
     }
 
+    try {
+      sessionStorage.setItem('heinfinity_selected_class_id', cls.id);
+      sessionStorage.setItem(
+        'heinfinity_join_welcome_banner',
+        JSON.stringify({
+          classId: cls.id,
+          className: cls.name,
+          levelId: cls.levelId,
+          status: enrollmentStatus,
+          alreadyEnrolled: false,
+        })
+      );
+    } catch {
+      // Ignore storage error
+    }
+
     await writeAuditLog(
       { uid: user.uid, email: user.email, role: 'student' },
       'JOIN_CODE_REDEEMED',
@@ -943,6 +1013,7 @@ export async function redeemJoinCode(
       className: cls.name,
       levelId: cls.levelId,
       classId: cls.id,
+      alreadyEnrolled: false,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `enrollments/${enrId}`);
@@ -984,7 +1055,7 @@ export async function adminEnrollStudent(
     classId: cohort.id,
     className: cohort.name,
     levelId: cohort.levelId,
-    teacherIds: cohort.teacherIds,
+    teacherIds: safeList(cohort.teacherIds),
     startDate: cohort.startDate || todayIso,
     pricePlan: options.pricePlan.slice(0, 80),
     priceMmk: Math.max(0, options.priceMmk),
@@ -7211,9 +7282,9 @@ export async function updateClassScheduleAndSessions(params: {
 
   if (updatedCohort.joinCode) {
     const teacherDisplay =
-      (updatedCohort.teacherNames && updatedCohort.teacherNames.filter(Boolean).join(', ')) ||
+      (updatedCohort.teacherNames && safeList(updatedCohort.teacherNames).filter(Boolean).join(', ')) ||
       'Teacher Hein';
-    const scheduleSummary = `${updatedCohort.scheduleDays.join('/')} ${updatedCohort.scheduleTimeMmt}`.trim();
+    const scheduleSummary = `${safeList(updatedCohort.scheduleDays).join('/')} ${updatedCohort.scheduleTimeMmt || ''}`.trim();
     const jcPayload: JoinCode = stripUndefinedDeep({
       code: updatedCohort.joinCode,
       classId: updatedCohort.id,
@@ -12486,6 +12557,335 @@ export async function applyPracticeOpenNowMigration(params: {
     migratedLessonItemsCount,
   };
 }
+
+// ==========================================
+// Part 11: Client Error Logging (/errorLogs) & Missing-Array-Field Repair Tool
+// ==========================================
+
+let lastClientErrorLogAtMs = 0;
+
+export async function logClientErrorToFirestore(params: {
+  message: string;
+  stack?: string;
+  route?: string;
+  userId?: string;
+  userEmail?: string;
+  userRole?: string;
+  componentName?: string;
+}): Promise<void> {
+  const nowMs = Date.now();
+  // Client-side rate limit: at most 1 error log write every 4 seconds per tab
+  if (nowMs - lastClientErrorLogAtMs < 4000) return;
+  lastClientErrorLogAtMs = nowMs;
+
+  const uid = (params.userId || '').trim().slice(0, 128);
+  // Firestore rules require an authenticated user whose uid matches userId
+  if (!uid) return;
+
+  const nowIso = new Date(nowMs).toISOString();
+  const id = sanitizeId(`err_${nowMs}_${uid.slice(0, 8)}_${Math.random().toString(36).slice(2, 6)}`);
+  const entry: ErrorLogEntry = {
+    id,
+    message: String(params.message || 'Unknown client error').slice(0, 600),
+    stack: String(params.stack || '').slice(0, 3500),
+    route: String(params.route || (typeof window !== 'undefined' ? window.location.pathname + window.location.search : '/')).slice(0, 300),
+    userId: uid,
+    userEmail: String(params.userEmail || '').slice(0, 200),
+    userRole: String(params.userRole || 'unknown').slice(0, 40),
+    componentName: String(params.componentName || 'ErrorBoundary').slice(0, 120),
+    createdAt: nowIso,
+  };
+
+  try {
+    await setDoc(doc(db, 'errorLogs', id), entry);
+  } catch (err) {
+    console.warn('[Heinfinity ErrorLogger] Could not persist errorLog to Firestore:', err);
+  }
+}
+
+export async function fetchRecentErrorLogs(maxCount = 30): Promise<ErrorLogEntry[]> {
+  try {
+    const snap = await getDocs(collection(db, 'errorLogs'));
+    return snap.docs
+      .map((d) => d.data() as ErrorLogEntry)
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .slice(0, maxCount);
+  } catch {
+    return [];
+  }
+}
+
+export interface MissingArrayFieldDocIssue {
+  collection: 'users' | 'classes' | 'enrollments' | 'sessions';
+  docId: string;
+  label: string;
+  missingFields: string[];
+  patch: Record<string, unknown>;
+}
+
+export interface MissingArrayFieldsAuditReport {
+  usersMissingCount: number;
+  classesMissingCount: number;
+  enrollmentsMissingCount: number;
+  sessionsMissingCount: number;
+  totalDocsNeedingRepair: number;
+  issues: MissingArrayFieldDocIssue[];
+}
+
+/**
+ * Preview-first non-destructive audit of existing Firestore documents (`users`, `classes`, `enrollments`, `sessions`)
+ * that are missing required array fields (`activeLevelIds`, `levelHistory`, `completedLessonIds`, `scheduleDays`,
+ * `teacherIds`, `teacherNames`, `studentIds`, `guardianIds`, `topics`, etc.).
+ */
+export function buildMissingArrayFieldsAuditReport(params: {
+  users: UserProfile[];
+  classes: ClassCohort[];
+  enrollments: Enrollment[];
+  sessions: ClassSession[];
+}): MissingArrayFieldsAuditReport {
+  const issues: MissingArrayFieldDocIssue[] = [];
+  let usersMissingCount = 0;
+  let classesMissingCount = 0;
+  let enrollmentsMissingCount = 0;
+  let sessionsMissingCount = 0;
+
+  const classById = new Map<string, ClassCohort>(params.classes.map((c) => [c.id, c]));
+  const activeEnrLevelsByStudent = new Map<string, string[]>();
+  for (const e of params.enrollments) {
+    if (e.status === 'Active' && e.studentId && e.levelId) {
+      const list = activeEnrLevelsByStudent.get(e.studentId) || [];
+      if (!list.includes(e.levelId)) list.push(e.levelId);
+      activeEnrLevelsByStudent.set(e.studentId, list);
+    }
+  }
+  for (const c of params.classes) {
+    if (c.status !== 'Archived' && c.levelId) {
+      for (const sid of safeList(c.studentIds)) {
+        const list = activeEnrLevelsByStudent.get(sid) || [];
+        if (!list.includes(c.levelId)) list.push(c.levelId);
+        activeEnrLevelsByStudent.set(sid, list);
+      }
+    }
+  }
+
+  for (const u of params.users) {
+    const raw = u as unknown as Record<string, unknown>;
+    const missing: string[] = [];
+    const patch: Record<string, unknown> = {};
+    const inferredLevels = activeEnrLevelsByStudent.get(u.uid) || [];
+
+    if (!Array.isArray(raw.activeLevelIds)) {
+      missing.push('activeLevelIds');
+      patch.activeLevelIds = inferredLevels;
+    } else if (u.role === 'student' && raw.activeLevelIds.length === 0 && inferredLevels.length > 0) {
+      missing.push('activeLevelIds (empty despite active class)');
+      patch.activeLevelIds = inferredLevels;
+    }
+    if (!Array.isArray(raw.levelHistory)) {
+      missing.push('levelHistory');
+      patch.levelHistory = Array.isArray(raw.activeLevelIds) && raw.activeLevelIds.length > 0
+        ? raw.activeLevelIds
+        : inferredLevels;
+    }
+    if (!Array.isArray(raw.completedLessonIds)) {
+      missing.push('completedLessonIds');
+      patch.completedLessonIds = [];
+    }
+
+    if (missing.length > 0) {
+      usersMissingCount += 1;
+      issues.push({
+        collection: 'users',
+        docId: u.uid,
+        label: `${u.displayName || u.email || u.uid} (${u.role})`,
+        missingFields: missing,
+        patch,
+      });
+    }
+  }
+
+  for (const c of params.classes) {
+    const raw = c as unknown as Record<string, unknown>;
+    const missing: string[] = [];
+    const patch: Record<string, unknown> = {};
+
+    const arrayDefaults: Array<[string, unknown[]]> = [
+      ['scheduleDays', []],
+      ['teacherIds', []],
+      ['teacherNames', ['Teacher Hein']],
+      ['studentIds', []],
+      ['guardianIds', []],
+      ['topics', []],
+      ['selectedLessonCodes', []],
+      ['linkedPracticeSetIds', []],
+      ['skippedDates', []],
+    ];
+
+    for (const [field, fallback] of arrayDefaults) {
+      if (!Array.isArray(raw[field])) {
+        missing.push(field);
+        patch[field] = fallback;
+      }
+    }
+
+    if (missing.length > 0) {
+      classesMissingCount += 1;
+      issues.push({
+        collection: 'classes',
+        docId: c.id,
+        label: `${c.name} (${c.levelId})`,
+        missingFields: missing,
+        patch,
+      });
+    }
+  }
+
+  for (const e of params.enrollments) {
+    const raw = e as unknown as Record<string, unknown>;
+    if (!Array.isArray(raw.teacherIds)) {
+      const cls = classById.get(e.classId);
+      enrollmentsMissingCount += 1;
+      issues.push({
+        collection: 'enrollments',
+        docId: e.id,
+        label: `${e.studentName} → ${e.className}`,
+        missingFields: ['teacherIds'],
+        patch: {
+          teacherIds: safeList(cls?.teacherIds),
+        },
+      });
+    }
+  }
+
+  for (const s of params.sessions) {
+    const raw = s as unknown as Record<string, unknown>;
+    const missing: string[] = [];
+    const patch: Record<string, unknown> = {};
+    const cls = classById.get(s.classId);
+
+    if (!Array.isArray(raw.teacherIds)) {
+      missing.push('teacherIds');
+      patch.teacherIds = safeList(cls?.teacherIds);
+    }
+    if (!Array.isArray(raw.studentIds)) {
+      missing.push('studentIds');
+      patch.studentIds = safeList(cls?.studentIds);
+    }
+    if (!Array.isArray(raw.guardianIds)) {
+      missing.push('guardianIds');
+      patch.guardianIds = safeList(cls?.guardianIds);
+    }
+
+    if (missing.length > 0) {
+      sessionsMissingCount += 1;
+      issues.push({
+        collection: 'sessions',
+        docId: s.id,
+        label: `${s.className} · ${s.date}`,
+        missingFields: missing,
+        patch,
+      });
+    }
+  }
+
+  return {
+    usersMissingCount,
+    classesMissingCount,
+    enrollmentsMissingCount,
+    sessionsMissingCount,
+    totalDocsNeedingRepair: issues.length,
+    issues,
+  };
+}
+
+/**
+ * Non-destructively repairs missing array fields across `users`, `classes`, `enrollments`, and `sessions`.
+ * Never deletes any document or overwrites existing non-empty arrays.
+ */
+export async function applyMissingArrayFieldsRepair(params: {
+  report: MissingArrayFieldsAuditReport;
+  actor: { uid: string; email: string; role: UserRole };
+}): Promise<{
+  repairedUsers: number;
+  repairedClasses: number;
+  repairedEnrollments: number;
+  repairedSessions: number;
+}> {
+  const { report, actor } = params;
+  const nowIso = new Date().toISOString();
+  const ops: Array<(b: ReturnType<typeof writeBatch>) => void> = [];
+  let repairedUsers = 0;
+  let repairedClasses = 0;
+  let repairedEnrollments = 0;
+  let repairedSessions = 0;
+
+  for (const issue of report.issues) {
+    ops.push((b) => {
+      b.update(doc(db, issue.collection, issue.docId), {
+        ...issue.patch,
+        updatedAt: nowIso,
+      });
+    });
+    if (issue.collection === 'users') repairedUsers += 1;
+    else if (issue.collection === 'classes') repairedClasses += 1;
+    else if (issue.collection === 'enrollments') repairedEnrollments += 1;
+    else if (issue.collection === 'sessions') repairedSessions += 1;
+  }
+
+  const CHUNK_SIZE = 350;
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    chunk.forEach((fn) => fn(batch));
+    await batch.commit();
+  }
+
+  if (ops.length > 0) {
+    await writeAuditLog(
+      actor,
+      'MISSING_ARRAY_FIELDS_REPAIRED',
+      'users',
+      'array_fields_backfill',
+      'Missing Array Fields Backfill',
+      `Repaired ${repairedUsers} user(s), ${repairedClasses} class(es), ${repairedEnrollments} enrollment(s), and ${repairedSessions} session(s) missing array fields.`
+    ).catch(() => undefined);
+  }
+
+  return {
+    repairedUsers,
+    repairedClasses,
+    repairedEnrollments,
+    repairedSessions,
+  };
+}
+
+export async function fetchMissingArrayFieldsAuditFromFirestore(): Promise<MissingArrayFieldsAuditReport> {
+  try {
+    const [uSnap, cSnap, eSnap, sSnap] = await Promise.all([
+      getDocs(collection(db, 'users')),
+      getDocs(collection(db, 'classes')),
+      getDocs(collection(db, 'enrollments')),
+      getDocs(collection(db, 'sessions')),
+    ]);
+    return buildMissingArrayFieldsAuditReport({
+      users: uSnap.docs.map((d) => ({ ...(d.data() as UserProfile), uid: d.id })),
+      classes: cSnap.docs.map((d) => ({ ...(d.data() as ClassCohort), id: d.id })),
+      enrollments: eSnap.docs.map((d) => ({ ...(d.data() as Enrollment), id: d.id })),
+      sessions: sSnap.docs.map((d) => ({ ...(d.data() as ClassSession), id: d.id })),
+    });
+  } catch {
+    return {
+      usersMissingCount: 0,
+      classesMissingCount: 0,
+      enrollmentsMissingCount: 0,
+      sessionsMissingCount: 0,
+      totalDocsNeedingRepair: 0,
+      issues: [],
+    };
+  }
+}
+
+
 
 
 

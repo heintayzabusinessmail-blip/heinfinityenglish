@@ -225,6 +225,11 @@ import {
   generateJoinCode,
   getMyanmarTodayIso,
   hasTwoConsecutiveAbsences,
+  normalizeClassCohort,
+  normalizeEnrollment,
+  normalizeSession,
+  normalizeUserProfile,
+  safeList,
   sanitizeId,
 } from '../utils/myanmar';
 import {
@@ -604,18 +609,22 @@ export const AdminDashboard: React.FC = () => {
     setOwnerPhotoUrl(ownerDoc?.photoUrl || lc?.aboutPhotoUrl || '');
     setOwnerTeacherTitle(ownerDoc?.teacherTitle || 'Founder & Lead English Teacher (Owner)');
     setOwnerBio(ownerDoc?.bio || lc?.aboutBio || '');
-    const creds = ownerDoc?.credentials?.length ? ownerDoc.credentials : lc?.aboutCredentials || [];
+    const creds = ownerDoc?.credentials?.length ? safeList(ownerDoc.credentials) : safeList(lc?.aboutCredentials);
     setOwnerCredentialsText(creds.join('\n'));
     const langs = ownerDoc?.languages?.length
-      ? ownerDoc.languages
-      : lc?.aboutLanguages || ['Burmese (Native)', 'English (C2)'];
+      ? safeList(ownerDoc.languages)
+      : safeList(lc?.aboutLanguages).length > 0
+        ? safeList(lc?.aboutLanguages)
+        : ['Burmese (Native)', 'English (C2)'];
     setOwnerLanguagesText(langs.join(', '));
     const times = ownerDoc?.availableTrialTimes?.length
-      ? ownerDoc.availableTrialTimes
-      : lc?.aboutTrialTimes || [
-          'Mon / Wed / Fri · 6:30 PM – 9:00 PM MMT',
-          'Sat / Sun · 10:00 AM – 4:00 PM MMT',
-        ];
+      ? safeList(ownerDoc.availableTrialTimes)
+      : safeList(lc?.aboutTrialTimes).length > 0
+        ? safeList(lc?.aboutTrialTimes)
+        : [
+            'Mon / Wed / Fri · 6:30 PM – 9:00 PM MMT',
+            'Sat / Sun · 10:00 AM – 4:00 PM MMT',
+          ];
     setOwnerTrialTimesText(times.join('\n'));
   }, [
     profile?.uid,
@@ -735,21 +744,21 @@ export const AdminDashboard: React.FC = () => {
       );
     };
 
-    bind<UserProfile>('users', setUsers, 500);
+    bind<UserProfile>('users', (items) => setUsers(items.map(normalizeUserProfile)), 500);
     if (isOwner) bind<RoleInvite>('roles', setRoleInvites, 200);
     bind<Level>('levels', (items) =>
       setLevels(ensureAllCanonicalLevels(mergeById(demoData.levels || [], items)))
     );
     bind<Course>('courses', setCourses, 100);
-    bind<ClassCohort>('classes', setClasses, 200);
-    bind<Enrollment>('enrollments', setEnrollments, 500);
+    bind<ClassCohort>('classes', (items) => setClasses(items.map(normalizeClassCohort)), 200);
+    bind<Enrollment>('enrollments', (items) => setEnrollments(items.map(normalizeEnrollment)), 500);
     bind<WaitlistEntry>('waitlist', setWaitlist, 200);
     bind<Unit>('units', (items) => setUnits(mergeById(demoData.units || [], items)));
     bind<LessonItem>('lessonItems', (items) =>
       setLessonItems(mergeById(demoData.lessonItems || [], items))
     );
     bind<UnitProgress>('unitProgress', setUnitProgress, 500);
-    bind<ClassSession>('sessions', setSessions, 500);
+    bind<ClassSession>('sessions', (items) => setSessions(items.map(normalizeSession)), 500);
     bind<AttendanceRecord>('attendance', setAttendance, 500);
     bind<AuditLogEntry>(
       'auditLog',
@@ -3530,7 +3539,7 @@ export const AdminDashboard: React.FC = () => {
         id: `cls_${c.id}`,
         category: 'Class',
         title: c.name,
-        subtitle: `${c.levelId} · ${c.scheduleDays.join(', ')} ${c.scheduleTimeMmt} MMT`,
+        subtitle: `${c.levelId} · ${safeList(c.scheduleDays).join(', ')} ${c.scheduleTimeMmt || ''} MMT`.trim(),
         badge: c.joinCode,
         onSelect: () => setActiveTab('classes'),
       });
@@ -5751,10 +5760,10 @@ export const AdminDashboard: React.FC = () => {
                               <div className="text-xs text-[#6E6468] dark:text-neutral-300 mt-0.5 space-y-0.5">
                                 <p className="tabular-nums">
                                   <strong className="text-[#1F1A1C] dark:text-[#F4EDEF]">
-                                    {rec.localDays.join(', ')} · {rec.localTimeShort}
+                                    {safeList(rec.localDays).join(', ')} · {rec.localTimeShort}
                                   </strong>{' '}
                                   ({activeAdminContextLabel} · {rec.cityLabel}) · {cohort.durationMinutes} min · Teachers:{' '}
-                                  {(cohort.teacherNames || ['Teacher Hein']).join(', ')}
+                                  {(safeList(cohort.teacherNames).length > 0 ? safeList(cohort.teacherNames) : ['Teacher Hein']).join(', ')}
                                 </p>
                                 {!sameAsSchool && (
                                   <p className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">

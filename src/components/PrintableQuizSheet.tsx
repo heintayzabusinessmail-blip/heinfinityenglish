@@ -127,7 +127,7 @@ export const PrintableQuizSheet: React.FC<PrintableQuizSheetProps> = ({ quiz, on
           <div className="space-y-1 text-xs text-[#6E6468] pt-1">
             {q.dropdownGaps.map((g, gi) => (
               <p key={gi}>
-                Gap [[{gi + 1}]]: {g.options.join(' / ')}
+                Gap [[{gi + 1}]]: {(g.options || []).join(' / ')}
               </p>
             ))}
           </div>
@@ -154,7 +154,7 @@ export const PrintableQuizSheet: React.FC<PrintableQuizSheetProps> = ({ quiz, on
 
         {t === 'ordering' && q.correctOrder && (
           <p className="text-xs text-[#6E6468]">
-            Words / items: {[...q.correctOrder].sort().join(' · ')}
+            Words / items: {[...(q.correctOrder || [])].sort().join(' · ')}
             <br />
             Answer: ______________________________________________________
           </p>
@@ -162,9 +162,9 @@ export const PrintableQuizSheet: React.FC<PrintableQuizSheetProps> = ({ quiz, on
 
         {t === 'categorise' && q.categories && q.categoriseItems && (
           <div className="text-xs space-y-1 pt-1">
-            <p className="font-medium">Categories: {q.categories.join(' | ')}</p>
+            <p className="font-medium">Categories: {(q.categories || []).join(' | ')}</p>
             <p className="text-[#6E6468]">
-              Items to sort: {q.categoriseItems.map((i) => i.item).join(', ')}
+              Items to sort: {(q.categoriseItems || []).map((i) => i.item).join(', ')}
             </p>
           </div>
         )}

@@ -514,7 +514,7 @@ export function hasTwoConsecutiveAbsences(
   records: { sessionDate: string; status: string }[]
 ): boolean {
   const todayIso = getMyanmarTodayIso();
-  const sorted = [...records]
+  const sorted = [...safeList(records)]
     .filter((r) => !r.sessionDate || r.sessionDate <= todayIso)
     .sort((a, b) => a.sessionDate.localeCompare(b.sessionDate));
   let streak = 0;
@@ -528,3 +528,114 @@ export function hasTwoConsecutiveAbsences(
   }
   return false;
 }
+
+/**
+ * Shared defensive array helper: guarantees an array for any potentially undefined/null
+ * Firestore array field before calling .join, .map, .filter, .length, or .includes.
+ */
+export function safeList<T>(val: T[] | null | undefined): T[] {
+  return Array.isArray(val) ? val : [];
+}
+
+export function safeJoin<T>(val: T[] | null | undefined, separator = ', ', fallback = ''): string {
+  const list = safeList(val).filter((x) => x !== undefined && x !== null && String(x).trim() !== '');
+  return list.length > 0 ? list.join(separator) : fallback;
+}
+
+/**
+ * Normalizes a UserProfile document loaded from Firestore so all array fields
+ * (activeLevelIds, levelHistory, completedLessonIds, credentials, languages, availableTrialTimes)
+ * are guaranteed to be arrays in memory.
+ */
+export function normalizeUserProfile<
+  T extends {
+    activeLevelIds?: string[];
+    levelHistory?: string[];
+    completedLessonIds?: string[];
+    credentials?: string[];
+    languages?: string[];
+    availableTrialTimes?: string[];
+  },
+>(u: T): T {
+  if (!u || typeof u !== 'object') return u;
+  return {
+    ...u,
+    activeLevelIds: safeList(u.activeLevelIds),
+    levelHistory: safeList(u.levelHistory),
+    completedLessonIds: safeList(u.completedLessonIds),
+    credentials: Array.isArray(u.credentials) ? u.credentials : u.credentials,
+    languages: Array.isArray(u.languages) ? u.languages : u.languages,
+    availableTrialTimes: Array.isArray(u.availableTrialTimes)
+      ? u.availableTrialTimes
+      : u.availableTrialTimes,
+  };
+}
+
+/**
+ * Normalizes a ClassCohort document loaded from Firestore so all array fields
+ * (scheduleDays, teacherIds, teacherNames, studentIds, guardianIds, topics,
+ * selectedLessonCodes, linkedPracticeSetIds, skippedDates) are guaranteed to be arrays in memory.
+ */
+export function normalizeClassCohort<
+  T extends {
+    scheduleDays?: string[];
+    teacherIds?: string[];
+    teacherNames?: string[];
+    studentIds?: string[];
+    guardianIds?: string[];
+    topics?: string[];
+    selectedLessonCodes?: string[];
+    linkedPracticeSetIds?: string[];
+    skippedDates?: string[];
+  },
+>(c: T): T {
+  if (!c || typeof c !== 'object') return c;
+  return {
+    ...c,
+    scheduleDays: safeList(c.scheduleDays),
+    teacherIds: safeList(c.teacherIds),
+    teacherNames: safeList(c.teacherNames),
+    studentIds: safeList(c.studentIds),
+    guardianIds: safeList(c.guardianIds),
+    topics: safeList(c.topics),
+    selectedLessonCodes: safeList(c.selectedLessonCodes),
+    linkedPracticeSetIds: safeList(c.linkedPracticeSetIds),
+    skippedDates: safeList(c.skippedDates),
+  };
+}
+
+/**
+ * Normalizes an Enrollment document loaded from Firestore so teacherIds is guaranteed to be an array.
+ */
+export function normalizeEnrollment<
+  T extends {
+    teacherIds?: string[];
+  },
+>(e: T): T {
+  if (!e || typeof e !== 'object') return e;
+  return {
+    ...e,
+    teacherIds: safeList(e.teacherIds),
+  };
+}
+
+/**
+ * Normalizes a ClassSession document loaded from Firestore so teacherIds, studentIds, and guardianIds
+ * are guaranteed to be arrays.
+ */
+export function normalizeSession<
+  T extends {
+    teacherIds?: string[];
+    studentIds?: string[];
+    guardianIds?: string[];
+  },
+>(s: T): T {
+  if (!s || typeof s !== 'object') return s;
+  return {
+    ...s,
+    teacherIds: safeList(s.teacherIds),
+    studentIds: safeList(s.studentIds),
+    guardianIds: safeList(s.guardianIds),
+  };
+}
+

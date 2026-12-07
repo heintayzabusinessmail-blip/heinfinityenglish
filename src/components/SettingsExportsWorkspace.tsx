@@ -1555,7 +1555,7 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
                           {m.accountName} · <span className="font-mono">{m.accountDetails}</span>
                         </div>
                         <div className="text-[11px] text-[#8A1F31] dark:text-[#FF9EB0]">
-                          Countries: {m.countries.join(', ')}
+                          Countries: {(m.countries || []).join(', ')}
                         </div>
                       </div>
                       <div className="flex items-center gap-3">
@@ -2034,7 +2034,7 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
                   <label className="font-semibold block">Credentials &amp; Highlights (one per line)</label>
                   <textarea
                     rows={7}
-                    value={landingDraft.aboutCredentials.join('\n')}
+                    value={(landingDraft.aboutCredentials || []).join('\n')}
                     onChange={(e) =>
                       setLandingDraft((prev) => ({
                         ...prev,
@@ -2166,7 +2166,7 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
                     />
                     <textarea
                       rows={4}
-                      value={tier.features.join('\n')}
+                      value={(tier.features || []).join('\n')}
                       onChange={(e) =>
                         setLandingDraft((prev) => ({
                           ...prev,

@@ -112,8 +112,14 @@ import {
   getMyanmarTodayIso,
   isJoinCodeComplete,
   MYANMAR_CITIES,
+  normalizeClassCohort,
+  normalizeEnrollment,
+  normalizeSession,
+  normalizeUserProfile,
+  safeList,
   sanitizeId,
 } from '../utils/myanmar';
+import { SectionErrorBoundary } from '../components/ErrorBoundary';
 import {
   DEFAULT_FINANCE_SETTINGS,
   evaluateStudentSoftLock,
@@ -451,8 +457,45 @@ export const StudentPortal: React.FC = () => {
       return [];
     }
   });
-  const [selectedClassId, setSelectedClassId] = useState<string>('');
+  const [selectedClassId, setSelectedClassId] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem('heinfinity_selected_class_id') || '';
+    } catch {
+      return '';
+    }
+  });
   const [showMoreUnitPractice, setShowMoreUnitPractice] = useState<boolean>(false);
+
+  // Pick up welcome banner and newly joined class selection from join-code redemption
+  useEffect(() => {
+    try {
+      const rawBanner = sessionStorage.getItem('heinfinity_join_welcome_banner');
+      if (rawBanner) {
+        sessionStorage.removeItem('heinfinity_join_welcome_banner');
+        const parsed = JSON.parse(rawBanner) as {
+          classId?: string;
+          className?: string;
+          levelId?: string;
+          status?: string;
+          alreadyEnrolled?: boolean;
+        };
+        if (parsed.classId) {
+          setSelectedClassId(parsed.classId);
+        }
+        if (parsed.className) {
+          setJoinBanner(
+            parsed.alreadyEnrolled
+              ? `You are already in this class (${parsed.className}${parsed.levelId ? ` · Level ${parsed.levelId}` : ''}).`
+              : parsed.status === 'Waitlisted'
+                ? `${parsed.className} is full — you have been placed on the waitlist.`
+                : `Welcome to ${parsed.className}${parsed.levelId ? ` (Level ${parsed.levelId})` : ''}! Your lessons, practice sets, and schedule are ready below.`
+          );
+        }
+      }
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
   const [activeStudioLessonContext, setActiveStudioLessonContext] = useState<{
     lesson: ContentLessonDoc;
     session?: ClassSession;
@@ -602,11 +645,11 @@ export const StudentPortal: React.FC = () => {
     if (isGuardian && targetStudentId) {
       getDoc(doc(db, 'users', targetStudentId))
         .then((snap) => {
-          if (snap.exists()) setLinkedStudent(snap.data() as UserProfile);
+          if (snap.exists()) setLinkedStudent(normalizeUserProfile(snap.data() as UserProfile));
         })
         .catch(() => undefined);
     } else {
-      setLinkedStudent(effectiveProfile);
+      setLinkedStudent(effectiveProfile ? normalizeUserProfile(effectiveProfile) : null);
     }
 
     const fieldFilter = isGuardian ? 'guardianUid' : 'studentId';
@@ -615,7 +658,7 @@ export const StudentPortal: React.FC = () => {
     unsubs.push(
       onSnapshot(
         query(collection(db, 'enrollments'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setEnrollments(snap.docs.map((d) => d.data() as Enrollment)),
+        (snap) => setEnrollments(snap.docs.map((d) => normalizeEnrollment(d.data() as Enrollment))),
         (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
       )
     );
@@ -626,7 +669,7 @@ export const StudentPortal: React.FC = () => {
           collection(db, 'classes'),
           where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
         ),
-        (snap) => setClasses(snap.docs.map((d) => d.data() as ClassCohort)),
+        (snap) => setClasses(snap.docs.map((d) => normalizeClassCohort(d.data() as ClassCohort))),
         (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
       )
     );
@@ -918,7 +961,7 @@ export const StudentPortal: React.FC = () => {
       Promise.all(
         missingClassIds.map((cid) =>
           getDoc(doc(db, 'classes', cid))
-            .then((snap) => (snap.exists() ? (snap.data() as ClassCohort) : null))
+            .then((snap) => (snap.exists() ? normalizeClassCohort(snap.data() as ClassCohort) : null))
             .catch(() => null)
         )
       ).then((fetched) => {
@@ -994,7 +1037,7 @@ export const StudentPortal: React.FC = () => {
             query(collection(db, 'classes'), where('joinCodeActive', '==', true))
           );
           const activeClasses = activeClsSnap.docs
-            .map((d) => d.data() as ClassCohort)
+            .map((d) => normalizeClassCohort(d.data() as ClassCohort))
             .filter((c) => c.status === 'Active');
           if (activeClasses.length === 0) return;
 
@@ -1055,7 +1098,7 @@ export const StudentPortal: React.FC = () => {
           where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
         ),
         (snap) => {
-          sessionsByUser = snap.docs.map((d) => d.data() as ClassSession);
+          sessionsByUser = snap.docs.map((d) => normalizeSession(d.data() as ClassSession));
           syncSessions();
         },
         () => undefined
@@ -1068,7 +1111,7 @@ export const StudentPortal: React.FC = () => {
         onSnapshot(
           query(collection(db, 'sessions'), where('classId', 'in', classSlice)),
           (snap) => {
-            sessionsByClass = snap.docs.map((d) => d.data() as ClassSession);
+            sessionsByClass = snap.docs.map((d) => normalizeSession(d.data() as ClassSession));
             syncSessions();
           },
           () => undefined
@@ -2250,13 +2293,20 @@ export const StudentPortal: React.FC = () => {
         });
       } else {
         const res = await redeemJoinCode(joinCodeInput, effectiveProfile);
+        if (res.classId) {
+          selectStudentClass(res.classId);
+        }
+        const welcomeText = res.alreadyEnrolled
+          ? `You are already in this class (${res.className} · Level ${res.levelId}).`
+          : res.status === 'Waitlisted'
+            ? `${res.className} is full — you've been added to the waitlist.`
+            : `Welcome to ${res.className} (Level ${res.levelId})! Successfully joined.`;
         setJoinStatusMsg({
           type: 'ok',
-          text:
-            res.status === 'Waitlisted'
-              ? `${res.className} is full — you've been added to the waitlist.`
-              : `Successfully joined ${res.className}!`,
+          text: welcomeText,
         });
+        setJoinBanner(welcomeText);
+        selectStudentTab('overview');
       }
       setJoinCodeInput('');
     } catch (err) {
@@ -2758,7 +2808,7 @@ export const StudentPortal: React.FC = () => {
         id: `s_cls_${c.id}`,
         category: 'Class',
         title: c.name,
-        subtitle: `${c.levelId} · ${c.scheduleDays.join(', ')} ${c.scheduleTimeMmt} MMT`,
+        subtitle: `${c.levelId} · ${safeList(c.scheduleDays).join(', ')} ${c.scheduleTimeMmt || ''} MMT`.trim(),
         badge: c.status,
         onSelect: () => setActiveTab('overview'),
       });
@@ -3133,6 +3183,10 @@ export const StudentPortal: React.FC = () => {
         />
         {!isGuardian && <StudentPrivacyNoticeBanner profile={effectiveProfile || null} />}
 
+        <SectionErrorBoundary
+          title={activeTab}
+          componentName={`StudentPortal:${activeTab}`}
+        >
         {/* INTERACTIVE HOW TO USE WALKTHROUGH */}
         {activeTab === 'guide' && (
           <InteractiveGuideWorkspace
@@ -4129,8 +4183,14 @@ export const StudentPortal: React.FC = () => {
                                   Course dates: <strong>{cls.startDate}</strong> → <strong>{cls.endDate}</strong>
                                 </div>
                               )}
-                              <div>Teacher: {(cls.teacherNames || ['Teacher Hein']).join(', ')}</div>
-                              {(cls.teacherNames || []).some((n) => n.toLowerCase().includes('hein')) &&
+                              <div>
+                                Teacher:{' '}
+                                {(safeList(cls.teacherNames).length > 0
+                                  ? safeList(cls.teacherNames)
+                                  : ['Teacher Hein']
+                                ).join(', ')}
+                              </div>
+                              {safeList(cls.teacherNames).some((n) => (n || '').toLowerCase().includes('hein')) &&
                                 publicSiteConfig.landingConfig?.aboutBio && (
                                   <div className="mt-2 flex items-center gap-2.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] p-2.5">
                                     {publicSiteConfig.landingConfig.aboutPhotoUrl ? (
@@ -5829,6 +5889,7 @@ export const StudentPortal: React.FC = () => {
             onToast={(msg) => setJoinBanner(msg)}
           />
         )}
+        </SectionErrorBoundary>
       </div>
 
       {/* Interactive Lesson & Practice Website Auto-Tracking Modal */}

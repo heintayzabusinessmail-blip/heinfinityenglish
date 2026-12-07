@@ -583,7 +583,7 @@ export const QuestionEditorForm: React.FC<QuestionEditorFormProps> = ({
               </span>
               <input
                 type="text"
-                value={gap.options.join(', ')}
+                value={(gap.options || []).join(', ')}
                 onChange={(e) => {
                   const opts = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
                   const next = [...dropdownGaps];

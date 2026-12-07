@@ -24,7 +24,12 @@ import {
   UserProfile,
   UserRole,
 } from '../types/hq';
-import { generateReferralCode, OWNER_EMAIL, sha256Hex } from '../utils/myanmar';
+import {
+  generateReferralCode,
+  normalizeUserProfile,
+  OWNER_EMAIL,
+  sha256Hex,
+} from '../utils/myanmar';
 import {
   detectBrowserTimeZone,
   normalizeTimeZone,
@@ -170,6 +175,9 @@ function buildUserProfileFromAuth(
     hourlyRateMmk: Number(params.hourlyRateMmk) || 0,
     linkedStudentId: params.linkedStudentId || '',
     referralCode: generateReferralCode(fbUser.displayName || 'HEIN'),
+    activeLevelIds: [],
+    levelHistory: [],
+    completedLessonIds: [],
     ...(isOwnerAccount
       ? {
           teacherTitle: 'Founder & Lead English Teacher',
@@ -587,7 +595,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setProfile(newProfile);
           await setDoc(userRef, newProfile);
         } else {
-          let existingProfile = snap.data() as UserProfile;
+          let existingProfile = normalizeUserProfile(snap.data() as UserProfile);
 
           // Owner email is always recognised as 'owner' and 'Active'
           if (isOwnerEmail && (existingProfile.role !== 'owner' || existingProfile.status !== 'Active')) {
@@ -682,7 +690,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         (docSnap) => {
           if (currentAuthUid !== fbUser.uid) return;
           if (docSnap.exists()) {
-            const raw = docSnap.data() as UserProfile;
+            const raw = normalizeUserProfile(docSnap.data() as UserProfile);
             const p: UserProfile =
               isOwnerEmail && (raw.role !== 'owner' || raw.status !== 'Active')
                 ? { ...raw, role: 'owner', status: 'Active' }

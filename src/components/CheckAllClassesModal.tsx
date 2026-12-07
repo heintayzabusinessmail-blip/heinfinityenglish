@@ -20,6 +20,7 @@ import {
   ClassLessonDoc,
   ClassSession,
   ContentLessonDoc,
+  ErrorLogEntry,
   HomeworkAssignment,
   LessonItem,
   Quiz,
@@ -28,12 +29,16 @@ import {
 } from '../types/hq';
 import {
   applyClassAuditFixes,
+  applyMissingArrayFieldsRepair,
   applyPracticeOpenNowMigration,
   applyUnconfirmedDoneCleanup,
   buildCheckAllClassesAuditReport,
   buildPracticeOpenNowMigrationReport,
   buildUnconfirmedDoneCleanupReport,
   ClassAuditReport,
+  fetchMissingArrayFieldsAuditFromFirestore,
+  fetchRecentErrorLogs,
+  MissingArrayFieldsAuditReport,
   PracticeOpenNowMigrationReport,
   UnconfirmedDoneCleanupReport,
 } from '../services/firestoreService';
@@ -92,11 +97,28 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
     null
   );
 
+  const [missingArrayReport, setMissingArrayReport] = useState<MissingArrayFieldsAuditReport | null>(
+    null
+  );
+  const [showMissingArrayDetails, setShowMissingArrayDetails] = useState(false);
+  const [confirmingMissingArrayRepair, setConfirmingMissingArrayRepair] = useState(false);
+  const [applyingMissingArrayRepair, setApplyingMissingArrayRepair] = useState(false);
+  const [missingArrayAppliedMsg, setMissingArrayAppliedMsg] = useState<string | null>(null);
+
+  const [recentErrorLogs, setRecentErrorLogs] = useState<ErrorLogEntry[]>([]);
+  const [showErrorLogsPanel, setShowErrorLogsPanel] = useState(false);
+
   useEffect(() => {
     if (!open) return;
     let mounted = true;
     ensureEmpowerStructureLoaded().then(() => {
       if (mounted) setStructureReady(true);
+    });
+    fetchMissingArrayFieldsAuditFromFirestore().then((rep) => {
+      if (mounted) setMissingArrayReport(rep);
+    });
+    fetchRecentErrorLogs(25).then((logs) => {
+      if (mounted) setRecentErrorLogs(logs);
     });
     return () => {
       mounted = false;
@@ -691,6 +713,189 @@ export const CheckAllClassesModal: React.FC<CheckAllClassesModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* Missing Array Fields & Join-Code Document Repair (Preview & Apply) */}
+          {missingArrayReport && (
+            <div className="p-4 rounded-xl border border-[#8A1F31]/30 bg-[#FFF9F6] dark:bg-[#221A1D] space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-sm text-[#1F1A1C] dark:text-white flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[#8A1F31]" />
+                    <span>
+                      Missing Array Fields &amp; Join-Code Document Check (
+                      {missingArrayReport.usersMissingCount} user(s) ·{' '}
+                      {missingArrayReport.classesMissingCount} class(es) ·{' '}
+                      {missingArrayReport.enrollmentsMissingCount} enrollment(s) ·{' '}
+                      {missingArrayReport.sessionsMissingCount} session(s))
+                    </span>
+                  </div>
+                  <p className="text-[#5C5256] dark:text-[#D5CBD0]">
+                    Ensures every document in Firestore has valid arrays for{' '}
+                    <code className="font-mono">activeLevelIds</code>,{' '}
+                    <code className="font-mono">levelHistory</code>,{' '}
+                    <code className="font-mono">completedLessonIds</code>,{' '}
+                    <code className="font-mono">scheduleDays</code>,{' '}
+                    <code className="font-mono">teacherIds</code>,{' '}
+                    <code className="font-mono">teacherNames</code>, and{' '}
+                    <code className="font-mono">studentIds</code> so no student or class ever hits an{' '}
+                    <code className="font-mono">undefined.join</code> error. Never deletes any data.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {missingArrayReport.totalDocsNeedingRepair > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowMissingArrayDetails((v) => !v)}
+                      className="hq-btn-secondary text-xs px-3 min-h-[34px]"
+                    >
+                      {showMissingArrayDetails
+                        ? 'Hide preview'
+                        : `Preview ${missingArrayReport.totalDocsNeedingRepair} doc(s)`}
+                    </button>
+                  )}
+                  {missingArrayReport.totalDocsNeedingRepair === 0 ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      All array fields complete
+                    </span>
+                  ) : !confirmingMissingArrayRepair ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingMissingArrayRepair(true)}
+                      className="hq-btn-primary text-xs px-3.5 min-h-[34px]"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>
+                        Repair {missingArrayReport.totalDocsNeedingRepair} document(s)
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={applyingMissingArrayRepair}
+                        onClick={() => setConfirmingMissingArrayRepair(false)}
+                        className="hq-btn-secondary text-xs px-3 min-h-[34px]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={applyingMissingArrayRepair}
+                        onClick={async () => {
+                          setApplyingMissingArrayRepair(true);
+                          try {
+                            const res = await applyMissingArrayFieldsRepair({
+                              report: missingArrayReport,
+                              actor,
+                            });
+                            const msg = `Repaired missing array fields on ${res.repairedUsers} user(s), ${res.repairedClasses} class(es), ${res.repairedEnrollments} enrollment(s), and ${res.repairedSessions} session(s).`;
+                            setMissingArrayAppliedMsg(msg);
+                            setConfirmingMissingArrayRepair(false);
+                            onToast?.(msg);
+                            const refreshed = await fetchMissingArrayFieldsAuditFromFirestore();
+                            setMissingArrayReport(refreshed);
+                          } finally {
+                            setApplyingMissingArrayRepair(false);
+                          }
+                        }}
+                        className="hq-btn-primary text-xs px-3.5 min-h-[34px]"
+                      >
+                        {applyingMissingArrayRepair ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>Confirm &amp; repair now</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {missingArrayAppliedMsg && (
+                <div className="p-2.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 font-semibold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{missingArrayAppliedMsg}</span>
+                </div>
+              )}
+
+              {showMissingArrayDetails && missingArrayReport.issues.length > 0 && (
+                <div className="max-h-48 overflow-y-auto rounded-lg border border-[#E8DFD5] dark:border-[#2E272A] bg-white dark:bg-[#181517] p-2.5 space-y-1.5">
+                  {missingArrayReport.issues.map((iss) => (
+                    <div
+                      key={`${iss.collection}_${iss.docId}`}
+                      className="flex flex-wrap items-center justify-between gap-2 text-[11px] border-b border-[#EFE5E3]/60 dark:border-[#2E272B]/60 pb-1 last:border-b-0 last:pb-0"
+                    >
+                      <span className="font-semibold text-[#1F1A1C] dark:text-white">
+                        [{iss.collection}/{iss.docId}] {iss.label}
+                      </span>
+                      <span className="font-mono text-[#8A1F31] dark:text-[#FF8FA3]">
+                        Missing: {iss.missingFields.join(', ')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Owner View of Client Error Logs (/errorLogs) */}
+          <div className="p-4 rounded-xl border border-[#E8DFD5] dark:border-[#2E272A] bg-white dark:bg-[#181517] space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-[#8A1F31]" />
+                <span className="font-bold text-sm text-[#1F1A1C] dark:text-white">
+                  Recent Student &amp; App Error Logs ({recentErrorLogs.length})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowErrorLogsPanel((v) => !v)}
+                className="hq-btn-secondary text-xs px-3 min-h-[32px]"
+              >
+                {showErrorLogsPanel ? 'Hide logs' : 'View errorLogs'}
+              </button>
+            </div>
+            {showErrorLogsPanel && (
+              <div className="space-y-2 pt-1">
+                {recentErrorLogs.length === 0 ? (
+                  <p className="text-[#6E6468] dark:text-[#A89CA0]">
+                    No client errors logged in <code className="font-mono">/errorLogs</code>.
+                  </p>
+                ) : (
+                  <div className="max-h-56 overflow-y-auto space-y-2">
+                    {recentErrorLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="p-2.5 rounded-lg border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#1E191B] space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-[#C4342D] dark:text-[#FF8FA3]">
+                            {log.message}
+                          </span>
+                          <span className="text-[11px] font-mono text-[#6E6468]">
+                            {log.createdAt}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#5C5256] dark:text-[#D5CBD0]">
+                          User: <strong>{log.userEmail || log.userId}</strong> ({log.userRole}) · Route:{' '}
+                          <code className="font-mono">{log.route}</code> · Component:{' '}
+                          <code className="font-mono">{log.componentName}</code>
+                        </div>
+                        {log.stack && (
+                          <pre className="text-[10px] font-mono text-[#6E6468] dark:text-[#A89CA0] overflow-x-auto whitespace-pre-wrap max-h-24">
+                            {log.stack}
+                          </pre>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {reports.map((report) => {
             const isExpanded = expandedClassId === report.classId;

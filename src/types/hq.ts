@@ -2206,4 +2206,21 @@ export interface WebsiteCourse {
   updatedAt: string;
 }
 
+// ==========================================
+// Part 11: Client Error Logging (/errorLogs)
+// ==========================================
+
+export interface ErrorLogEntry {
+  id: string;
+  message: string;
+  stack: string;
+  route: string;
+  userId: string;
+  userEmail: string;
+  userRole: string;
+  componentName: string;
+  createdAt: string;
+}
+
+
 
