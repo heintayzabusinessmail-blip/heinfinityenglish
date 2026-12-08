@@ -213,9 +213,12 @@ import { stripQuizKeysForStudent } from '../utils/b2BankLoader';
 import {
   buildStudentSessionDoneKey,
   deduplicatePracticeQuizzes,
+  DEMO_CONTENT_LESSON_IDS,
   getHomeFocusAndUpcomingSessions,
   getSessionLesson,
   getStudentTodayYmd,
+  hasRealTeacherUploadedContent,
+  isRealUploadedLessonItem,
   normalizeClassSessionsForStudent,
   SessionLessonResolverContext,
 } from '../utils/sessionLessonResolver';
@@ -378,20 +381,19 @@ export const StudentPortal: React.FC = () => {
   }, [starterBundle, firestoreUnits]);
 
   const lessonItems = useMemo(() => {
-    const byKey = new Map<string, LessonItem>();
-    if (starterBundle) {
-      for (const li of starterBundle.lessonItems) {
-        byKey.set(li.lessonCode ? `code:${li.levelId}:${li.lessonCode}` : li.id, li);
+    const byId = new Map<string, LessonItem>();
+    for (const li of levelLessonItems) {
+      if (isRealUploadedLessonItem(li)) {
+        byId.set(li.id, li);
       }
     }
-    for (const li of levelLessonItems) {
-      byKey.set(li.lessonCode ? `code:${li.levelId}:${li.lessonCode}` : li.id, li);
-    }
     for (const li of classLessonItems) {
-      byKey.set(li.lessonCode ? `code:${li.levelId}:${li.lessonCode}` : li.id, li);
+      if (isRealUploadedLessonItem(li)) {
+        byId.set(li.id, li);
+      }
     }
-    return Array.from(byKey.values()).sort((a, b) => (a.order || 0) - (b.order || 0));
-  }, [starterBundle, levelLessonItems, classLessonItems]);
+    return Array.from(byId.values()).sort((a, b) => (a.order || 0) - (b.order || 0));
+  }, [levelLessonItems, classLessonItems]);
   const [unitProgress, setUnitProgress] = useState<UnitProgress[]>([]);
   const [allowedDomains, setAllowedDomains] = useState<string[]>([
     typeof window !== 'undefined' ? window.location.origin : '',
@@ -455,7 +457,7 @@ export const StudentPortal: React.FC = () => {
     const byKey = new Map<string, ContentLessonDoc>();
     if (starterBundle) {
       for (const raw of starterBundle.contentLessons) {
-        if (raw.status === 'published') {
+        if (raw.status === 'published' && !DEMO_CONTENT_LESSON_IDS.has(raw.id)) {
           const item = normalizeLessonRecord(raw).item;
           const key = item.lessonCode ? item.lessonCode.toUpperCase() : item.id;
           byKey.set(key, item);
@@ -463,10 +465,17 @@ export const StudentPortal: React.FC = () => {
       }
     }
     for (const raw of firestoreStudioLessons) {
-      if (raw.status === 'published') {
+      if (raw.status === 'published' && !DEMO_CONTENT_LESSON_IDS.has(raw.id)) {
         const item = normalizeLessonRecord(raw).item;
         const key = item.lessonCode ? item.lessonCode.toUpperCase() : item.id;
-        byKey.set(key, item);
+        const existing = byKey.get(key);
+        if (
+          !existing ||
+          hasRealTeacherUploadedContent(item) ||
+          !hasRealTeacherUploadedContent(existing)
+        ) {
+          byKey.set(key, item);
+        }
       }
     }
     return Array.from(byKey.values());
@@ -1039,7 +1048,7 @@ export const StudentPortal: React.FC = () => {
       }
     }
 
-    // 2b. If student's users/{uid}.activeLevelIds is missing their enrolled class level and they have an active join code, sync via Tier 3 join-code rule
+    // 2b. If student's users/{uid}.activeLevelIds is missing their enrolled class level, sync via Tier 3 join-code or Tier 3c enrolled-class rule
     const currentUserLevels = effectiveProfile.activeLevelIds || [];
     const missingEnrolledLevels = enrolledClassLevels.filter(
       (lvl) => !currentUserLevels.some((cur) => isSameLevel(cur, lvl))
@@ -1047,17 +1056,52 @@ export const StudentPortal: React.FC = () => {
     const validJoinCode =
       classes.find((c) => c.joinCode && c.joinCodeActive)?.joinCode ||
       effectiveProfile.joinedWithCode;
-    if (missingEnrolledLevels.length > 0 && effectiveProfile.role === 'student' && validJoinCode) {
-      updateDoc(doc(db, 'users', effectiveProfile.uid), {
-        role: 'student',
-        status: 'Active',
-        joinedWithCode: validJoinCode,
-        activeLevelIds: enrolledClassLevels.slice(0, 12),
-        levelHistory: Array.from(
-          new Set([...(effectiveProfile.levelHistory || []), ...enrolledClassLevels])
-        ).slice(0, 12),
-        updatedAt: new Date().toISOString(),
-      }).catch(() => undefined);
+    const enrolledCohortWithStudent = classes.find((c) =>
+      (c.studentIds || []).includes(effectiveProfile.uid)
+    );
+    if (missingEnrolledLevels.length > 0 && effectiveProfile.role === 'student') {
+      const nextActiveLevels = Array.from(
+        new Set([...currentUserLevels, ...enrolledClassLevels])
+      ).slice(0, 12);
+      const nextLevelHistory = Array.from(
+        new Set([...(effectiveProfile.levelHistory || []), ...enrolledClassLevels])
+      ).slice(0, 12);
+      if (validJoinCode) {
+        updateDoc(doc(db, 'users', effectiveProfile.uid), {
+          role: 'student',
+          status: 'Active',
+          joinedWithCode: validJoinCode,
+          activeLevelIds: nextActiveLevels,
+          levelHistory: nextLevelHistory,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {
+          if (enrolledCohortWithStudent) {
+            updateDoc(doc(db, 'users', effectiveProfile.uid), {
+              role: 'student',
+              status: 'Active',
+              activeLevelIds: nextActiveLevels,
+              levelHistory: nextLevelHistory,
+              customFields: {
+                ...(effectiveProfile.customFields || {}),
+                syncedEnrolledClassId: enrolledCohortWithStudent.id,
+              },
+              updatedAt: new Date().toISOString(),
+            }).catch(() => undefined);
+          }
+        });
+      } else if (enrolledCohortWithStudent) {
+        updateDoc(doc(db, 'users', effectiveProfile.uid), {
+          role: 'student',
+          status: 'Active',
+          activeLevelIds: nextActiveLevels,
+          levelHistory: nextLevelHistory,
+          customFields: {
+            ...(effectiveProfile.customFields || {}),
+            syncedEnrolledClassId: enrolledCohortWithStudent.id,
+          },
+          updatedAt: new Date().toISOString(),
+        }).catch(() => undefined);
+      }
     }
 
     // 3. If student has 0 enrollments and 0 classes after 1.2s, check active classes and auto-link
@@ -1572,6 +1616,8 @@ export const StudentPortal: React.FC = () => {
     isGuardian,
     myLevelIds.join(','),
     enrolledClassIds.join(','),
+    (effectiveProfile?.activeLevelIds || []).join(','),
+    (effectiveProfile?.levelHistory || []).join(','),
   ]);
 
   const allAvailableLevels = useMemo(() => {

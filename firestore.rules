@@ -1889,6 +1889,32 @@ service cloud.firestore {
             'role', 'status', 'joinedWithCode', 'levelHistory', 'activeLevelIds', 'updatedAt'
           ])
         )
+        // Tier 3c: Student already listed in classes/{classId}.studentIds syncing their activeLevelIds from that class
+        || (
+          request.auth.uid == userId
+          && existing().role in ['pending', 'student']
+          && incoming().role == 'student'
+          && incoming().status == 'Active'
+          && incoming().uid == existing().uid
+          && incoming().email == existing().email
+          && incoming().createdAt == existing().createdAt
+          && 'customFields' in incoming()
+          && incoming().customFields is map
+          && 'syncedEnrolledClassId' in incoming().customFields
+          && isValidId(incoming().customFields.syncedEnrolledClassId)
+          && exists(/databases/$(database)/documents/classes/$(incoming().customFields.syncedEnrolledClassId))
+          && request.auth.uid in get(/databases/$(database)/documents/classes/$(incoming().customFields.syncedEnrolledClassId)).data.studentIds
+          && 'activeLevelIds' in incoming()
+          && incoming().activeLevelIds is list
+          && (
+            (!('activeLevelIds' in existing()) || !(existing().activeLevelIds is list))
+            ? incoming().activeLevelIds.hasOnly(levelAliases(get(/databases/$(database)/documents/classes/$(incoming().customFields.syncedEnrolledClassId)).data.levelId))
+            : incoming().activeLevelIds.hasOnly(existing().activeLevelIds.concat(levelAliases(get(/databases/$(database)/documents/classes/$(incoming().customFields.syncedEnrolledClassId)).data.levelId)))
+          )
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'status', 'levelHistory', 'activeLevelIds', 'customFields', 'updatedAt'
+          ])
+        )
         // Tier 3b: Pending user claiming an active owner-issued email invite in /roles/{email}
         || (
           request.auth.uid == userId
@@ -3557,7 +3583,10 @@ service cloud.firestore {
         )
         || (
           isVisibleNow(existing())
-          && isAssignedToStudent(existing())
+          && (
+            isAssignedToStudent(existing())
+            || request.auth.uid in get(/databases/$(database)/documents/classes/$(existing().classId)).data.studentIds
+          )
           && (
             request.auth.uid in existing().studentIds
             || ('guardianIds' in existing() && request.auth.uid in existing().guardianIds)

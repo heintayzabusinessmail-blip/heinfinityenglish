@@ -9682,8 +9682,20 @@ export function buildReorderSessionsToEmpowerPreview(params: {
   allLessons?: ContentLessonDoc[];
 }): EmpowerReorderPreviewRow[] {
   const { cohort, sessions, classLessons, lessonItems, allLessons } = params;
-  const classSessions = [...sessions]
-    .filter((s) => s.classId === cohort.id && s.status !== 'Cancelled')
+  const rawClassSessions = sessions.filter(
+    (s) =>
+      s.classId === cohort.id &&
+      s.status !== 'Cancelled' &&
+      (s.status as string) !== 'Archived'
+  );
+  const effectiveStartDate = getEffectiveClassStartDate(cohort, rawClassSessions);
+  const dedupedClassSessions = deduplicateClassSessions({
+    sessions: rawClassSessions,
+    classLessons,
+    lessonItems,
+  }).keptSessions;
+  const classSessions = [...dedupedClassSessions]
+    .filter((s) => !isPreStartUnheldSession(s, effectiveStartDate))
     .sort((a, b) =>
       `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
     );

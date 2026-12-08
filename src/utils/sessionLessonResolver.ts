@@ -60,6 +60,180 @@ export function extractCanonicalLessonCode(raw?: string | null): string {
   return match[0].toUpperCase().replace('B1+', 'B1P');
 }
 
+export const DEMO_LESSON_ITEM_IDS = new Set<string>([
+  'li_b2_u1_slides',
+  'li_b2_u1_practice',
+  'li_b2_u1_video',
+  'li_b2_u2_practice',
+  'li_b2_u2_pdf',
+  'li_b2_u3_practice',
+  'li_a2_u1_practice',
+  'li_c1_u1_practice',
+]);
+
+export const DEMO_CONTENT_LESSON_IDS = new Set<string>([
+  'cl_b2_u1_ppp_grammar',
+  'cl_b2_u1_reading',
+  'cl_a2_u1_teacher_draft',
+]);
+
+/**
+ * Returns true if a URL is empty or a starter/demo placeholder URL rather than a real teacher upload.
+ */
+export function isDummyOrStarterUrl(url?: string | null): boolean {
+  if (!url) return true;
+  const trimmed = url.trim();
+  if (!trimmed) return true;
+  if (/^https?:\/\/heinfinityenglish\.com\/lessons\//i.test(trimmed)) return true;
+  if (/^\/practice-demo\.html/i.test(trimmed)) return true;
+  if (trimmed.includes('1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms')) return true;
+  if (trimmed.includes('dQw4w9WgXcQ')) return true;
+  if (/^https?:\/\/drive\.google\.com\/?$/i.test(trimmed)) return true;
+  return false;
+}
+
+/**
+ * Returns true ONLY for lessonItems that were genuinely uploaded/created by the teacher/owner,
+ * excluding starter seed placeholders (`li_L3-B1-...`) and demoData.ts items.
+ */
+export function isRealUploadedLessonItem(li?: LessonItem | null): boolean {
+  if (!li || !li.id) return false;
+  if (DEMO_LESSON_ITEM_IDS.has(li.id)) return false;
+  if (/^li_L[1-6]-/i.test(li.id) && isDummyOrStarterUrl(li.url)) return false;
+  if (
+    (li.type === 'Slides' ||
+      li.type === 'Video' ||
+      li.type === 'PDF-worksheet' ||
+      li.type === 'Practice website') &&
+    isDummyOrStarterUrl(li.url)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Returns true ONLY for blocks that contain real teacher-uploaded or teacher-edited content,
+ * filtering out untouched `createBlankLessonBlock` boilerplate and starter seed placeholder blocks.
+ */
+export function isRealTeacherUploadedOrEditedBlock(blk?: LessonBlock | null): boolean {
+  if (!blk || !blk.type) return false;
+  const blockType = String(blk.type);
+  if (blockType === 'teacher_note') return false;
+
+  // Starter seed auto-generated goals & quiz blocks (`L3-B1-U01-1A_b_goals`, `L3-B1-U01-1A_b_quiz`)
+  if (/_b_(?:goals|quiz)$/i.test(blk.id || '')) return false;
+
+  if (
+    blockType === 'slides' ||
+    blockType === 'video' ||
+    blockType === 'audio' ||
+    blockType === 'file' ||
+    blockType === 'pdf' ||
+    blockType === 'image' ||
+    blockType === 'practice_website' ||
+    blockType === 'practice_embed'
+  ) {
+    return !isDummyOrStarterUrl(blk.url);
+  }
+
+  if (blockType === 'vocabulary' || blockType === 'vocab_list') {
+    const items = (blk.vocabItems || []).filter(
+      (v) =>
+        v &&
+        v.word &&
+        v.word.trim() !== '' &&
+        !(
+          v.word.trim().toLowerCase() === 'resilient' &&
+          (v.meaning || '').includes('able to recover quickly')
+        )
+    );
+    return items.length > 0;
+  }
+
+  if (blockType === 'pronunciation') {
+    const items = (blk.pronunciationItems || []).filter(
+      (p) =>
+        p &&
+        p.word &&
+        p.word.trim() !== '' &&
+        !(p.word.trim().toLowerCase() === 'photographer' && p.stressPattern === 'oOoo')
+    );
+    return items.length > 0;
+  }
+
+  if (blockType === 'grammar') {
+    if (
+      blk.grammarForm === 'Subject + had + past participle' &&
+      (blk.grammarMeaning || '').includes('Action completed before another past point')
+    ) {
+      return false;
+    }
+    return Boolean((blk.grammarForm || '').trim() || (blk.grammarMeaning || '').trim());
+  }
+
+  if (blockType === 'goals') {
+    const goals = (blk.goals || [])
+      .map((g) => (g || '').trim())
+      .filter(
+        (g) =>
+          Boolean(g) &&
+          g !== 'Understand and use the target language naturally in context.' &&
+          g !== 'Complete the guided practice with at least 70% accuracy.' &&
+          !/^Complete the .* interactive practice set for this lesson\.$/i.test(g)
+      );
+    return goals.length > 0;
+  }
+
+  if (blockType === 'heading') {
+    const text = (blk.text || '').trim();
+    const title = (blk.title || '').trim();
+    if (!text && (!title || title === 'Section heading')) return false;
+    return true;
+  }
+
+  if (blockType === 'text' || blockType === 'callout' || blockType === 'reading') {
+    const text = (blk.text || '').trim();
+    if (
+      !text ||
+      text === 'Write clear instructions, explanation, or reading text here.' ||
+      text === 'Paste or write your reading passage here. Separate paragraphs with a blank line.' ||
+      text === 'Remember to check the time marker before choosing the verb form.'
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  if (blockType === 'discussion' || blockType === 'speaking' || blockType === 'assignment') {
+    const text = (blk.text || '').trim();
+    if (
+      !text ||
+      text === 'Work with your partner and discuss the questions below for 3 minutes.' ||
+      text === 'Prepare for 60 seconds, then speak for 1–2 minutes on the prompt.' ||
+      text === 'Write 120–150 words using at least 5 target expressions from today’s lesson.'
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  if (blockType === 'quiz' || blockType === 'quiz_embed') {
+    // Exclude blank unlinked quiz blocks created by createBlankLessonBlock('quiz')
+    if (!blk.quizId && isDummyOrStarterUrl(blk.url)) return false;
+    return true;
+  }
+
+  return true;
+}
+
+export function hasRealTeacherUploadedContent(
+  doc?: { blocks?: LessonBlock[] } | null
+): boolean {
+  if (!doc || !Array.isArray(doc.blocks)) return false;
+  return doc.blocks.some((b) => isRealTeacherUploadedOrEditedBlock(b));
+}
+
 export interface CanonicalLevelFilterOption {
   value: string;
   levelId: string;
@@ -1015,39 +1189,29 @@ export function isPreStartUnheldSession(
 }
 
 /**
- * Determines whether a session in the active sequence consumes a lesson in Empower order mode.
- * - Today and future sessions always consume their planned lesson in order (1A, 1B, 1C...).
- * - Past sessions ONLY consume a lesson if they were actually taught/completed (or Buddy Class with Yu Yu's taught 1A session).
- * - A past session that was not held, not marked Completed by teacher/owner, and has no attendance does NOT use up a lesson.
+ * Determines whether a session in the active sequence (on or after effectiveStartDate)
+ * consumes a lesson in Empower order mode.
+ * - Pre-start unheld test sessions (e.g. 30 Nov, 1 Dec before start date 7 Dec) are already
+ *   excluded by isPreStartUnheldSession before this runs.
+ * - Every active session on or after the class's effectiveStartDate keeps its 1-to-1 lesson
+ *   (Session #1 = 1A, Session #2 = 1B, Session #3 = 1C...) unless explicitly marked Cancelled or Missed.
  */
 export function didPastSessionConsumeLesson(
   session: ClassSession,
-  cohort: ClassCohort | null | undefined,
-  activeIndexInClass: number,
-  attendance: AttendanceRecord[] = [],
-  schoolTimeZone: string = DEFAULT_SCHOOL_TIMEZONE,
-  nowMs: number = Date.now()
+  _cohort: ClassCohort | null | undefined,
+  _activeIndexInClass: number,
+  _attendance: AttendanceRecord[] = [],
+  _schoolTimeZone: string = DEFAULT_SCHOOL_TIMEZONE,
+  _nowMs: number = Date.now()
 ): boolean {
-  const schoolTodayYmd = getStudentTodayYmd(schoolTimeZone);
-  const { endMs } = getSessionTimeBoundsMs(session, schoolTimeZone);
-  const isStrictlyPast =
-    session.date < schoolTodayYmd && (!Number.isFinite(endMs) || nowMs > endMs);
-
-  if (!isStrictlyPast) {
-    return true;
+  if (
+    session.status === 'Cancelled' ||
+    session.status === 'Missed' ||
+    (session.status as string) === 'Archived'
+  ) {
+    return false;
   }
-
-  if (wasSessionActuallyHeldOrCompleted(session, attendance, schoolTimeZone, nowMs)) {
-    return true;
-  }
-
-  // Preserve Buddy Class with Yu Yu's first session (1A) which was really taught so its next session stays 1B
-  const className = cohort?.name || session.className || '';
-  if (/buddy\s+class\s+with\s+yu\s+yu/i.test(className) && activeIndexInClass === 0) {
-    return true;
-  }
-
-  return false;
+  return true;
 }
 
 export function shouldSuggestMarkSessionCompleted(
@@ -1136,8 +1300,6 @@ export function getSessionLesson(
     quizzes,
     quizAliasToCanonicalId,
     targetStudentId,
-    completedLessonSet,
-    attendance,
     quizAttempts,
     recentlyUpdatedLessonKeys,
     userTimeZone,
@@ -1171,47 +1333,67 @@ export function getSessionLesson(
 
   const sessCodeUpper = (sess.lessonCode || '').trim().toUpperCase();
 
-  // 1. Match Class Copy (classLessons) STRICTLY by lessonCode FIRST when session has a lessonCode!
-  //    NEVER match a stale classLesson from a different lessonCode just because cl.sessionId === sess.id!
-  const classLesson =
-    (sessCodeUpper
-      ? classLessonsDocs.find(
-          (cl) =>
-            cl.classId === sess.classId &&
-            isSameLevel(
-              inferLevelFromLessonCode(cl.lessonCode, cl.levelId || cohortLevelId),
-              cohortLevelId
-            ) &&
-            (cl.lessonCode || '').trim().toUpperCase() === sessCodeUpper
-        )
-      : classLessonsDocs.find(
-          (cl) =>
-            cl.classId === sess.classId &&
-            isSameLevel(cl.levelId || cohortLevelId, cohortLevelId) &&
-            cl.sessionId === sess.id &&
-            !cl.lessonCode
-        )) || null;
+  // 1. Match Class Copy (classLessons) STRICTLY by classId and lessonCode FIRST when session has a lessonCode!
+  //    Prefer a classLesson that contains real teacher-uploaded/edited blocks.
+  const matchingClassLessons = sessCodeUpper
+    ? classLessonsDocs.filter(
+        (cl) =>
+          cl.classId === sess.classId &&
+          isSameLevel(
+            inferLevelFromLessonCode(cl.lessonCode, cl.levelId || cohortLevelId),
+            cohortLevelId
+          ) &&
+          (cl.lessonCode || '').trim().toUpperCase() === sessCodeUpper
+      )
+    : classLessonsDocs.filter(
+        (cl) =>
+          cl.classId === sess.classId &&
+          isSameLevel(cl.levelId || cohortLevelId, cohortLevelId) &&
+          cl.sessionId === sess.id &&
+          !cl.lessonCode
+      );
 
-  // 2. Match Master Lesson (contentTree) strictly by lessonCode or studioLessonId in same level
-  const masterLesson =
-    (sessCodeUpper
-      ? publishedStudioLessons.find(
-          (l) =>
-            isSameLevel(l.levelId, cohortLevelId) &&
-            ((l.lessonCode || '').trim().toUpperCase() === sessCodeUpper ||
-              l.id === sanitizeId(`studio_${sess.lessonCode}`))
-        )
-      : undefined) ||
-    (sess.studioLessonId
-      ? publishedStudioLessons.find(
-          (l) => isSameLevel(l.levelId, cohortLevelId) && l.id === sess.studioLessonId
-        )
-      : undefined) ||
+  const classLesson =
+    matchingClassLessons.find((cl) => hasRealTeacherUploadedContent(cl)) ||
+    matchingClassLessons[0] ||
     null;
 
-  // 3. Match lessonItems STRICTLY for THIS session / lessonCode — NEVER dump the entire unit!
+  // 2. Match Master Lesson (contentTree) strictly by lessonCode or studioLessonId in same level,
+  //    excluding demoData lessons and lessons restricted to other classes.
+  const matchingMasterLessons = publishedStudioLessons.filter((l) => {
+    if (!l || DEMO_CONTENT_LESSON_IDS.has(l.id)) return false;
+    if (!isSameLevel(l.levelId, cohortLevelId)) return false;
+    if (
+      (l.visibilityScope === 'selected_classes' || l.visibilityScope === 'chosen_classes') &&
+      Array.isArray(l.assignedClassIds) &&
+      l.assignedClassIds.length > 0 &&
+      !l.assignedClassIds.includes(sess.classId)
+    ) {
+      return false;
+    }
+    if (sessCodeUpper) {
+      return (
+        (l.lessonCode || '').trim().toUpperCase() === sessCodeUpper ||
+        l.id === sanitizeId(`studio_${sess.lessonCode}`)
+      );
+    }
+    if (sess.studioLessonId) {
+      return l.id === sess.studioLessonId;
+    }
+    return false;
+  });
+
+  const masterLesson =
+    matchingMasterLessons.find((l) => hasRealTeacherUploadedContent(l)) ||
+    matchingMasterLessons[0] ||
+    null;
+
+  // 3. Match ONLY real teacher-uploaded lessonItems STRICTLY for THIS class & session / lessonCode!
   const matchingItems = lessonItems.filter((li) => {
     if (li.published === false) return false;
+    if (!isRealUploadedLessonItem(li)) return false;
+    if (li.classId && li.classId !== sess.classId) return false;
+    if (li.scope === 'class' && li.classId !== sess.classId) return false;
     if (li.levelId && !isSameLevel(li.levelId, cohortLevelId)) return false;
     if (
       li.lessonCode &&
@@ -1220,6 +1402,7 @@ export function getSessionLesson(
       return false;
     }
     if (
+      li.scope !== 'class' &&
       li.assignedStudentIds &&
       li.assignedStudentIds.length > 0 &&
       !li.assignedStudentIds.includes(targetStudentId)
@@ -1301,20 +1484,24 @@ export function getSessionLesson(
       ? cleanUnitTitle(rawUnitNum, classLesson.unitTitle)
       : canonicalUnitTitle;
 
+  const classUploadedBlocks = (classLesson?.blocks || []).filter((b) =>
+    isRealTeacherUploadedOrEditedBlock(b)
+  );
+  const masterUploadedBlocks = (masterLesson?.blocks || []).filter((b) =>
+    isRealTeacherUploadedOrEditedBlock(b)
+  );
+
   const useCustom =
     Boolean(classLesson) &&
-    (classLesson?.isCustomised ||
+    (classUploadedBlocks.length > 0 ||
+      classLesson?.isCustomised ||
       cohort?.lessonMode === 'customised_per_class' ||
       cohort?.lessonMode === 'teacher_prepared_only');
 
   const rawPrimaryBlocks: LessonBlock[] =
-    useCustom && classLesson
-      ? [...(classLesson.blocks || [])]
-      : masterLesson && masterLesson.blocks.length > 0
-        ? [...masterLesson.blocks]
-        : classLesson && classLesson.blocks.length > 0
-          ? [...classLesson.blocks]
-          : [];
+    classUploadedBlocks.length > 0
+      ? [...classUploadedBlocks, ...masterUploadedBlocks]
+      : [...masterUploadedBlocks];
 
   // 6. Synthesize blocks from session notes, matching lessonItems, and matchedPracticeQuiz
   const synthesizedBlocks: LessonBlock[] = [];
@@ -1723,44 +1910,71 @@ export function getSessionLesson(
     }
   }
 
-  const homeMaterialBlocks = visibleNowBlocks.filter((b) =>
-    [
-      'slides',
-      'video',
-      'audio',
-      'file',
-      'pdf',
-      'practice_website',
-      'practice_embed',
-      'quiz',
-      'quiz_embed',
-      'assignment',
-      'vocabulary',
-      'grammar',
-      'pronunciation',
-    ].includes(b.type)
+  // On Student Home, only render blocks that the teacher genuinely uploaded/edited
+  // (and exclude auto-synthesized `blk_prac_${sess.id}` quiz blocks since the Home card header already renders `[Start practice (10 Qs)]`).
+  const homeMaterialBlocks = visibleNowBlocks.filter(
+    (b) =>
+      b.id !== `blk_prac_${sess.id}` &&
+      isRealTeacherUploadedOrEditedBlock(b) &&
+      [
+        'slides',
+        'video',
+        'audio',
+        'file',
+        'pdf',
+        'image',
+        'practice_website',
+        'practice_embed',
+        'assignment',
+        'vocabulary',
+        'grammar',
+        'pronunciation',
+        'text',
+        'reading',
+        'discussion',
+        'speaking',
+      ].includes(b.type)
   );
 
   const availableChips: string[] = [];
   if (
-    visibleNowBlocks.some((b) => b.type === 'slides') ||
+    visibleNowBlocks.some((b) => b.type === 'slides' && isRealTeacherUploadedOrEditedBlock(b)) ||
     effectiveDoc.blocks.some(
-      (b) => b.type === 'slides' && (!b.visibilityWindow || b.visibilityWindow === 'always')
+      (b) =>
+        b.type === 'slides' &&
+        isRealTeacherUploadedOrEditedBlock(b) &&
+        (!b.visibilityWindow || b.visibilityWindow === 'always')
     )
   ) {
     availableChips.push('Slides');
   }
-  if (visibleNowBlocks.some((b) => b.type === 'video')) availableChips.push('Video');
-  if (visibleNowBlocks.some((b) => b.type === 'audio')) availableChips.push('Audio');
-  if (visibleNowBlocks.some((b) => b.type === 'file')) availableChips.push('Worksheet');
-  if (visibleNowBlocks.some((b) => b.type === 'vocabulary')) availableChips.push('Vocabulary');
+  if (visibleNowBlocks.some((b) => b.type === 'video' && isRealTeacherUploadedOrEditedBlock(b))) {
+    availableChips.push('Video');
+  }
+  if (visibleNowBlocks.some((b) => b.type === 'audio' && isRealTeacherUploadedOrEditedBlock(b))) {
+    availableChips.push('Audio');
+  }
+  if (visibleNowBlocks.some((b) => b.type === 'file' && isRealTeacherUploadedOrEditedBlock(b))) {
+    availableChips.push('Worksheet');
+  }
+  if (
+    visibleNowBlocks.some((b) => b.type === 'vocabulary' && isRealTeacherUploadedOrEditedBlock(b))
+  ) {
+    availableChips.push('Vocabulary');
+  }
   if (
     matchedPracticeQuiz ||
-    visibleNowBlocks.some((b) => b.type === 'quiz' || b.type === 'practice_website')
+    visibleNowBlocks.some(
+      (b) =>
+        (b.type === 'quiz' || b.type === 'practice_website') &&
+        isRealTeacherUploadedOrEditedBlock(b)
+    )
   ) {
     availableChips.push('Practice');
   }
-  if (visibleNowBlocks.some((b) => b.type === 'assignment')) {
+  if (
+    visibleNowBlocks.some((b) => b.type === 'assignment' && isRealTeacherUploadedOrEditedBlock(b))
+  ) {
     availableChips.push('Homework');
   }
 

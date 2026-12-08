@@ -109,21 +109,18 @@ export const ClassLessonPrepareModal: React.FC<ClassLessonPrepareModalProps> = (
   }, [existingClassLesson, cohort.classLessonMode]);
 
   const buildInitialDraft = (): ContentLessonDoc => {
+    const cleanExistingBlocks = (existingClassLesson?.blocks || []).filter(
+      (b) => b.type !== 'teacher_note'
+    );
+    const cleanMasterBlocks = (masterLesson?.blocks || []).filter(
+      (b) => b.type !== 'teacher_note' && !/_b_(?:goals|quiz)$/i.test(b.id || '')
+    );
     const baseBlocks: LessonBlock[] =
-      existingClassLesson && existingClassLesson.isCustomised
-        ? existingClassLesson.blocks
-        : cohort.classLessonMode === 'teacher_prepared_only' && !existingClassLesson
-        ? [
-            createBlankLessonBlock('goals', 1),
-            createBlankLessonBlock('heading', 2),
-            createBlankLessonBlock('text', 3),
-          ]
-        : masterLesson?.blocks || existingClassLesson?.blocks || [
-            createBlankLessonBlock('goals', 1),
-            createBlankLessonBlock('slides', 2),
-            createBlankLessonBlock('vocabulary', 3),
-            createBlankLessonBlock('quiz', 4),
-          ];
+      existingClassLesson && cleanExistingBlocks.length > 0
+        ? cleanExistingBlocks
+        : cleanMasterBlocks.length > 0
+        ? cleanMasterBlocks
+        : [createBlankLessonBlock('slides', 1)];
 
     return {
       id: classLessonId,
@@ -163,7 +160,7 @@ export const ClassLessonPrepareModal: React.FC<ClassLessonPrepareModalProps> = (
       ),
       visibilityScope: 'chosen_classes',
       assignedClassIds: [cohort.id],
-      assignedStudentIds: cohort.studentIds || [],
+      assignedStudentIds: [],
       points: masterLesson?.points || 20,
       attemptsAllowed: masterLesson?.attemptsAllowed || 0,
       completionRequirement: 'view',

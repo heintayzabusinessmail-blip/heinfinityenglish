@@ -65,6 +65,7 @@ import {
   updateClassScheduleAndSessions,
 } from '../services/firestoreService';
 import { evaluateBlockVisibilityForStudent } from '../utils/contentStudio';
+import { normalizeClassSessionsForStudent } from '../utils/sessionLessonResolver';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { getMyanmarTodayIso } from '../utils/myanmar';
@@ -589,13 +590,17 @@ export function EditClassScheduleAndLessonsModal({
   const [addingExtra, setAddingExtra] = useState(false);
   const [structureTick, setStructureTick] = useState(0);
 
-  const classSessions = useMemo(
-    () =>
-      existingSessions
-        .filter((s) => s.classId === cohort?.id)
-        .sort((a, b) => a.date.localeCompare(b.date)),
-    [existingSessions, cohort?.id]
-  );
+  const classSessions = useMemo(() => {
+    if (!cohort) return [];
+    return normalizeClassSessionsForStudent({
+      sessions: existingSessions.filter((s) => s.classId === cohort.id),
+      classes: [cohort],
+      publishedStudioLessons: contentStudioLessons,
+      attendance,
+    }).sort((a, b) =>
+      `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
+    );
+  }, [existingSessions, cohort, contentStudioLessons, attendance]);
 
   useEffect(() => {
     if (!open || !cohort) return;
