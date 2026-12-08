@@ -19,7 +19,10 @@ import {
 import {
   buildDeterministicSessionId,
   compareEmpowerLessonCodes,
+  computeEndTime,
   formatCleanLessonTitle,
+  generateValidClassDates,
+  generateValidClassDatesInRange,
   getCanonicalEmpowerUnitTitle,
   getStructureItemByLessonCode,
   getStructureItemsForLevel,
@@ -523,6 +526,85 @@ export function deduplicateClassSessions(params: {
  * - For Empower-ordered classes whose non-manual sessions are out-of-order, duplicated, or missing codes,
  *   aligns them strictly to canonical Empower order (1A, 1B, 1C, 1D, 2A...).
  */
+function synthesizeEmpowerSessionsForCohort(params: {
+  cohort: ClassCohort;
+  effectiveStartDate: string;
+  structureItems: ReturnType<typeof getStructureItemsForLevel>;
+}): ClassSession[] {
+  const { cohort, effectiveStartDate, structureItems } = params;
+  if (structureItems.length === 0) return [];
+  const startDate =
+    effectiveStartDate && /^\d{4}-\d{2}-\d{2}$/.test(effectiveStartDate)
+      ? effectiveStartDate
+      : cohort.startDate && /^\d{4}-\d{2}-\d{2}$/.test(cohort.startDate)
+        ? cohort.startDate
+        : getStudentTodayYmd(DEFAULT_SCHOOL_TIMEZONE);
+  const scheduleDays =
+    cohort.scheduleDays && cohort.scheduleDays.length > 0 ? cohort.scheduleDays : ['Mon', 'Tue'];
+  const startTimeMmt = (cohort.scheduleTimeMmt || '19:00').trim();
+  const durationMinutes = Number(cohort.durationMinutes) || 90;
+  const endTimeMmt = computeEndTime(startTimeMmt, durationMinutes);
+  const durationHours = Number((durationMinutes / 60).toFixed(2));
+
+  let dates: string[] = [];
+  if (cohort.endDate && /^\d{4}-\d{2}-\d{2}$/.test(cohort.endDate) && cohort.endDate >= startDate) {
+    dates = generateValidClassDatesInRange({
+      startDate,
+      endDate: cohort.endDate,
+      scheduleDays,
+      skipHolidayDates: [],
+      customSkippedDates: cohort.skippedDates || [],
+      maxDates: structureItems.length,
+    });
+  }
+  if (dates.length === 0) {
+    dates = generateValidClassDates({
+      startDate,
+      scheduleDays,
+      skipHolidayDates: [],
+      customSkippedDates: cohort.skippedDates || [],
+      neededCount: Math.min(structureItems.length, 28),
+    });
+  }
+
+  return dates.slice(0, structureItems.length).map((dateIso, idx) => {
+    const struct = structureItems[idx];
+    const cleanTitle = formatCleanLessonTitle(
+      struct.lessonName,
+      struct.lessonCode,
+      struct.shortLessonCode
+    );
+    return {
+      id: buildDeterministicSessionId(cohort.id, dateIso, startTimeMmt),
+      classId: cohort.id,
+      className: cohort.name,
+      levelId: cohort.levelId,
+      lessonLevelId: cohort.levelId,
+      teacherIds: cohort.teacherIds || [],
+      studentIds: cohort.studentIds || [],
+      date: dateIso,
+      startTimeMmt,
+      endTimeMmt,
+      startAtUtc: `${dateIso}T${startTimeMmt}:00+06:30`,
+      endAtUtc: `${dateIso}T${endTimeMmt}:00+06:30`,
+      createdInTimeZone: cohort.createdInTimeZone || DEFAULT_SCHOOL_TIMEZONE,
+      durationHours,
+      unitNumber: struct.unitNumber,
+      sessionNumber: idx + 1,
+      lessonCode: struct.lessonCode,
+      lessonTitle: cleanTitle,
+      topic: cleanTitle,
+      practiceSetId: struct.practiceSetId || `${struct.lessonCode}-PRAC`,
+      studioLessonId: struct.lessonCode,
+      sessionKind: 'lesson',
+      practiceReleaseMode: 'open_now',
+      meetingUrl: cohort.meetingUrl || '',
+      attendanceConfirmed: false,
+      status: 'Scheduled',
+    };
+  });
+}
+
 export function normalizeClassSessionsForStudent(params: {
   sessions: ClassSession[];
   classes: ClassCohort[];
@@ -539,7 +621,7 @@ export function normalizeClassSessionsForStudent(params: {
     lessonItems = [],
     classLessons = [],
   } = params;
-  if (sessions.length === 0 || classes.length === 0) return [];
+  if (classes.length === 0) return [];
 
   const validClasses = classes.filter(
     (c) => !isOrphanOrTestClass(c.id, c.name, c)
@@ -596,9 +678,9 @@ export function normalizeClassSessionsForStudent(params: {
 
   const result: ClassSession[] = [];
 
-  for (const [cid, classSessList] of byClass.entries()) {
-    const cohort = cohortById.get(cid);
-    if (!cohort) continue;
+  for (const cohort of effectiveClasses) {
+    if (cohort.status === 'Archived') continue;
+    const classSessList = byClass.get(cohort.id) || [];
 
     const rawNonCancelled = classSessList.filter(
       (s) => s.status !== 'Cancelled' && (s.status as string) !== 'Archived'
@@ -641,7 +723,7 @@ export function normalizeClassSessionsForStudent(params: {
       return true;
     });
 
-    const activeList = filteredKept.sort((a, b) =>
+    let activeList = filteredKept.sort((a, b) =>
       `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
     );
 
@@ -691,6 +773,14 @@ export function normalizeClassSessionsForStudent(params: {
           b.order
         )
       );
+
+    if (activeList.length === 0 && structureItems.length > 0) {
+      activeList = synthesizeEmpowerSessionsForCohort({
+        cohort,
+        effectiveStartDate,
+        structureItems,
+      });
+    }
 
     const existingLessonPayloads = activeList
       .filter(
@@ -2210,6 +2300,18 @@ export function buildNormalizedScheduleView(params: {
     }
   }
 
+  // Ensure every active class in cleanClasses has a group so classes with 0 Firestore sessions still synthesize Empower sessions
+  for (const c of cleanClasses) {
+    if (c.status === 'Archived') continue;
+    if (!byGroupKey.has(c.id)) {
+      byGroupKey.set(c.id, {
+        cohort: c,
+        isOrphan: false,
+        list: [],
+      });
+    }
+  }
+
   let duplicateRawCount = 0;
   const items: NormalizedScheduleSessionItem[] = [];
   const normViewerTz = normalizeTimeZone(viewerTimeZone);
@@ -2270,7 +2372,7 @@ export function buildNormalizedScheduleView(params: {
       return true;
     });
 
-    const sortedActive = [...filteredKept].sort((a, b) =>
+    let sortedActive = [...filteredKept].sort((a, b) =>
       `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
     );
 
@@ -2302,6 +2404,14 @@ export function buildNormalizedScheduleView(params: {
           b.order
         )
       );
+
+    if (sortedActive.length === 0 && isEmpowerOrderMode && cohort && structureItems.length > 0) {
+      sortedActive = synthesizeEmpowerSessionsForCohort({
+        cohort,
+        effectiveStartDate,
+        structureItems,
+      });
+    }
 
     let empowerCursor = 0;
     const allToRender = [...sortedActive, ...cancelledInGroup];

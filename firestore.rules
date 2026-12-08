@@ -1878,11 +1878,12 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode))
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.active == true
           && 'activeLevelIds' in incoming()
-          && get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId in incoming().activeLevelIds
+          && incoming().activeLevelIds is list
+          && incoming().activeLevelIds.hasAny(levelAliases(get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId))
           && (
             (!('activeLevelIds' in existing()) || !(existing().activeLevelIds is list))
-            ? incoming().activeLevelIds.hasOnly([get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId])
-            : incoming().activeLevelIds.hasOnly(existing().activeLevelIds.concat([get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId]))
+            ? incoming().activeLevelIds.hasOnly(levelAliases(get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId))
+            : incoming().activeLevelIds.hasOnly(existing().activeLevelIds.concat(levelAliases(get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId)))
           )
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'role', 'status', 'joinedWithCode', 'levelHistory', 'activeLevelIds', 'updatedAt'

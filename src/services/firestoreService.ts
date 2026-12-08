@@ -16,6 +16,7 @@ import {
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import { db, storage, handleFirestoreError, OperationType } from '../firebase/config';
 import {
+  computeEndDateForDurationMonths,
   computeSessionUtcRange,
   DEFAULT_SCHOOL_TIMEZONE,
   getSessionAttendanceWindowState,
@@ -1144,13 +1145,24 @@ export async function adminEnrollStudent(
       });
     }
 
-    // Backfill student.uid into all sessions and class lessonItems for this class
+    // Backfill student.uid into all sessions, class lessonItems, and classLessons for this class
     try {
-      const [sessSnap, liSnap] = await Promise.all([
+      const [sessSnap, liSnap, clSnap] = await Promise.all([
         getDocs(query(collection(db, 'sessions'), where('classId', '==', cohort.id))),
         getDocs(query(collection(db, 'lessonItems'), where('classId', '==', cohort.id))),
+        getDocs(query(collection(db, 'classLessons'), where('classId', '==', cohort.id))).catch(
+          () => null
+        ),
       ]);
-      if (sessSnap.empty || liSnap.empty) {
+      const activeSessionsAfterStart = sessSnap.docs
+        .map((d) => d.data() as ClassSession)
+        .filter(
+          (s) =>
+            s.status !== 'Cancelled' &&
+            (s.status as string) !== 'Archived' &&
+            (!cohort.startDate || s.date >= cohort.startDate)
+        );
+      if (activeSessionsAfterStart.length === 0 || liSnap.empty) {
         classNeedsScheduleBuild = true;
       }
       for (const sDoc of sessSnap.docs) {
@@ -1179,6 +1191,22 @@ export async function adminEnrollStudent(
               studentIds: [...lStudents, student.uid].slice(0, 50),
             },
           });
+        }
+      }
+      if (clSnap) {
+        for (const clDoc of clSnap.docs) {
+          const cl = clDoc.data() as ClassLessonDoc;
+          const clStudents = Array.from(new Set(cl.studentIds || []));
+          if (!clStudents.includes(student.uid)) {
+            ops.push({
+              type: 'update',
+              col: 'classLessons',
+              id: clDoc.id,
+              data: {
+                studentIds: [...clStudents, student.uid].slice(0, 80),
+              },
+            });
+          }
         }
       }
     } catch {
@@ -1287,16 +1315,23 @@ export async function adminEnrollStudent(
       await batch.commit();
     }
 
-    if (finalStatus === 'Active' && classNeedsScheduleBuild && cohort.startDate && cohort.endDate) {
+    if (finalStatus === 'Active' && classNeedsScheduleBuild) {
+      const effectiveStart = cohort.startDate || todayIso;
+      const effectiveEnd =
+        cohort.endDate && cohort.endDate >= effectiveStart
+          ? cohort.endDate
+          : computeEndDateForDurationMonths(effectiveStart, 3);
       await updateClassScheduleAndSessions({
         cohort: {
           ...cohort,
+          startDate: effectiveStart,
+          endDate: effectiveEnd,
           studentIds: nextStudents,
           guardianIds: nextGuardians,
           enrolledCount: nextStudents.length,
         },
-        newStartDate: cohort.startDate,
-        newEndDate: cohort.endDate,
+        newStartDate: effectiveStart,
+        newEndDate: effectiveEnd,
         durationPreset: cohort.durationPreset || 'custom',
         scheduleDays: cohort.scheduleDays?.length ? cohort.scheduleDays : ['Mon', 'Tue'],
         scheduleTimeMmt: cohort.scheduleTimeMmt || '19:00',
@@ -1306,7 +1341,7 @@ export async function adminEnrollStudent(
         selectedLessonCodes: cohort.selectedLessonCodes,
         priceMmk: cohort.priceMmk,
         priceBillingMode: cohort.priceBillingMode || 'per_course',
-        joinCodeExpiresAt: cohort.joinCodeExpiresAt || cohort.endDate,
+        joinCodeExpiresAt: cohort.joinCodeExpiresAt || effectiveEnd,
         updateUnpaidInvoices: false,
         existingSessions: [],
         existingClassLessons: [],
@@ -4845,6 +4880,8 @@ export async function saveClassFromWizard(
 
   const ops: Array<{ col: string; id: string; data: unknown }> = [];
 
+  const safeLevelId = sanitizeId(payload.cohort.levelId || 'B2');
+
   // Process imported/added students
   for (const stu of payload.importedStudents) {
     const cleanEmail = stu.email.trim().toLowerCase();
@@ -4862,6 +4899,8 @@ export async function saveClassFromWizard(
         role: 'student',
         phoneTelegram: (stu.phone || '').trim().slice(0, 80),
         joinedWithCode: cleanJoinCode,
+        activeLevelIds: [safeLevelId],
+        levelHistory: [safeLevelId],
         status: 'Active',
         createdAt: now,
         updatedAt: now,
@@ -4880,10 +4919,30 @@ export async function saveClassFromWizard(
           createdAt: now,
         },
       });
+    } else if (matched) {
+      const nextActiveLevels = Array.from(
+        new Set([...(matched.activeLevelIds || []), safeLevelId])
+      ).slice(0, 12);
+      const nextLevelHistory = Array.from(
+        new Set([...(matched.levelHistory || []), safeLevelId])
+      ).slice(0, 12);
+      ops.push({
+        col: 'users',
+        id: matched.uid,
+        data: stripUndefinedDeep({
+          ...matched,
+          role: matched.role === 'pending' ? 'student' : matched.role,
+          status: 'Active',
+          joinedWithCode: matched.joinedWithCode || cleanJoinCode,
+          activeLevelIds: nextActiveLevels,
+          levelHistory: nextLevelHistory,
+          updatedAt: now,
+        }),
+      });
     }
 
     studentIds.add(stuUid);
-    const enrId = makeId('enr');
+    const enrId = sanitizeId(`enr_${stuUid}_${classId}`);
     const enr: Enrollment = {
       id: enrId,
       studentId: stuUid,
@@ -4913,7 +4972,34 @@ export async function saveClassFromWizard(
   }
 
   const finalStudentIds = Array.from(studentIds).slice(0, 50);
-  const safeLevelId = sanitizeId(payload.cohort.levelId || 'B2');
+
+  // Also ensure any existing user selected directly into finalStudentIds has safeLevelId in activeLevelIds
+  for (const stuUid of finalStudentIds) {
+    const existingStu = payload.existingUsers.find((u) => u.uid === stuUid);
+    if (!existingStu) continue;
+    const hasLevel = (existingStu.activeLevelIds || []).some((l) => isSameLevel(l, safeLevelId));
+    if (!hasLevel || existingStu.role === 'pending') {
+      const nextActiveLevels = Array.from(
+        new Set([...(existingStu.activeLevelIds || []), safeLevelId])
+      ).slice(0, 12);
+      const nextLevelHistory = Array.from(
+        new Set([...(existingStu.levelHistory || []), safeLevelId])
+      ).slice(0, 12);
+      ops.push({
+        col: 'users',
+        id: existingStu.uid,
+        data: stripUndefinedDeep({
+          ...existingStu,
+          role: existingStu.role === 'pending' ? 'student' : existingStu.role,
+          status: 'Active',
+          joinedWithCode: existingStu.joinedWithCode || cleanJoinCode,
+          activeLevelIds: nextActiveLevels,
+          levelHistory: nextLevelHistory,
+          updatedAt: now,
+        }),
+      });
+    }
+  }
   const safeCourseId = sanitizeId(
     payload.cohort.courseId || `course_${safeLevelId.toLowerCase()}`
   );
@@ -7856,11 +7942,22 @@ export async function repairAllEnrollmentsAndRosters(
     await batch.commit();
   }
 
-  // Finally, check if any active class lost its sessions (or has missing sessions for its startDate..endDate)
+  // Finally, check if any active class lost its sessions (or has missing active sessions for its startDate..endDate)
   // and restore them in Empower lesson order with all enrolled studentIds
   for (const cls of classById.values()) {
-    if (cls.status !== 'Active' || !cls.startDate || !cls.endDate) continue;
+    if (cls.status !== 'Active') continue;
+    const effectiveStart = cls.startDate || todayIso;
+    const effectiveEnd =
+      cls.endDate && cls.endDate >= effectiveStart
+        ? cls.endDate
+        : computeEndDateForDurationMonths(effectiveStart, 3);
     const clsSessions = sessions.filter((s) => s.classId === cls.id);
+    const activeClsSessions = clsSessions.filter(
+      (s) =>
+        s.status !== 'Cancelled' &&
+        (s.status as string) !== 'Archived' &&
+        s.date >= effectiveStart
+    );
     const clsLessons = lessonItems.filter((li) => li.classId === cls.id);
     const preview = buildAutoScheduleForLevel({
       levelId: cls.levelId,
@@ -7869,8 +7966,8 @@ export async function repairAllEnrollmentsAndRosters(
       scheduleDays: cls.scheduleDays || ['Mon', 'Tue'],
       startTimeMmt: cls.scheduleTimeMmt || '19:00',
       durationMinutes: cls.durationMinutes || 90,
-      startDate: cls.startDate,
-      endDate: cls.endDate,
+      startDate: effectiveStart,
+      endDate: effectiveEnd,
       lessonPlanMode: 'empower_order',
       skipHolidayDates: [],
       customSkippedDates: cls.skippedDates || [],
@@ -7878,20 +7975,24 @@ export async function repairAllEnrollmentsAndRosters(
       allLessons: lessonItems,
       existingClassLessons: clsLessons,
     });
-    const hasUnsetFutureTopics = clsSessions.some(
+    const hasUnsetFutureTopics = activeClsSessions.some(
       (s) => !s.lessonCode && (!s.topic || s.topic === 'Lesson to be set')
     );
     const missingLessonsOrPractice =
       clsLessons.length === 0 || !(cls.linkedPracticeSetIds && cls.linkedPracticeSetIds.length > 0);
     if (
-      clsSessions.length < preview.validDates.length ||
+      activeClsSessions.length < preview.validDates.length ||
       hasUnsetFutureTopics ||
       missingLessonsOrPractice
     ) {
       await updateClassScheduleAndSessions({
-        cohort: cls,
-        newStartDate: cls.startDate,
-        newEndDate: cls.endDate,
+        cohort: {
+          ...cls,
+          startDate: effectiveStart,
+          endDate: effectiveEnd,
+        },
+        newStartDate: effectiveStart,
+        newEndDate: effectiveEnd,
         durationPreset: cls.durationPreset || 'custom',
         scheduleDays: cls.scheduleDays || ['Mon', 'Tue'],
         scheduleTimeMmt: cls.scheduleTimeMmt || '19:00',
@@ -7901,7 +8002,7 @@ export async function repairAllEnrollmentsAndRosters(
         selectedLessonCodes: cls.selectedLessonCodes,
         priceMmk: cls.priceMmk,
         priceBillingMode: cls.priceBillingMode || 'per_course',
-        joinCodeExpiresAt: cls.joinCodeExpiresAt || cls.endDate,
+        joinCodeExpiresAt: cls.joinCodeExpiresAt || effectiveEnd,
         updateUnpaidInvoices: false,
         existingSessions: clsSessions,
         existingClassLessons: clsLessons,

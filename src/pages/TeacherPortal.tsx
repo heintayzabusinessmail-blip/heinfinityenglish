@@ -181,6 +181,7 @@ import { CheckAllClassesModal } from '../components/CheckAllClassesModal';
 import { StaffHomeworkWorkspace } from '../components/StaffHomeworkWorkspace';
 import { SessionStatusControl } from '../components/SessionStatusControl';
 import { buildNormalizedScheduleView, NormalizedScheduleSessionItem } from '../utils/sessionLessonResolver';
+import { isSameLevel } from '../utils/quizEngine';
 
 type TeacherTab =
   | 'guide'
@@ -372,13 +373,13 @@ export const TeacherPortal: React.FC = () => {
 
   // Scope quizzes strictly to the teacher's assigned classes / levels
   const quizzes = useMemo(() => {
-    const myLevelIds = new Set(classes.map((c) => c.levelId));
+    const myLevelIds = Array.from(new Set(classes.map((c) => c.levelId)));
     const myClassIds = new Set(classes.map((c) => c.id));
     return allPublishedQuizzes.filter(
       (q) =>
         (q.teacherIds || []).includes(teacherUid) ||
         (q.classId && myClassIds.has(q.classId)) ||
-        myLevelIds.has(q.levelId)
+        myLevelIds.some((lvl) => isSameLevel(lvl, q.levelId))
     );
   }, [allPublishedQuizzes, classes, teacherUid]);
 
@@ -1646,7 +1647,9 @@ export const TeacherPortal: React.FC = () => {
   const sortedTeacherLessons = useMemo(
     () =>
       lessonItems
-        .filter((li) => myLevelIds.length === 0 || myLevelIds.includes(li.levelId))
+        .filter(
+          (li) => myLevelIds.length === 0 || myLevelIds.some((lvl) => isSameLevel(lvl, li.levelId))
+        )
         .sort((a, b) => (a.order || 0) - (b.order || 0)),
     [lessonItems, myLevelIds]
   );
@@ -3051,7 +3054,9 @@ export const TeacherPortal: React.FC = () => {
         {/* PHASE 2 & PART 5B: QUIZ & TEST STUDIO */}
         {activeTab === 'quizzes' && (
           <QuizBuilderCard
-            levels={levels.filter((l) => myLevelIds.length === 0 || myLevelIds.includes(l.id))}
+            levels={levels.filter(
+              (l) => myLevelIds.length === 0 || myLevelIds.some((lvl) => isSameLevel(lvl, l.id))
+            )}
             classes={classes}
             quizzes={quizzes}
             students={enrolledStudentProfiles}
@@ -3107,10 +3112,14 @@ export const TeacherPortal: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {classes.map((cls) => {
               const clsLessons = lessonItems.filter(
-                (li) => li.classId === cls.id || (li.scope === 'level' && li.levelId === cls.levelId)
+                (li) =>
+                  li.classId === cls.id ||
+                  (li.scope === 'level' && isSameLevel(li.levelId, cls.levelId))
               );
               const clsQuizzes = quizzes.filter(
-                (qz) => qz.classId === cls.id || (!qz.classId && qz.levelId === cls.levelId)
+                (qz) =>
+                  qz.classId === cls.id ||
+                  (!qz.classId && isSameLevel(qz.levelId, cls.levelId))
               );
               return (
                 <div key={cls.id} className="hq-card overflow-hidden p-0">

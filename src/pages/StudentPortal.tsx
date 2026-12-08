@@ -348,7 +348,7 @@ export const StudentPortal: React.FC = () => {
   const [classes, setClasses] = useState<ClassCohort[]>([]);
   const [sessions, setSessions] = useState<ClassSession[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
-  const [units, setUnits] = useState<Unit[]>([]);
+  const [firestoreUnits, setUnits] = useState<Unit[]>([]);
   const [levelLessonItems, setLevelLessonItems] = useState<LessonItem[]>([]);
   const [classLessonItems, setClassLessonItems] = useState<LessonItem[]>([]);
 
@@ -363,6 +363,19 @@ export const StudentPortal: React.FC = () => {
       cancelled = true;
     };
   }, []);
+
+  const units = useMemo(() => {
+    const byId = new Map<string, Unit>();
+    if (starterBundle) {
+      for (const u of starterBundle.units) {
+        if (u.published !== false) byId.set(u.id, u);
+      }
+    }
+    for (const u of firestoreUnits) {
+      if (u.published !== false) byId.set(u.id, u);
+    }
+    return Array.from(byId.values()).sort((a, b) => a.unitNumber - b.unitNumber);
+  }, [starterBundle, firestoreUnits]);
 
   const lessonItems = useMemo(() => {
     const byKey = new Map<string, LessonItem>();
@@ -437,7 +450,27 @@ export const StudentPortal: React.FC = () => {
   const [viewingReport, setViewingReport] = useState<ReportCard | null>(null);
   const [viewingCert, setViewingCert] = useState<Certificate | null>(null);
   // Part 6A/6B & Part B: Published Content Studio lessons, classLessons & assessments (NEVER drafts or private templates)
-  const [publishedStudioLessons, setPublishedStudioLessons] = useState<ContentLessonDoc[]>([]);
+  const [firestoreStudioLessons, setPublishedStudioLessons] = useState<ContentLessonDoc[]>([]);
+  const publishedStudioLessons = useMemo(() => {
+    const byKey = new Map<string, ContentLessonDoc>();
+    if (starterBundle) {
+      for (const raw of starterBundle.contentLessons) {
+        if (raw.status === 'published') {
+          const item = normalizeLessonRecord(raw).item;
+          const key = item.lessonCode ? item.lessonCode.toUpperCase() : item.id;
+          byKey.set(key, item);
+        }
+      }
+    }
+    for (const raw of firestoreStudioLessons) {
+      if (raw.status === 'published') {
+        const item = normalizeLessonRecord(raw).item;
+        const key = item.lessonCode ? item.lessonCode.toUpperCase() : item.id;
+        byKey.set(key, item);
+      }
+    }
+    return Array.from(byKey.values());
+  }, [starterBundle, firestoreStudioLessons]);
   const [classLessonsDocs, setClassLessonsDocs] = useState<ClassLessonDoc[]>([]);
   const [empowerStructureReady, setEmpowerStructureReady] = useState(false);
   const [recentlyUpdatedLessonKeys, setRecentlyUpdatedLessonKeys] = useState<Record<string, number>>({});
@@ -1238,7 +1271,27 @@ export const StudentPortal: React.FC = () => {
 
     // 3. Level-scoped units, levelLessonItems, quizzes, contentTree, and assessments
     // Use per-level equality filters + published/status filters so firestore.rules NEVER rejects list queries and NO composite index is required.
-    const levelSlice = myLevelIds.slice(0, 10);
+    // Expand each level in myLevelIds to include both its short code (e.g. 'B1') and canonical L-code (e.g. 'L3').
+    const LEVEL_QUERY_ALIASES: Record<string, string[]> = {
+      A1: ['A1', 'L1'],
+      L1: ['A1', 'L1'],
+      A2: ['A2', 'L2'],
+      L2: ['A2', 'L2'],
+      B1: ['B1', 'L3'],
+      L3: ['B1', 'L3'],
+      B1P: ['B1P', 'B1+', 'L4'],
+      'B1+': ['B1P', 'B1+', 'L4'],
+      L4: ['B1P', 'B1+', 'L4'],
+      B2: ['B2', 'L5'],
+      L5: ['B2', 'L5'],
+      C1: ['C1', 'L6'],
+      L6: ['C1', 'L6'],
+    };
+    const levelSlice = Array.from(
+      new Set(
+        myLevelIds.flatMap((lvl) => LEVEL_QUERY_ALIASES[lvl.toUpperCase()] || [lvl])
+      )
+    ).slice(0, 10);
     if (levelSlice.length > 0 && !isGuardian) {
       unsubs.push(
         onSnapshot(

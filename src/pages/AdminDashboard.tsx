@@ -699,6 +699,37 @@ export const AdminDashboard: React.FC = () => {
     );
   }, [effectiveProfile, useLocalDemo, demoData]);
 
+  const demoDataRef = React.useRef(demoData);
+  demoDataRef.current = demoData;
+
+  // Re-merge starter bundle into live state whenever loadStaticStarterBundle() finishes hydrating demoData
+  useEffect(() => {
+    if (!effectiveProfile || useLocalDemo) return;
+    const mergeById = <T extends { id: string }>(starterList: T[], liveList: T[]): T[] => {
+      const merged = new Map<string, T>();
+      (starterList || []).forEach((item) => {
+        if (item?.id) merged.set(item.id, item);
+      });
+      (liveList || []).forEach((item) => {
+        if (item?.id) merged.set(item.id, item);
+      });
+      return Array.from(merged.values());
+    };
+    const starterQuizzesOnly = (demoData.quizzes || []).filter(
+      (q) =>
+        q.starterBank ||
+        q.practiceKind === 'lesson_practice' ||
+        q.practiceKind === 'unit_review' ||
+        Boolean(q.lessonCode)
+    );
+    setLevels((prev) => ensureAllCanonicalLevels(mergeById(demoData.levels || [], prev)));
+    setUnits((prev) => mergeById(demoData.units || [], prev));
+    setLessonItems((prev) => mergeById(demoData.lessonItems || [], prev));
+    setQuizzes((prev) => mergeById(starterQuizzesOnly, prev));
+    setContentLessons((prev) => mergeById(demoData.contentTree || [], prev));
+    setQuestionBank((prev) => mergeById(demoData.questionBank || [], prev));
+  }, [effectiveProfile?.uid, useLocalDemo, demoData]);
+
   // Subscribe to all live Firestore collections when authenticated
   useEffect(() => {
     if (!effectiveProfile || useLocalDemo) return;
@@ -714,23 +745,24 @@ export const AdminDashboard: React.FC = () => {
       return Array.from(merged.values());
     };
 
-    const starterQuizzesOnly = (demoData.quizzes || []).filter(
-      (q) =>
-        q.starterBank ||
-        q.practiceKind === 'lesson_practice' ||
-        q.practiceKind === 'unit_review' ||
-        Boolean(q.lessonCode)
-    );
+    const getStarterQuizzesOnly = () =>
+      (demoDataRef.current.quizzes || []).filter(
+        (q) =>
+          q.starterBank ||
+          q.practiceKind === 'lesson_practice' ||
+          q.practiceKind === 'unit_review' ||
+          Boolean(q.lessonCode)
+      );
 
     // Immediately hydrate starter curriculum & 323 practice sets from local starter bundle
     // so Content Studio never shows 0 sets / 0 questions while Firestore listeners connect or if quota is reached
     setLevels((prev) =>
-      ensureAllCanonicalLevels(mergeById(demoData.levels || [], prev))
+      ensureAllCanonicalLevels(mergeById(demoDataRef.current.levels || [], prev))
     );
-    setUnits((prev) => mergeById(demoData.units || [], prev));
-    setLessonItems((prev) => mergeById(demoData.lessonItems || [], prev));
-    setQuizzes((prev) => mergeById(starterQuizzesOnly, prev));
-    setContentLessons((prev) => mergeById(demoData.contentTree || [], prev));
+    setUnits((prev) => mergeById(demoDataRef.current.units || [], prev));
+    setLessonItems((prev) => mergeById(demoDataRef.current.lessonItems || [], prev));
+    setQuizzes((prev) => mergeById(getStarterQuizzesOnly(), prev));
+    setContentLessons((prev) => mergeById(demoDataRef.current.contentTree || [], prev));
 
     const unsubs: (() => void)[] = [];
     const bind = <T,>(col: string, setter: (items: T[]) => void, maxDocs?: number) => {
@@ -747,15 +779,15 @@ export const AdminDashboard: React.FC = () => {
     bind<UserProfile>('users', (items) => setUsers(items.map(normalizeUserProfile)), 500);
     if (isOwner) bind<RoleInvite>('roles', setRoleInvites, 200);
     bind<Level>('levels', (items) =>
-      setLevels(ensureAllCanonicalLevels(mergeById(demoData.levels || [], items)))
+      setLevels(ensureAllCanonicalLevels(mergeById(demoDataRef.current.levels || [], items)))
     );
     bind<Course>('courses', setCourses, 100);
     bind<ClassCohort>('classes', (items) => setClasses(items.map(normalizeClassCohort)), 200);
     bind<Enrollment>('enrollments', (items) => setEnrollments(items.map(normalizeEnrollment)), 500);
     bind<WaitlistEntry>('waitlist', setWaitlist, 200);
-    bind<Unit>('units', (items) => setUnits(mergeById(demoData.units || [], items)));
+    bind<Unit>('units', (items) => setUnits(mergeById(demoDataRef.current.units || [], items)));
     bind<LessonItem>('lessonItems', (items) =>
-      setLessonItems(mergeById(demoData.lessonItems || [], items))
+      setLessonItems(mergeById(demoDataRef.current.lessonItems || [], items))
     );
     bind<UnitProgress>('unitProgress', setUnitProgress, 500);
     bind<ClassSession>('sessions', (items) => setSessions(items.map(normalizeSession)), 500);
@@ -769,7 +801,7 @@ export const AdminDashboard: React.FC = () => {
     // Phase 2 collections
     bind<RubricConfig>('rubrics', setRubrics, 100);
     bind<Quiz>('quizzes', (items) =>
-      setQuizzes(mergeById(starterQuizzesOnly, items))
+      setQuizzes(mergeById(getStarterQuizzesOnly(), items))
     );
     bind<Submission>('submissions', setSubmissions, 300);
     bind<Grade>('grades', setGrades, 500);
@@ -821,14 +853,14 @@ export const AdminDashboard: React.FC = () => {
     bind<CommentBankItem>('commentBank', setCommentBank, 200);
     bind<ReusableRubric>('rubricLibrary', setRubricLibrary, 100);
     // Phase 5B collections: hydrate 3,100-item starter Question Bank locally and stream only custom/edited questions
-    setQuestionBank(demoData.questionBank || []);
+    setQuestionBank(demoDataRef.current.questionBank || []);
     unsubs.push(
       onSnapshot(
         query(collection(db, 'questionBank'), where('editedByOwner', '==', true), limit(300)),
         (snap) => {
           const edited = snap.docs.map((d) => d.data() as QuestionBankItem);
           const map = new Map<string, QuestionBankItem>();
-          (demoData.questionBank || []).forEach((q) => map.set(q.id, q));
+          (demoDataRef.current.questionBank || []).forEach((q) => map.set(q.id, q));
           edited.forEach((q) => map.set(q.id, q));
           setQuestionBank(Array.from(map.values()));
         },
@@ -843,7 +875,7 @@ export const AdminDashboard: React.FC = () => {
     );
     // Part 6A/6B Content Studio collections
     bind<ContentLessonDoc>('contentTree', (items) =>
-      setContentLessons(mergeById(demoData.contentTree || [], items))
+      setContentLessons(mergeById(demoDataRef.current.contentTree || [], items))
     );
     bind<LessonTemplateDoc>('lessonTemplates', setLessonTemplates, 100);
     bind<StudioAssessment>('assessments', setStudioAssessments, 150);
@@ -970,7 +1002,7 @@ export const AdminDashboard: React.FC = () => {
     ) {
       return;
     }
-    const MAINT_KEY = 'heinfinity_auto_maintenance_done_v1';
+    const MAINT_KEY = 'heinfinity_auto_maintenance_done_v2';
     try {
       if (localStorage.getItem(MAINT_KEY) === '1') {
         autoMaintenanceRanRef.current = true;
@@ -5689,10 +5721,14 @@ export const AdminDashboard: React.FC = () => {
               {filteredClasses.map((cohort) => {
                 const isFull = cohort.enrolledCount >= cohort.capacity;
                 const cohortLessons = lessonItems.filter(
-                  (li) => li.classId === cohort.id || (li.scope === 'level' && li.levelId === cohort.levelId)
+                  (li) =>
+                    li.classId === cohort.id ||
+                    (li.scope === 'level' && isSameLevel(li.levelId, cohort.levelId))
                 );
                 const cohortQuizzes = quizzes.filter(
-                  (qz) => qz.classId === cohort.id || (!qz.classId && qz.levelId === cohort.levelId)
+                  (qz) =>
+                    qz.classId === cohort.id ||
+                    (!qz.classId && isSameLevel(qz.levelId, cohort.levelId))
                 );
                 return (
                   <div
