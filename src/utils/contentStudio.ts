@@ -17,6 +17,9 @@ import {
   TestBlueprintDoc,
 } from '../types/hq';
 import { getMyanmarTodayIso, sanitizeId } from './myanmar';
+import { uploadFileToFirestoreChunks } from './firestoreAssetStorage';
+
+let firebaseStorageUnavailable = false;
 
 export interface LessonBlockCatalogEntry {
   type: LessonBlockType;
@@ -1191,61 +1194,67 @@ export async function uploadLessonAssetFile(params: {
     : `lessons/${safeLessonId}/${Date.now()}_${cleanFileName}`;
 
   onProgress?.(5);
-  try {
-    const fileRef = storageRef(storage, storagePath);
-    const task = uploadBytesResumable(fileRef, file, {
-      contentType: file.type || 'application/octet-stream',
-    });
-
-    const url = await new Promise<string>((resolve, reject) => {
-      task.on(
-        'state_changed',
-        (snap) => {
-          if (snap.totalBytes > 0) {
-            const pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
-            onProgress?.(Math.max(5, Math.min(99, pct)));
-          }
-        },
-        (err) => reject(err),
-        async () => {
-          try {
-            const downloadUrl = await getDownloadURL(task.snapshot.ref);
-            resolve(downloadUrl);
-          } catch (e) {
-            reject(e);
-          }
-        }
-      );
-    });
-
-    onProgress?.(100);
-    return {
-      url,
-      fileName: file.name,
-      fileSizeBytes: file.size,
-      fileMimeType: file.type || 'application/octet-stream',
-      storagePath,
-    };
-  } catch (storageErr) {
-    // Fallback for small files (< 750 KB) if Storage bucket rules are not yet propagated
-    if (file.size <= 750 * 1024) {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(storageErr);
-        reader.readAsDataURL(file);
+  if (!firebaseStorageUnavailable) {
+    try {
+      const fileRef = storageRef(storage, storagePath);
+      const task = uploadBytesResumable(fileRef, file, {
+        contentType: file.type || 'application/octet-stream',
       });
+
+      const url = await new Promise<string>((resolve, reject) => {
+        const timeoutId = setTimeout(() => {
+          try {
+            task.cancel();
+          } catch {
+            // ignore cancel errors
+          }
+          reject(new Error('storage/timeout'));
+        }, 3500);
+
+        task.on(
+          'state_changed',
+          (snap) => {
+            if (snap.totalBytes > 0) {
+              const pct = Math.round((snap.bytesTransferred / snap.totalBytes) * 100);
+              onProgress?.(Math.max(5, Math.min(99, pct)));
+            }
+          },
+          (err) => {
+            clearTimeout(timeoutId);
+            reject(err);
+          },
+          async () => {
+            clearTimeout(timeoutId);
+            try {
+              const downloadUrl = await getDownloadURL(task.snapshot.ref);
+              resolve(downloadUrl);
+            } catch (e) {
+              reject(e);
+            }
+          }
+        );
+      });
+
       onProgress?.(100);
       return {
-        url: dataUrl,
+        url,
         fileName: file.name,
         fileSizeBytes: file.size,
         fileMimeType: file.type || 'application/octet-stream',
         storagePath,
       };
+    } catch {
+      firebaseStorageUnavailable = true;
     }
-    throw storageErr;
   }
+
+  return uploadFileToFirestoreChunks({
+    file,
+    lessonId: safeLessonId,
+    classId: safeClassId,
+    scope: 'lesson',
+    onProgress,
+  });
 }
 
 // ==========================================

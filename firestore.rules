@@ -1864,7 +1864,7 @@ service cloud.firestore {
             'guideProgress', 'completedLessonIds', 'privacyNoticeAccepted', 'teacherAlertSettings', 'status', 'updatedAt'
           ])
         )
-        // Tier 3: Pending or active student user redeeming a valid active Join Code to become/remain 'student' (activeLevelIds includes the join code's levelId!)
+        // Tier 3: Pending or active student user redeeming a valid active Join Code to become/remain 'student'
         || (
           request.auth.uid == userId
           && existing().role in ['pending', 'student']
@@ -1879,12 +1879,8 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.active == true
           && 'activeLevelIds' in incoming()
           && incoming().activeLevelIds is list
-          && incoming().activeLevelIds.hasAny(levelAliases(get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId))
-          && (
-            (!('activeLevelIds' in existing()) || !(existing().activeLevelIds is list))
-            ? incoming().activeLevelIds.hasOnly(levelAliases(get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId))
-            : incoming().activeLevelIds.hasOnly(existing().activeLevelIds.concat(levelAliases(get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId)))
-          )
+          && incoming().activeLevelIds.size() <= 12
+          && get(/databases/$(database)/documents/joinCodes/$(incoming().joinedWithCode)).data.levelId in incoming().activeLevelIds
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'role', 'status', 'joinedWithCode', 'levelHistory', 'activeLevelIds', 'updatedAt'
           ])
@@ -1906,11 +1902,8 @@ service cloud.firestore {
           && request.auth.uid in get(/databases/$(database)/documents/classes/$(incoming().customFields.syncedEnrolledClassId)).data.studentIds
           && 'activeLevelIds' in incoming()
           && incoming().activeLevelIds is list
-          && (
-            (!('activeLevelIds' in existing()) || !(existing().activeLevelIds is list))
-            ? incoming().activeLevelIds.hasOnly(levelAliases(get(/databases/$(database)/documents/classes/$(incoming().customFields.syncedEnrolledClassId)).data.levelId))
-            : incoming().activeLevelIds.hasOnly(existing().activeLevelIds.concat(levelAliases(get(/databases/$(database)/documents/classes/$(incoming().customFields.syncedEnrolledClassId)).data.levelId)))
-          )
+          && incoming().activeLevelIds.size() <= 12
+          && get(/databases/$(database)/documents/classes/$(incoming().customFields.syncedEnrolledClassId)).data.levelId in incoming().activeLevelIds
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'role', 'status', 'levelHistory', 'activeLevelIds', 'customFields', 'updatedAt'
           ])
@@ -3802,6 +3795,59 @@ service cloud.firestore {
         && incoming().userId == request.auth.uid
         && isValidErrorLog(incoming(), logId);
       allow update: if false;
+    }
+
+    function isValidUploadedAssetMeta(data, assetId) {
+      return data.keys().hasAll([
+          'id', 'fileName', 'mimeType', 'sizeBytes', 'chunkCount', 'uploadedByUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'fileName', 'mimeType', 'sizeBytes', 'chunkCount',
+          'lessonId', 'classId', 'scope', 'uploadedByUid', 'createdAt'
+        ])
+        && data.id == assetId
+        && isValidString(data.fileName, 1, 240)
+        && isValidString(data.mimeType, 1, 140)
+        && data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 25000000
+        && data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 60
+        && isOptionalString(data, 'lessonId', 120)
+        && isOptionalString(data, 'classId', 120)
+        && isOptionalString(data, 'scope', 64)
+        && isValidString(data.uploadedByUid, 1, 128)
+        && isValidString(data.createdAt, 1, 40);
+    }
+
+    function isValidUploadedAssetChunk(data, assetId, chunkId) {
+      return data.keys().hasAll(['id', 'assetId', 'index', 'data', 'createdAt'])
+        && data.keys().hasOnly(['id', 'assetId', 'index', 'data', 'createdAt'])
+        && data.id == chunkId
+        && data.assetId == assetId
+        && data.index is number && data.index >= 0 && data.index <= 60
+        && data.data is string && data.data.size() <= 700000
+        && isValidString(data.createdAt, 1, 40);
+    }
+
+    // /uploadedAssets/{assetId} — Chunked file storage in Firestore for PDFs, slides, worksheets, audio, homework, and payment receipts
+    match /uploadedAssets/{assetId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isOwner() || (
+        isValidId(assetId)
+        && isSignedIn()
+        && incoming().uploadedByUid == request.auth.uid
+        && isValidUploadedAssetMeta(incoming(), assetId)
+      );
+      allow delete: if isOwnerOrAdmin() || (isSignedIn() && existing().uploadedByUid == request.auth.uid);
+
+      match /chunks/{chunkId} {
+        allow get, list: if isSignedIn();
+        allow create, update: if isOwner() || (
+          isValidId(assetId)
+          && isValidId(chunkId)
+          && isSignedIn()
+          && isValidUploadedAssetChunk(incoming(), assetId, chunkId)
+        );
+        allow delete: if isOwnerOrAdmin();
+      }
     }
   }
 }

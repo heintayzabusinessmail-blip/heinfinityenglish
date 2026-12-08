@@ -1,5 +1,6 @@
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { storage } from '../firebase/config';
+import { uploadFileToFirestoreChunks } from './firestoreAssetStorage';
 import {
   Coupon,
   FinanceSettings,
@@ -386,9 +387,12 @@ export async function uploadPaymentProofFile(
     if (pdfDataUrl.length <= 160000) {
       return pdfDataUrl;
     }
-    throw new Error(
-      `PDF "${file.name}" is too large for inline fallback. Please upload a screenshot image (PNG/JPG) or smaller PDF.`
-    );
+    const uploaded = await uploadFileToFirestoreChunks({
+      file,
+      classId: paymentId,
+      scope: 'payment_proof',
+    });
+    return uploaded.url;
   }
 }
 

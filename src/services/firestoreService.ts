@@ -23,6 +23,7 @@ import {
   normalizeTimeZone,
   normalizeUtcIsoString,
 } from '../utils/worldTime';
+import { uploadFileToFirestoreChunks } from '../utils/firestoreAssetStorage';
 import {
   buildStudentSessionDoneKey,
   deduplicateClassSessions,
@@ -9282,17 +9283,31 @@ export async function uploadHomeworkFile(params: {
     }
   }
 
-  const refObj = storageRef(storage, path);
-  await uploadBytes(refObj, params.file, {
-    contentType: params.file.type || 'application/octet-stream',
-    ...(Object.keys(customMetadata).length > 0 ? { customMetadata } : {}),
-  });
-  const url = await getDownloadURL(refObj);
-  return {
-    url,
-    fileName: params.file.name,
-    mimeType: params.file.type || 'application/octet-stream',
-  };
+  try {
+    const refObj = storageRef(storage, path);
+    await uploadBytes(refObj, params.file, {
+      contentType: params.file.type || 'application/octet-stream',
+      ...(Object.keys(customMetadata).length > 0 ? { customMetadata } : {}),
+    });
+    const url = await getDownloadURL(refObj);
+    return {
+      url,
+      fileName: params.file.name,
+      mimeType: params.file.type || 'application/octet-stream',
+    };
+  } catch {
+    const uploaded = await uploadFileToFirestoreChunks({
+      file: params.file,
+      classId: cleanClassId,
+      lessonId: cleanHwId,
+      scope: `homework_${params.scope}`,
+    });
+    return {
+      url: uploaded.url,
+      fileName: uploaded.fileName,
+      mimeType: uploaded.fileMimeType,
+    };
+  }
 }
 
 const HGH_ONE_TIME_MIGRATION_KEY = 'heinfinity_one_time_hgh_migration_v2';
