@@ -1,275 +1,249 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import zlib from 'node:zlib';
+#!/usr/bin/env node
+/**
+ * Generates authentic OpenGraph / Telegram / WhatsApp / Facebook social share cover images
+ * (1200x630) and apple-touch-icon (180x180) using Teacher Hein's real studio portrait
+ * and crisp Noto Sans typography matching the live Heinfinity English website hero.
+ */
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-const WIDTH = 1200;
-const HEIGHT = 630;
-const buf = Buffer.alloc(WIDTH * HEIGHT * 4);
+const ROOT = process.cwd();
+const PORTRAIT_SRC = path.join(ROOT, 'public/assets/aistudio/IMG_9076_e1f7626e.jpeg');
+const OUT_JPG = path.join(ROOT, 'public/og-cover-real.jpg');
+const OUT_PNG = path.join(ROOT, 'public/og-image.png');
+const OUT_APPLE = path.join(ROOT, 'public/apple-touch-icon.png');
 
-function setPixel(x, y, r, g, b, a = 255) {
-  if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT) return;
-  const idx = (y * WIDTH + x) * 4;
-  if (a === 255) {
-    buf[idx] = r;
-    buf[idx + 1] = g;
-    buf[idx + 2] = b;
-    buf[idx + 3] = 255;
-  } else if (a > 0) {
-    const alpha = a / 255;
-    const inv = 1 - alpha;
-    buf[idx] = Math.round(r * alpha + buf[idx] * inv);
-    buf[idx + 1] = Math.round(g * alpha + buf[idx + 1] * inv);
-    buf[idx + 2] = Math.round(b * alpha + buf[idx + 2] * inv);
-    buf[idx + 3] = 255;
-  }
+const FONT_BOLD = '/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf';
+const FONT_REG = '/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf';
+
+if (!fs.existsSync(PORTRAIT_SRC)) {
+  throw new Error(`Real portrait photo not found at ${PORTRAIT_SRC}`);
 }
 
-function fillRect(x0, y0, w, h, r, g, b, a = 255) {
-  for (let y = y0; y < y0 + h; y++) {
-    for (let x = x0; x < x0 + w; x++) {
-      setPixel(x, y, r, g, b, a);
-    }
-  }
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heinfinity-og-'));
+
+try {
+  const cardW = 416;
+  const cardH = 526;
+  const cardRadius = 28;
+
+  const portraitCropped = path.join(tmpDir, 'portrait-cropped.png');
+  const scrimPng = path.join(tmpDir, 'scrim.png');
+  const portraitWithScrim = path.join(tmpDir, 'portrait-scrim.png');
+  const maskPng = path.join(tmpDir, 'mask.png');
+  const roundedCard = path.join(tmpDir, 'card-rounded.png');
+  const cardWithShadow = path.join(tmpDir, 'card-shadow.png');
+  const avatarThumb = path.join(tmpDir, 'avatar-thumb.png');
+  const avatarMask = path.join(tmpDir, 'avatar-mask.png');
+  const avatarRound = path.join(tmpDir, 'avatar-round.png');
+
+  // 1. Crop Teacher Hein's real portrait cleanly to card dimensions (preserving face & smile at top)
+  execFileSync('convert', [
+    PORTRAIT_SRC,
+    '-auto-orient',
+    '-strip',
+    '-resize', `${cardW}x${cardH}^`,
+    '-gravity', 'North',
+    '-extent', `${cardW}x${cardH}`,
+    '-modulate', '102,104,100',
+    portraitCropped,
+  ]);
+
+  // 2. Smooth dark bottom gradient scrim matching LandingPage.tsx hero card
+  execFileSync('convert', [
+    '-size', `${cardW}x215`,
+    'gradient:rgba(31,26,28,0)-rgba(31,26,28,0.92)',
+    scrimPng,
+  ]);
+
+  execFileSync('convert', [
+    portraitCropped,
+    scrimPng,
+    '-gravity', 'South',
+    '-composite',
+    // Caption inside portrait card (exact real website copy)
+    '-gravity', 'NorthWest',
+    '-font', FONT_BOLD,
+    '-pointsize', '13',
+    '-kerning', '0.75',
+    '-fill', '#FFD23F',
+    '-annotate', '+26+438', 'TEACHER HEIN · FOUNDER & LEAD TEACHER',
+    '-font', FONT_REG,
+    '-pointsize', '16',
+    '-kerning', '0',
+    '-fill', 'rgba(255,255,255,0.94)',
+    '-annotate', '+26+465', 'Cambridge CELTA & TESOL certified',
+    '-fill', 'rgba(255,255,255,0.78)',
+    '-pointsize', '15',
+    '-annotate', '+26+490', 'Teaching students in Myanmar & abroad',
+    portraitWithScrim,
+  ]);
+
+  // 3. Rounded rectangle mask for the portrait card + subtle border
+  execFileSync('convert', [
+    '-size', `${cardW}x${cardH}`,
+    'xc:none',
+    '-fill', 'white',
+    '-draw', `roundrectangle 0,0 ${cardW - 1},${cardH - 1} ${cardRadius},${cardRadius}`,
+    maskPng,
+  ]);
+
+  execFileSync('convert', [
+    portraitWithScrim,
+    maskPng,
+    '-alpha', 'off',
+    '-compose', 'CopyOpacity',
+    '-composite',
+    '-stroke', 'rgba(31,26,28,0.10)',
+    '-strokewidth', '1.5',
+    '-fill', 'none',
+    '-draw', `roundrectangle 1,1 ${cardW - 2},${cardH - 2} ${cardRadius},${cardRadius}`,
+    roundedCard,
+  ]);
+
+  // 4. Soft editorial drop shadow behind the portrait card
+  execFileSync('convert', [
+    roundedCard,
+    '(', '+clone', '-background', '#1F1A1C', '-shadow', '22x18+0+12', ')',
+    '+swap',
+    '-background', 'none',
+    '-layers', 'merge',
+    '+repage',
+    cardWithShadow,
+  ]);
+
+  // 5. Small circular real avatar mark (48x48) for top-left header matching the website navbar
+  execFileSync('convert', [
+    PORTRAIT_SRC,
+    '-auto-orient',
+    '-strip',
+    '-resize', '48x48^',
+    '-gravity', 'North',
+    '-extent', '48x48',
+    avatarThumb,
+  ]);
+  execFileSync('convert', [
+    '-size', '48x48',
+    'xc:none',
+    '-fill', 'white',
+    '-draw', 'circle 24,24 24,1',
+    avatarMask,
+  ]);
+  execFileSync('convert', [
+    avatarThumb,
+    avatarMask,
+    '-alpha', 'off',
+    '-compose', 'CopyOpacity',
+    '-composite',
+    '-stroke', '#E6D6D3',
+    '-strokewidth', '2',
+    '-fill', 'none',
+    '-draw', 'circle 24,24 24,1',
+    avatarRound,
+  ]);
+
+  // 6. Compose full 1200x630 OpenGraph cover matching the live Heinfinity English website hero
+  const basePng = path.join(tmpDir, 'og-base.png');
+  execFileSync('convert', [
+    '-size', '1200x630',
+    'xc:#FCF8F7',
+    // Top subtle brand crimson bar (6px)
+    '-fill', '#8A1F31',
+    '-draw', 'rectangle 0,0 1200,6',
+    // Subtle warm right-side background tint behind portrait
+    '-fill', '#F6ECEA',
+    '-draw', 'rectangle 810,6 1200,630',
+    // Subtle hairline separator between left copy and right backdrop
+    '-fill', '#EFE5E3',
+    '-draw', 'rectangle 810,6 811,630',
+    // Gold underline bar under "With confidence." (matching .hq-gold-underline)
+    '-fill', 'rgba(255,210,63,0.48)',
+    '-draw', 'roundrectangle 70,329 552,340 4,4',
+    // Subtle divider line above footer info
+    '-fill', '#E6DAD6',
+    '-draw', 'rectangle 70,488 670,489',
+    // Brand name next to top-left real avatar (matching website header)
+    '-gravity', 'NorthWest',
+    '-font', FONT_BOLD,
+    '-pointsize', '25',
+    '-fill', '#1F1A1C',
+    '-annotate', '+132+64', 'Heinfinity',
+    '-fill', '#8A1F31',
+    '-annotate', '+267+64', 'English',
+    // Hero kicker
+    '-font', FONT_BOLD,
+    '-pointsize', '17',
+    '-fill', '#8A1F31',
+    '-annotate', '+70+146', 'Live English Classes · Levels A1 to C1',
+    // Main hero headline (2 lines, exact real landing page copy)
+    '-font', FONT_BOLD,
+    '-pointsize', '60',
+    '-kerning', '-1',
+    '-fill', '#1F1A1C',
+    '-annotate', '+70+192', 'Speak real English.',
+    '-fill', '#8A1F31',
+    '-annotate', '+70+266', 'With confidence.',
+    // Subheadline (clean, readable, matches real site)
+    '-font', FONT_REG,
+    '-kerning', '0',
+    '-pointsize', '22',
+    '-fill', '#5C5256',
+    '-annotate', '+70+370', 'Live small-group & 1-on-1 classes with Teacher Hein',
+    '-annotate', '+70+404', 'and CELTA & TESOL certified teachers.',
+    '-pointsize', '19',
+    '-fill', '#6E6468',
+    '-annotate', '+70+444', 'Cambridge Empower (A1–C1) · Interactive lesson practice',
+    // Footer row: website URL + free level test note
+    '-font', FONT_BOLD,
+    '-pointsize', '20',
+    '-fill', '#8A1F31',
+    '-annotate', '+70+516', 'heinfinityenglish.vercel.app',
+    '-font', FONT_REG,
+    '-pointsize', '17',
+    '-fill', '#5C5256',
+    '-annotate', '+70+550', 'Student & Teacher Portal · Free 10-minute level test',
+    basePng,
+  ]);
+
+  // Composite top-left real avatar + right-side real portrait card with shadow
+  execFileSync('convert', [
+    basePng,
+    avatarRound,
+    '-geometry', '+70+56',
+    '-composite',
+    cardWithShadow,
+    '-geometry', '+708+34',
+    '-composite',
+    '-strip',
+    OUT_PNG,
+  ]);
+
+  // Also save crisp high-quality JPEG (~90-140KB) at new URL /og-cover-real.jpg to bust Telegram/WhatsApp caches
+  execFileSync('convert', [
+    OUT_PNG,
+    '-quality', '90',
+    '-sampling-factor', '4:2:0',
+    '-interlace', 'Plane',
+    OUT_JPG,
+  ]);
+
+  // Generate 180x180 apple-touch-icon.png using Teacher Hein's real portrait with subtle crimson frame
+  execFileSync('convert', [
+    PORTRAIT_SRC,
+    '-auto-orient',
+    '-resize', '180x180^',
+    '-gravity', 'North',
+    '-extent', '180x180',
+    '-strip',
+    OUT_APPLE,
+  ]);
+
+  console.log('Generated:');
+  console.log(' -', OUT_JPG, fs.statSync(OUT_JPG).size, 'bytes');
+  console.log(' -', OUT_PNG, fs.statSync(OUT_PNG).size, 'bytes');
+  console.log(' -', OUT_APPLE, fs.statSync(OUT_APPLE).size, 'bytes');
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 }
-
-function fillRoundedRect(x0, y0, w, h, radius, r, g, b, a = 255) {
-  for (let y = y0; y < y0 + h; y++) {
-    for (let x = x0; x < x0 + w; x++) {
-      let inside = true;
-      let dx = 0;
-      let dy = 0;
-      if (x < x0 + radius && y < y0 + radius) {
-        dx = x - (x0 + radius);
-        dy = y - (y0 + radius);
-        inside = dx * dx + dy * dy <= radius * radius;
-      } else if (x >= x0 + w - radius && y < y0 + radius) {
-        dx = x - (x0 + w - radius - 1);
-        dy = y - (y0 + radius);
-        inside = dx * dx + dy * dy <= radius * radius;
-      } else if (x < x0 + radius && y >= y0 + h - radius) {
-        dx = x - (x0 + radius);
-        dy = y - (y0 + h - radius - 1);
-        inside = dx * dx + dy * dy <= radius * radius;
-      } else if (x >= x0 + w - radius && y >= y0 + h - radius) {
-        dx = x - (x0 + w - radius - 1);
-        dy = y - (y0 + h - radius - 1);
-        inside = dx * dx + dy * dy <= radius * radius;
-      }
-      if (inside) setPixel(x, y, r, g, b, a);
-    }
-  }
-}
-
-// 5x7 clean bitmap font for ASCII characters
-const FONT = {
-  'A': ['01110','10001','10001','11111','10001','10001','10001'],
-  'B': ['11110','10001','10001','11110','10001','10001','11110'],
-  'C': ['01111','10000','10000','10000','10000','10000','01111'],
-  'D': ['11110','10001','10001','10001','10001','10001','11110'],
-  'E': ['11111','10000','10000','11110','10000','10000','11111'],
-  'F': ['11111','10000','10000','11110','10000','10000','10000'],
-  'G': ['01111','10000','10000','10011','10001','10001','01111'],
-  'H': ['10001','10001','10001','11111','10001','10001','10001'],
-  'I': ['11111','00100','00100','00100','00100','00100','11111'],
-  'J': ['00111','00010','00010','00010','10010','10010','01100'],
-  'K': ['10001','10010','10100','11000','10100','10010','10001'],
-  'L': ['10000','10000','10000','10000','10000','10000','11111'],
-  'M': ['10001','11011','10101','10101','10001','10001','10001'],
-  'N': ['10001','11001','10101','10011','10001','10001','10001'],
-  'O': ['01110','10001','10001','10001','10001','10001','01110'],
-  'P': ['11110','10001','10001','11110','10000','10000','10000'],
-  'Q': ['01110','10001','10001','10001','10101','10010','01101'],
-  'R': ['11110','10001','10001','11110','10100','10010','10001'],
-  'S': ['01111','10000','10000','01110','00001','00001','11110'],
-  'T': ['11111','00100','00100','00100','00100','00100','00100'],
-  'U': ['10001','10001','10001','10001','10001','10001','01110'],
-  'V': ['10001','10001','10001','10001','10001','01010','00100'],
-  'W': ['10001','10001','10001','10101','10101','11011','10001'],
-  'X': ['10001','10001','01010','00100','01010','10001','10001'],
-  'Y': ['10001','10001','01010','00100','00100','00100','00100'],
-  'Z': ['11111','00001','00010','00100','01000','10000','11111'],
-  'a': ['00000','00000','01110','00001','01111','10001','01111'],
-  'b': ['10000','10000','11110','10001','10001','10001','11110'],
-  'c': ['00000','00000','01111','10000','10000','10000','01111'],
-  'd': ['00001','00001','01111','10001','10001','10001','01111'],
-  'e': ['00000','00000','01110','10001','11111','10000','01111'],
-  'f': ['00110','01000','11110','01000','01000','01000','01000'],
-  'g': ['00000','01111','10001','10001','01111','00001','01110'],
-  'h': ['10000','10000','11110','10001','10001','10001','10001'],
-  'i': ['00100','00000','01100','00100','00100','00100','01110'],
-  'j': ['00010','00000','00110','00010','00010','10010','01100'],
-  'k': ['10000','10000','10010','10100','11000','10100','10010'],
-  'l': ['01100','00100','00100','00100','00100','00100','01110'],
-  'm': ['00000','00000','11010','10101','10101','10101','10101'],
-  'n': ['00000','00000','11110','10001','10001','10001','10001'],
-  'o': ['00000','00000','01110','10001','10001','10001','01110'],
-  'p': ['00000','11110','10001','10001','11110','10000','10000'],
-  'q': ['00000','01111','10001','10001','01111','00001','00001'],
-  'r': ['00000','00000','10111','11000','10000','10000','10000'],
-  's': ['00000','00000','01111','10000','01110','00001','11110'],
-  't': ['01000','01000','11110','01000','01000','01001','00110'],
-  'u': ['00000','00000','10001','10001','10001','10001','01111'],
-  'v': ['00000','00000','10001','10001','10001','01010','00100'],
-  'w': ['00000','00000','10001','10101','10101','10101','01010'],
-  'x': ['00000','00000','10001','01010','00100','01010','10001'],
-  'y': ['00000','10001','10001','10001','01111','00001','01110'],
-  'z': ['00000','00000','11111','00010','00100','01000','11111'],
-  '0': ['01110','10001','10011','10101','11001','10001','01110'],
-  '1': ['00100','01100','00100','00100','00100','00100','01110'],
-  '2': ['01110','10001','00001','00110','01000','10000','11111'],
-  '3': ['11110','00001','00001','01110','00001','00001','11110'],
-  '4': ['00010','00110','01010','10010','11111','00010','00010'],
-  '5': ['11111','10000','11110','00001','00001','10001','01110'],
-  '6': ['01110','10000','10000','11110','10001','10001','01110'],
-  '7': ['11111','00001','00010','00100','01000','01000','01000'],
-  '8': ['01110','10001','10001','01110','10001','10001','01110'],
-  '9': ['01110','10001','10001','01111','00001','00001','01110'],
-  '-': ['00000','00000','00000','11111','00000','00000','00000'],
-  '–': ['00000','00000','00000','11111','00000','00000','00000'],
-  '·': ['00000','00000','00110','00110','00000','00000','00000'],
-  '.': ['00000','00000','00000','00000','00000','00110','00110'],
-  '&': ['01100','10010','10100','01000','10101','10010','01101'],
-  '+': ['00000','00100','00100','11111','00100','00100','00000'],
-  ' ': ['00000','00000','00000','00000','00000','00000','00000'],
-};
-
-function drawText(text, startX, startY, scale, r, g, b) {
-  let cursorX = startX;
-  for (const ch of text) {
-    const glyph = FONT[ch] || FONT[' '];
-    for (let gy = 0; gy < 7; gy++) {
-      for (let gx = 0; gx < 5; gx++) {
-        if (glyph[gy][gx] === '1') {
-          fillRect(cursorX + gx * scale, startY + gy * scale, scale, scale, r, g, b);
-        }
-      }
-    }
-    cursorX += 6 * scale;
-  }
-}
-
-// 1. Background #FFF2EC (255, 242, 236)
-fillRect(0, 0, WIDTH, HEIGHT, 255, 242, 236);
-
-// 2. Crimson top & bottom accent bars #8A1F31 (138, 31, 49)
-fillRect(0, 0, WIDTH, 14, 138, 31, 49);
-fillRect(0, HEIGHT - 14, WIDTH, 14, 138, 31, 49);
-
-// 3. Gold badge pill at top left #FFD23F (255, 210, 63)
-fillRoundedRect(68, 58, 450, 46, 14, 255, 210, 63);
-drawText('CAMBRIDGE EMPOWER A1-C1', 90, 71, 3, 27, 27, 31);
-
-// 4. Main Brand Title "Heinfinity English" in #8A1F31 (138, 31, 49)
-drawText('Heinfinity', 68, 138, 9, 138, 31, 49);
-drawText('English', 68, 224, 9, 27, 27, 31);
-
-// 5. Subtitle "Live English classes A1-C1 · Free level test"
-drawText('Live English classes A1-C1', 68, 326, 4, 138, 31, 49);
-drawText('Free 10-minute level test', 68, 372, 4, 27, 27, 31);
-
-// 6. Teacher Hein credential card on bottom-left
-fillRoundedRect(68, 444, 620, 120, 22, 138, 31, 49);
-drawText('TEACHER HEIN  CELTA & TESOL', 96, 472, 3, 255, 210, 63);
-drawText('Small-group & 1-on-1 live classes', 96, 514, 3, 255, 242, 236);
-
-// 7. Right column: Teacher Hein hero photo frame
-fillRoundedRect(748, 48, 392, 534, 28, 27, 27, 31);
-fillRoundedRect(756, 56, 376, 518, 22, 138, 31, 49);
-
-// Decode Teacher Hein hero photo if ffmpeg or python/djpeg is available, otherwise draw stylized portrait frame
-let photoLoaded = false;
-const heroJpegPath = path.resolve('public/assets/aistudio/IMG_9076_e1f7626e.jpeg');
-if (fs.existsSync(heroJpegPath)) {
-  try {
-    // Try python3 PIL if installed
-    const rawRgb = execFileSync('python3', [
-      '-c',
-      `
-import sys
-from PIL import Image
-im = Image.open(${JSON.stringify(heroJpegPath)}).convert('RGB')
-w, h = im.size
-target_w, target_h = 360, 502
-scale = max(target_w / w, target_h / h)
-nw, nh = int(w * scale), int(h * scale)
-im = im.resize((nw, nh), Image.LANCZOS)
-left = (nw - target_w) // 2
-top = max(0, (nh - target_h) // 4)
-im = im.crop((left, top, left + target_w, top + target_h))
-sys.stdout.buffer.write(im.tobytes())
-      `
-    ], { stdio: ['ignore', 'pipe', 'ignore'] });
-    if (rawRgb && rawRgb.length === 360 * 502 * 3) {
-      const px0 = 764;
-      const py0 = 64;
-      for (let y = 0; y < 502; y++) {
-        for (let x = 0; x < 360; x++) {
-          const sIdx = (y * 360 + x) * 3;
-          setPixel(px0 + x, py0 + y, rawRgb[sIdx], rawRgb[sIdx + 1], rawRgb[sIdx + 2], 255);
-        }
-      }
-      photoLoaded = true;
-    }
-  } catch {
-    // fallback below
-  }
-}
-
-if (!photoLoaded) {
-  fillRoundedRect(770, 70, 348, 490, 18, 255, 242, 236);
-  fillRoundedRect(884, 150, 120, 120, 60, 138, 31, 49);
-  drawText('TH', 914, 188, 6, 255, 210, 63);
-  drawText('TEACHER HEIN', 836, 320, 3, 27, 27, 31);
-  drawText('CELTA & TESOL', 828, 365, 3, 138, 31, 49);
-}
-
-// Encode RGBA buffer as PNG
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k++) {
-      c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function makeChunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length, 0);
-  const typeBuf = Buffer.from(type, 'ascii');
-  const crcInput = Buffer.concat([typeBuf, data]);
-  const crcBuf = Buffer.alloc(4);
-  crcBuf.writeUInt32BE(crc32(crcInput), 0);
-  return Buffer.concat([len, typeBuf, data, crcBuf]);
-}
-
-const rawScanlines = Buffer.alloc(HEIGHT * (1 + WIDTH * 4));
-for (let y = 0; y < HEIGHT; y++) {
-  const rowStart = y * (1 + WIDTH * 4);
-  rawScanlines[rowStart] = 0; // filter type 0
-  buf.copy(rawScanlines, rowStart + 1, y * WIDTH * 4, (y + 1) * WIDTH * 4);
-}
-
-const ihdr = Buffer.alloc(13);
-ihdr.writeUInt32BE(WIDTH, 0);
-ihdr.writeUInt32BE(HEIGHT, 4);
-ihdr[8] = 8; // bit depth
-ihdr[9] = 6; // RGBA
-ihdr[10] = 0;
-ihdr[11] = 0;
-ihdr[12] = 0;
-
-const compressed = zlib.deflateSync(rawScanlines, { level: 9 });
-const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const pngBuffer = Buffer.concat([
-  pngSignature,
-  makeChunk('IHDR', ihdr),
-  makeChunk('IDAT', compressed),
-  makeChunk('IEND', Buffer.alloc(0)),
-]);
-
-fs.writeFileSync(path.resolve('public/og-image.png'), pngBuffer);
-console.log(`Generated public/og-image.png (${WIDTH}x${HEIGHT}, ${pngBuffer.length} bytes, photoLoaded=${photoLoaded})`);
