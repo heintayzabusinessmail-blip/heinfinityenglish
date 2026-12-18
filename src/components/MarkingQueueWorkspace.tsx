@@ -10,18 +10,42 @@ import {
   Mic,
   Send,
   Sparkles,
+  User,
+  X,
 } from 'lucide-react';
-import { CommentBankItem, RubricConfig, Submission } from '../types/hq';
+import {
+  ClassCohort,
+  CommentBankItem,
+  QuizAttempt,
+  RubricConfig,
+  Submission,
+} from '../types/hq';
 import { getDefaultRubricForLevel } from '../utils/assessment';
 import { formatMyanmarDateTime } from '../utils/myanmar';
+import { buildUnifiedMarkingItems, UnifiedMarkingItem } from '../utils/markingQueue';
+import { useResolvedAssetUrlMap } from '../utils/firestoreAssetStorage';
 import { StatusChip } from './StatusChip';
 
 interface MarkingQueueWorkspaceProps {
   submissions: Submission[];
+  quizAttempts?: QuizAttempt[];
+  classes?: ClassCohort[];
   rubrics: RubricConfig[];
   commentBank?: CommentBankItem[];
+  initialStudentId?: string | null;
+  initialItemId?: string | null;
+  onClearStudentFilter?: () => void;
   onApproveGrade: (params: {
     submission: Submission;
+    rubricScores: Record<string, number>;
+    score: number;
+    maxScore: number;
+    approvedFeedback: string;
+  }) => Promise<void>;
+  onApproveAttemptReview?: (params: {
+    attempt: QuizAttempt;
+    className?: string;
+    rubricType?: 'writing' | 'speaking';
     rubricScores: Record<string, number>;
     score: number;
     maxScore: number;
@@ -31,16 +55,23 @@ interface MarkingQueueWorkspaceProps {
 
 export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
   submissions,
+  quizAttempts = [],
+  classes = [],
   rubrics,
   commentBank = [],
+  initialStudentId = null,
+  initialItemId = null,
+  onClearStudentFilter,
   onApproveGrade,
+  onApproveAttemptReview,
 }) => {
   const { t } = useTranslation();
   const [filterMode, setFilterMode] = useState<'pending' | 'graded'>('pending');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  // Track which pending submissions the teacher has explicitly opened & reviewed
+  const [studentFilterId, setStudentFilterId] = useState<string | null>(initialStudentId || null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialItemId || null);
+  // Track which pending items the teacher has explicitly opened & reviewed
   const [openedIds, setOpenedIds] = useState<Record<string, boolean>>({});
-  const [draftEditsBySubId, setDraftEditsBySubId] = useState<
+  const [draftEditsByItemId, setDraftEditsByItemId] = useState<
     Record<string, { rubricScores: Record<string, number>; feedback: string }>
   >({});
 
@@ -57,56 +88,110 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
   const [bulkApproving, setBulkApproving] = useState(false);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
 
+  useEffect(() => {
+    setStudentFilterId(initialStudentId || null);
+    if (initialStudentId) {
+      setFilterMode('pending');
+    }
+  }, [initialStudentId]);
+
+  useEffect(() => {
+    if (initialItemId) {
+      setSelectedId(initialItemId);
+      setFilterMode('pending');
+    }
+  }, [initialItemId]);
+
+  const allItems = useMemo(
+    () =>
+      buildUnifiedMarkingItems({
+        submissions,
+        quizAttempts,
+        classes,
+        studentId: studentFilterId,
+      }),
+    [submissions, quizAttempts, classes, studentFilterId]
+  );
+
+  const filteredStudentName = useMemo(() => {
+    if (!studentFilterId) return null;
+    const match =
+      allItems.find((i) => i.studentId === studentFilterId)?.studentName ||
+      submissions.find((s) => s.studentId === studentFilterId)?.studentName ||
+      quizAttempts.find((a) => a.studentId === studentFilterId)?.studentName;
+    return match || 'Selected student';
+  }, [studentFilterId, allItems, submissions, quizAttempts]);
+
+  const pendingItems = useMemo(
+    () => allItems.filter((item) => item.status === 'pending'),
+    [allItems]
+  );
+
+  const gradedItems = useMemo(
+    () => allItems.filter((item) => item.status === 'graded'),
+    [allItems]
+  );
+
   const queueItems = useMemo(() => {
-    const list = submissions.filter((s) =>
-      filterMode === 'pending' ? s.status === 'Submitted' : s.status === 'Graded'
-    );
+    const list = filterMode === 'pending' ? pendingItems : gradedItems;
     return [...list].sort((a, b) =>
       filterMode === 'pending'
-        ? a.submittedAt.localeCompare(b.submittedAt)
-        : (b.gradedAt || b.submittedAt).localeCompare(a.gradedAt || a.submittedAt)
+        ? (a.submittedAt || '').localeCompare(b.submittedAt || '')
+        : (b.gradedAt || b.submittedAt || '').localeCompare(a.gradedAt || a.submittedAt || '')
     );
-  }, [submissions, filterMode]);
+  }, [pendingItems, gradedItems, filterMode]);
 
-  const activeSubmission = useMemo(() => {
+  const activeItem: UnifiedMarkingItem | null = useMemo(() => {
     if (!queueItems.length) return null;
     return queueItems.find((s) => s.id === selectedId) || queueItems[0];
   }, [queueItems, selectedId]);
 
+  // Resolve any Firestore chunked asset URLs (e.g., uploaded audio / worksheet links)
+  const assetUrlsToResolve = useMemo(() => {
+    const urls: string[] = [];
+    if (activeItem?.linkUrl) urls.push(activeItem.linkUrl);
+    if (activeItem?.reviewAnswers) {
+      activeItem.reviewAnswers.forEach((ans) => {
+        if (ans.userAnswer && ans.userAnswer.startsWith('https://')) {
+          urls.push(ans.userAnswer.trim());
+        }
+      });
+    }
+    return urls;
+  }, [activeItem]);
+  const resolvedAssetUrls = useResolvedAssetUrlMap(assetUrlsToResolve);
+
   const activeRubric = useMemo(() => {
-    if (!activeSubmission) return getDefaultRubricForLevel('B2');
+    if (!activeItem) return getDefaultRubricForLevel('B2');
     return (
-      rubrics.find((r) => r.levelId === activeSubmission.levelId) ||
-      getDefaultRubricForLevel(activeSubmission.levelId)
+      rubrics.find((r) => r.levelId === activeItem.levelId) ||
+      getDefaultRubricForLevel(activeItem.levelId)
     );
-  }, [activeSubmission, rubrics]);
+  }, [activeItem, rubrics]);
 
   const activeCriteria = useMemo(() => {
-    if (!activeSubmission) return activeRubric.writingCriteria;
+    if (!activeItem) return activeRubric.writingCriteria;
     const isSpeaking =
-      activeSubmission.rubricType === 'speaking' ||
-      activeSubmission.assessmentType === 'Speaking';
+      activeItem.rubricType === 'speaking' || activeItem.assessmentType === 'Speaking';
     return isSpeaking ? activeRubric.speakingCriteria : activeRubric.writingCriteria;
-  }, [activeSubmission, activeRubric]);
+  }, [activeItem, activeRubric]);
 
   const maxRubricPoints = useMemo(
     () => activeCriteria.reduce((sum, c) => sum + c.maxPoints, 0) || 20,
     [activeCriteria]
   );
 
-  // Hydrate active submission's pre-drafted AI suggestion or existing teacher edits when selected
+  // Hydrate active item's pre-drafted AI suggestion or existing teacher edits when selected
   useEffect(() => {
-    if (!activeSubmission) return;
-    setOpenedIds((prev) =>
-      prev[activeSubmission.id] ? prev : { ...prev, [activeSubmission.id]: true }
-    );
+    if (!activeItem) return;
+    setOpenedIds((prev) => (prev[activeItem.id] ? prev : { ...prev, [activeItem.id]: true }));
 
-    const savedEdit = draftEditsBySubId[activeSubmission.id];
+    const savedEdit = draftEditsByItemId[activeItem.id];
     const rub =
-      rubrics.find((r) => r.levelId === activeSubmission.levelId) ||
-      getDefaultRubricForLevel(activeSubmission.levelId);
+      rubrics.find((r) => r.levelId === activeItem.levelId) ||
+      getDefaultRubricForLevel(activeItem.levelId);
     const crit =
-      activeSubmission.rubricType === 'speaking' || activeSubmission.assessmentType === 'Speaking'
+      activeItem.rubricType === 'speaking' || activeItem.assessmentType === 'Speaking'
         ? rub.speakingCriteria
         : rub.writingCriteria;
 
@@ -115,15 +200,15 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
       if (savedEdit?.rubricScores && typeof savedEdit.rubricScores[c.key] === 'number') {
         initialScores[c.key] = savedEdit.rubricScores[c.key];
       } else if (
-        activeSubmission.rubricScores &&
-        typeof activeSubmission.rubricScores[c.key] === 'number'
+        activeItem.rubricScores &&
+        typeof activeItem.rubricScores[c.key] === 'number'
       ) {
-        initialScores[c.key] = activeSubmission.rubricScores[c.key];
+        initialScores[c.key] = activeItem.rubricScores[c.key];
       } else if (
-        activeSubmission.aiDraftRubricScores &&
-        typeof activeSubmission.aiDraftRubricScores[c.key] === 'number'
+        activeItem.aiDraftRubricScores &&
+        typeof activeItem.aiDraftRubricScores[c.key] === 'number'
       ) {
-        initialScores[c.key] = activeSubmission.aiDraftRubricScores[c.key];
+        initialScores[c.key] = activeItem.aiDraftRubricScores[c.key];
       } else {
         initialScores[c.key] = Math.min(c.maxPoints, 4);
       }
@@ -132,35 +217,26 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
 
     const initialFeedback =
       savedEdit?.feedback ??
-      activeSubmission.approvedFeedback ??
-      activeSubmission.aiDraftFeedback ??
+      activeItem.approvedFeedback ??
+      activeItem.aiDraftFeedback ??
       '';
     setFeedbackText(initialFeedback);
 
-    if (activeSubmission.aiDraftFeedback || activeSubmission.aiDraftRubricScores || activeSubmission.aiDraftHighlights) {
+    if (
+      activeItem.aiDraftFeedback ||
+      activeItem.aiDraftRubricScores ||
+      activeItem.aiDraftHighlights
+    ) {
       setAiDraftMeta({
-        isDraft: activeSubmission.status !== 'Graded',
-        suggestedScores: activeSubmission.aiDraftRubricScores,
-        highlights: activeSubmission.aiDraftHighlights,
+        isDraft: activeItem.status !== 'graded',
+        suggestedScores: activeItem.aiDraftRubricScores,
+        highlights: activeItem.aiDraftHighlights,
       });
     } else {
       setAiDraftMeta({ isDraft: false });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSubmission?.id]);
-
-  const selectSubmission = (sub: Submission) => {
-    // Preserve current teacher edits before switching
-    if (activeSubmission) {
-      setDraftEditsBySubId((prev) => ({
-        ...prev,
-        [activeSubmission.id]: { rubricScores: effectiveScores, feedback: feedbackText },
-      }));
-    }
-    setSelectedId(sub.id);
-    setSuccessBanner(null);
-    setOpenedIds((prev) => ({ ...prev, [sub.id]: true }));
-  };
+  }, [activeItem?.id]);
 
   const effectiveScores: Record<string, number> = useMemo(() => {
     const out: Record<string, number> = {};
@@ -168,26 +244,38 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
       if (typeof rubricScores[c.key] === 'number') {
         out[c.key] = rubricScores[c.key];
       } else if (
-        activeSubmission?.rubricScores &&
-        typeof activeSubmission.rubricScores[c.key] === 'number'
+        activeItem?.rubricScores &&
+        typeof activeItem.rubricScores[c.key] === 'number'
       ) {
-        out[c.key] = activeSubmission.rubricScores[c.key];
+        out[c.key] = activeItem.rubricScores[c.key];
       } else if (
-        activeSubmission?.aiDraftRubricScores &&
-        typeof activeSubmission.aiDraftRubricScores[c.key] === 'number'
+        activeItem?.aiDraftRubricScores &&
+        typeof activeItem.aiDraftRubricScores[c.key] === 'number'
       ) {
-        out[c.key] = activeSubmission.aiDraftRubricScores[c.key];
+        out[c.key] = activeItem.aiDraftRubricScores[c.key];
       } else {
         out[c.key] = Math.min(c.maxPoints, 4);
       }
     });
     return out;
-  }, [activeCriteria, rubricScores, activeSubmission]);
+  }, [activeCriteria, rubricScores, activeItem]);
+
+  const selectItem = (item: UnifiedMarkingItem) => {
+    if (activeItem) {
+      setDraftEditsByItemId((prev) => ({
+        ...prev,
+        [activeItem.id]: { rubricScores: effectiveScores, feedback: feedbackText },
+      }));
+    }
+    setSelectedId(item.id);
+    setSuccessBanner(null);
+    setOpenedIds((prev) => ({ ...prev, [item.id]: true }));
+  };
 
   const totalScore = activeCriteria.reduce((sum, c) => sum + (effectiveScores[c.key] ?? 0), 0);
 
   const handleDraftWithGemini = async () => {
-    if (!activeSubmission) return;
+    if (!activeItem) return;
     setDraftingAi(true);
     setAiDraftMeta({ isDraft: false });
     try {
@@ -195,16 +283,15 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          levelId: activeSubmission.levelId,
-          assessmentType: activeSubmission.assessmentType,
-          title: activeSubmission.title,
-          studentName: activeSubmission.studentName,
+          levelId: activeItem.levelId,
+          assessmentType: activeItem.assessmentType,
+          title: activeItem.title,
+          studentName: activeItem.studentName,
           contentText:
-            activeSubmission.contentText ||
-            `Student submitted a link (${activeSubmission.linkUrl || 'No text provided'}). Draft constructive rubric-aligned feedback template.`,
+            activeItem.contentText ||
+            `Student submitted a response (${activeItem.linkUrl || 'No text provided'}). Draft constructive rubric-aligned feedback template.`,
           rubricType:
-            activeSubmission.rubricType === 'speaking' ||
-            activeSubmission.assessmentType === 'Speaking'
+            activeItem.rubricType === 'speaking' || activeItem.assessmentType === 'Speaking'
               ? 'speaking'
               : 'writing',
           criteria: activeCriteria.map((c) => ({
@@ -251,20 +338,49 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
     setRubricScores(next);
   };
 
+  const approveSingleItem = async (
+    item: UnifiedMarkingItem,
+    scores: Record<string, number>,
+    score: number,
+    maxScore: number,
+    feedback: string
+  ) => {
+    const cleanFb = feedback.trim() || 'Well done! Keep practicing out loud every day.';
+    if (item.kind === 'submission' && item.submission) {
+      await onApproveGrade({
+        submission: item.submission,
+        rubricScores: scores,
+        score,
+        maxScore,
+        approvedFeedback: cleanFb,
+      });
+    } else if (item.kind === 'quiz_attempt' && item.attempt && onApproveAttemptReview) {
+      await onApproveAttemptReview({
+        attempt: item.attempt,
+        className: item.className,
+        rubricType: item.rubricType,
+        rubricScores: scores,
+        score,
+        maxScore,
+        approvedFeedback: cleanFb,
+      });
+    }
+  };
+
   const handleApproveAndPublish = async () => {
-    if (!activeSubmission) return;
+    if (!activeItem) return;
     setSaving(true);
     setSuccessBanner(null);
     try {
-      await onApproveGrade({
-        submission: activeSubmission,
-        rubricScores: effectiveScores,
-        score: totalScore,
-        maxScore: maxRubricPoints,
-        approvedFeedback: feedbackText.trim() || 'Well done! Keep practicing out loud every day.',
-      });
+      await approveSingleItem(
+        activeItem,
+        effectiveScores,
+        totalScore,
+        maxRubricPoints,
+        feedbackText
+      );
       setSuccessBanner(
-        `Approved & released ${totalScore}/${maxRubricPoints} for ${activeSubmission.studentName}. Gradebook & Audit Log updated.`
+        `Approved & released ${totalScore}/${maxRubricPoints} for ${activeItem.studentName}. Gradebook & Audit Log updated.`
       );
       setAiDraftMeta({ isDraft: false });
       setFeedbackText('');
@@ -275,12 +391,8 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
     }
   };
 
-  const pendingItems = useMemo(
-    () => submissions.filter((s) => s.status === 'Submitted'),
-    [submissions]
-  );
   const openedPendingItems = useMemo(
-    () => pendingItems.filter((s) => openedIds[s.id]),
+    () => pendingItems.filter((item) => openedIds[item.id]),
     [pendingItems, openedIds]
   );
 
@@ -290,36 +402,30 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
     setSuccessBanner(null);
     try {
       let count = 0;
-      for (const sub of openedPendingItems) {
+      for (const item of openedPendingItems) {
+        if (item.kind === 'quiz_attempt' && !onApproveAttemptReview) continue;
         const rub =
-          rubrics.find((r) => r.levelId === sub.levelId) || getDefaultRubricForLevel(sub.levelId);
+          rubrics.find((r) => r.levelId === item.levelId) ||
+          getDefaultRubricForLevel(item.levelId);
         const crit =
-          sub.rubricType === 'speaking' || sub.assessmentType === 'Speaking'
+          item.rubricType === 'speaking' || item.assessmentType === 'Speaking'
             ? rub.speakingCriteria
             : rub.writingCriteria;
         const savedEdit =
-          activeSubmission?.id === sub.id
+          activeItem?.id === item.id
             ? { rubricScores: effectiveScores, feedback: feedbackText }
-            : draftEditsBySubId[sub.id];
+            : draftEditsByItemId[item.id];
         const scores: Record<string, number> = {};
         crit.forEach((c) => {
           scores[c.key] =
             savedEdit?.rubricScores?.[c.key] ??
-            sub.aiDraftRubricScores?.[c.key] ??
+            item.aiDraftRubricScores?.[c.key] ??
             Math.min(c.maxPoints, 4);
         });
         const maxPts = crit.reduce((s, c) => s + c.maxPoints, 0) || 20;
         const tot = crit.reduce((s, c) => s + (scores[c.key] ?? 0), 0);
-        const fb =
-          (savedEdit?.feedback || sub.aiDraftFeedback || '').trim() ||
-          'Well done! Keep practicing out loud every day.';
-        await onApproveGrade({
-          submission: sub,
-          rubricScores: scores,
-          score: tot,
-          maxScore: maxPts,
-          approvedFeedback: fb,
-        });
+        const fb = savedEdit?.feedback || item.aiDraftFeedback || '';
+        await approveSingleItem(item, scores, tot, maxPts, fb);
         count += 1;
       }
       setSuccessBanner(`Approved & released ${count} reviewed submission(s) to students.`);
@@ -330,7 +436,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
   };
 
   const pendingCount = pendingItems.length;
-  const gradedCount = submissions.filter((s) => s.status === 'Graded').length;
+  const gradedCount = gradedItems.length;
 
   return (
     <div className="space-y-4">
@@ -339,9 +445,30 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
           <p className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F]">
             {t('teacher.markingQueue')}
           </p>
-          <h3 className="font-heading text-lg sm:text-xl font-bold">
-            {t('teacher.markingQueue')}
-          </h3>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h3 className="font-heading text-lg sm:text-xl font-bold">
+              {t('teacher.markingQueue')}
+            </h3>
+            {studentFilterId && (
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#FFF2EC] dark:bg-[#2C1A1F] border border-[#8A1F31]/30 px-2.5 py-1 text-xs font-semibold text-[#8A1F31] dark:text-[#FF9EB0]">
+                <User className="w-3.5 h-3.5" />
+                <span>{filteredStudentName}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStudentFilterId(null);
+                    setSelectedId(null);
+                    onClearStudentFilter?.();
+                  }}
+                  className="ml-1 inline-flex items-center gap-0.5 underline hover:opacity-80 cursor-pointer"
+                  title="Show all students"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Show all</span>
+                </button>
+              </span>
+            )}
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {filterMode === 'pending' && pendingCount > 0 && (
@@ -404,21 +531,35 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
               ? t('teacher.markingQueueEmpty')
               : t('common.noDataYet')}
           </p>
+          {studentFilterId && (
+            <button
+              type="button"
+              onClick={() => {
+                setStudentFilterId(null);
+                onClearStudentFilter?.();
+              }}
+              className="mt-2 inline-flex items-center gap-1.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] px-3.5 py-2 text-xs font-semibold text-[#8A1F31] dark:text-[#FF9EB0] hover:bg-[#FFF2EC] cursor-pointer"
+            >
+              Show all students
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Left Queue List */}
           <div className="lg:col-span-5 space-y-2.5">
-            {queueItems.map((sub) => {
-              const isSelected = activeSubmission?.id === sub.id;
-              const isSpeaking = sub.assessmentType === 'Speaking';
-              const hasAiSuggestion = Boolean(sub.aiDraftScore !== undefined || sub.aiDraftFeedback);
-              const isOpened = Boolean(openedIds[sub.id]);
+            {queueItems.map((item) => {
+              const isSelected = activeItem?.id === item.id;
+              const isSpeaking = item.assessmentType === 'Speaking';
+              const hasAiSuggestion = Boolean(
+                item.aiDraftScore !== undefined || item.aiDraftFeedback
+              );
+              const isOpened = Boolean(openedIds[item.id]);
               return (
                 <button
-                  key={sub.id}
+                  key={item.id}
                   type="button"
-                  onClick={() => selectSubmission(sub)}
+                  onClick={() => selectItem(item)}
                   className={`w-full text-left rounded-2xl border p-4 transition-all space-y-2 cursor-pointer ${
                     isSelected
                       ? 'border-[#8A1F31] bg-[#FFF2EC] dark:bg-[#2C1A1F]'
@@ -426,43 +567,54 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-sm truncate">{sub.studentName}</span>
+                    <span className="font-semibold text-sm truncate">{item.studentName}</span>
                     <StatusChip
                       label={
-                        sub.status === 'Graded'
-                          ? `${sub.score}/${sub.maxScore}`
+                        item.status === 'graded'
+                          ? `${item.score ?? 0}/${item.maxScore}`
                           : 'Waiting for teacher'
                       }
-                      tone={sub.status === 'Graded' ? 'success' : 'warning'}
+                      tone={item.status === 'graded' ? 'success' : 'warning'}
                     />
                   </div>
                   <p className="text-xs font-medium text-[#1F1A1C] dark:text-[#F4EDEF] line-clamp-2">
-                    {sub.title}
+                    {item.title}
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
-                    <StatusChip label={sub.levelId} tone="crimson" className="text-[10px] py-0 px-2" />
-                    <span className="font-medium">{sub.className}</span>
+                    <StatusChip
+                      label={item.levelId}
+                      tone="crimson"
+                      className="text-[10px] py-0 px-2"
+                    />
+                    <span className="font-medium">{item.className}</span>
+                    {item.lessonCode && (
+                      <>
+                        <span>·</span>
+                        <span className="font-mono text-[10px]">{item.lessonCode}</span>
+                      </>
+                    )}
                     <span>·</span>
                     <span className="inline-flex items-center gap-1">
                       {isSpeaking ? <Mic className="w-3 h-3" /> : <FileText className="w-3 h-3" />}
-                      {isSpeaking && sub.isOptional !== false
+                      {isSpeaking && item.isOptional
                         ? 'Speaking (optional)'
-                        : sub.assessmentType}
+                        : item.assessmentType}
                     </span>
-                    {hasAiSuggestion && sub.status !== 'Graded' && (
+                    {hasAiSuggestion && item.status !== 'graded' && (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FFF6E0] text-[#8A5A12] text-[10px] font-medium">
                         <Sparkles className="w-2.5 h-2.5" />
-                        AI draft: {sub.aiDraftScore ?? 'ready'}/{sub.maxScore}
+                        AI draft: {item.aiDraftScore ?? 'ready'}/{item.maxScore}
                       </span>
                     )}
-                    {isOpened && sub.status !== 'Graded' && (
+                    {isOpened && item.status !== 'graded' && (
                       <span className="text-[10px] text-[#2E8B57] font-medium">· Opened</span>
                     )}
                   </div>
                   <div className="text-[11px] text-[#6E6468] dark:text-[#A89CA0] flex items-center gap-1">
                     <Clock className="w-3 h-3" />
-                    Submitted {formatMyanmarDateTime(sub.submittedAt)}
-                    {sub.wordCount ? ` · ${sub.wordCount} words` : ''}
+                    Submitted {formatMyanmarDateTime(item.submittedAt)}
+                    {item.wordCount ? ` · ${item.wordCount} words` : ''}
+                    {item.autoScoreSummary ? ` · ${item.autoScoreSummary}` : ''}
                   </div>
                 </button>
               );
@@ -470,34 +622,36 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
           </div>
 
           {/* Right Marking Workspace */}
-          {activeSubmission && (
+          {activeItem && (
             <div className="lg:col-span-7 hq-card p-5 sm:p-6 space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EFE5E3] dark:border-[#2E272B] pb-4">
                 <div>
                   <div className="flex flex-wrap items-center gap-2 mb-1">
-                    <StatusChip label={activeSubmission.levelId} tone="crimson" />
-                    <StatusChip label={activeSubmission.className} tone="neutral" />
+                    <StatusChip label={activeItem.levelId} tone="crimson" />
+                    <StatusChip label={activeItem.className} tone="neutral" />
                     <StatusChip
                       label={
-                        activeSubmission.assessmentType === 'Speaking' &&
-                        activeSubmission.isOptional !== false
+                        activeItem.assessmentType === 'Speaking' && activeItem.isOptional
                           ? 'Speaking (optional)'
-                          : activeSubmission.assessmentType
+                          : activeItem.assessmentType
                       }
                       tone="gold"
                     />
-                  </div>
-                  <h4 className="font-heading font-semibold text-lg">{activeSubmission.title}</h4>
-                  <p className="text-xs text-[#6E6468] dark:text-[#A89CA0] mt-0.5">
-                    Student: <strong>{activeSubmission.studentName}</strong> · Submitted{' '}
-                    {formatMyanmarDateTime(activeSubmission.submittedAt)}
-                  </p>
-                  {activeSubmission.assessmentType === 'Speaking' &&
-                    activeSubmission.isOptional !== false && (
-                      <p className="text-[11px] text-[#8A1F31] dark:text-[#FF9EB0] mt-1">
-                        Separate optional speaking mark — never lowers the student&apos;s auto-graded %.
-                      </p>
+                    {activeItem.lessonCode && (
+                      <StatusChip label={activeItem.lessonCode} tone="neutral" />
                     )}
+                  </div>
+                  <h4 className="font-heading font-semibold text-lg">{activeItem.title}</h4>
+                  <p className="text-xs text-[#6E6468] dark:text-[#A89CA0] mt-0.5">
+                    Student: <strong>{activeItem.studentName}</strong> · Submitted{' '}
+                    {formatMyanmarDateTime(activeItem.submittedAt)}
+                    {activeItem.autoScoreSummary ? ` · ${activeItem.autoScoreSummary}` : ''}
+                  </p>
+                  {activeItem.assessmentType === 'Speaking' && activeItem.isOptional && (
+                    <p className="text-[11px] text-[#8A1F31] dark:text-[#FF9EB0] mt-1">
+                      Separate optional speaking mark — never lowers the student&apos;s auto-graded %.
+                    </p>
+                  )}
                 </div>
                 <div className="text-right">
                   <p className="text-[11px] font-medium text-[#6E6468] dark:text-[#A89CA0]">
@@ -511,37 +665,116 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
 
               {/* Student Work Display */}
               <div className="space-y-3">
-                {activeSubmission.contentText && (
-                  <div className="rounded-xl bg-[#FCF8F7] dark:bg-white/5 border border-[#EFE5E3] dark:border-[#2E272B] p-4 space-y-2">
-                    <div className="flex items-center justify-between text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
-                      <span>Student response</span>
-                      <span>{activeSubmission.wordCount || 0} words</span>
-                    </div>
-                    <p className="text-sm leading-relaxed whitespace-pre-wrap text-[#1F1A1C] dark:text-[#F4EDEF]">
-                      {activeSubmission.contentText}
-                    </p>
+                {activeItem.kind === 'quiz_attempt' && activeItem.reviewAnswers.length > 0 ? (
+                  <div className="space-y-2.5">
+                    {activeItem.reviewAnswers.map((ans, idx) => {
+                      const rawAns = (ans.userAnswer || '').trim();
+                      const isDataAudio = rawAns.startsWith('data:audio/');
+                      const resolvedUrl =
+                        rawAns.startsWith('https://')
+                          ? resolvedAssetUrls[rawAns] || rawAns
+                          : undefined;
+                      const isAudioUrl =
+                        isDataAudio ||
+                        Boolean(
+                          resolvedUrl &&
+                            (/\.(mp3|wav|m4a|ogg|webm)(\?|$)/i.test(rawAns) ||
+                              resolvedUrl.startsWith('blob:'))
+                        );
+                      return (
+                        <div
+                          key={`${ans.questionId || idx}`}
+                          className="rounded-xl bg-[#FCF8F7] dark:bg-white/5 border border-[#EFE5E3] dark:border-[#2E272B] p-4 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                            <span className="font-semibold text-[#8A1F31] dark:text-[#FF9EB0]">
+                              {ans.skill || activeItem.assessmentType}
+                              {ans.isOptional ? ' (optional)' : ''} · Question #{idx + 1}
+                            </span>
+                            <span className="text-[11px]">
+                              {ans.status || 'Waiting for teacher'}
+                            </span>
+                          </div>
+                          {ans.questionPrompt && (
+                            <p className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                              {ans.questionPrompt}
+                            </p>
+                          )}
+                          {isDataAudio ? (
+                            <div className="pt-1 space-y-1.5">
+                              <p className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F]">
+                                Student Voice Recording
+                              </p>
+                              <audio controls src={rawAns} className="w-full" />
+                            </div>
+                          ) : resolvedUrl ? (
+                            <div className="space-y-2">
+                              {isAudioUrl && (
+                                <audio controls src={resolvedUrl} className="w-full" />
+                              )}
+                              <a
+                                href={resolvedUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF6E0] dark:bg-[#B7791F]/15 text-xs font-medium"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                Open student link / recording
+                              </a>
+                            </div>
+                          ) : rawAns ? (
+                            <p className="text-sm leading-relaxed whitespace-pre-wrap text-[#1F1A1C] dark:text-[#F4EDEF]">
+                              {rawAns}
+                            </p>
+                          ) : (
+                            <p className="text-xs italic text-[#6E6468] dark:text-[#A89CA0]">
+                              (Student submitted without text)
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                )}
+                ) : (
+                  <>
+                    {activeItem.contentText && (
+                      <div className="rounded-xl bg-[#FCF8F7] dark:bg-white/5 border border-[#EFE5E3] dark:border-[#2E272B] p-4 space-y-2">
+                        <div className="flex items-center justify-between text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                          <span>Student response</span>
+                          <span>{activeItem.wordCount || 0} words</span>
+                        </div>
+                        <p className="text-sm leading-relaxed whitespace-pre-wrap text-[#1F1A1C] dark:text-[#F4EDEF]">
+                          {activeItem.contentText}
+                        </p>
+                      </div>
+                    )}
 
-                {activeSubmission.linkUrl && (
-                  activeSubmission.linkUrl.startsWith('data:audio/') ? (
-                    <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-white/5 p-3.5 space-y-2">
-                      <p className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F]">
-                        Student Voice Recording
-                      </p>
-                      <audio controls src={activeSubmission.linkUrl} className="w-full" />
-                    </div>
-                  ) : (
-                    <a
-                      href={activeSubmission.linkUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF6E0] dark:bg-[#B7791F]/15 hover:bg-[#FAF5F4] text-xs font-medium transition-colors"
-                    >
-                      <ExternalLink className="w-4 h-4" />
-                      Open Student Drive / Voice Note / Video Link
-                    </a>
-                  )
+                    {activeItem.linkUrl &&
+                      (activeItem.linkUrl.startsWith('data:audio/') ? (
+                        <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-white/5 p-3.5 space-y-2">
+                          <p className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F]">
+                            Student Voice Recording
+                          </p>
+                          <audio controls src={activeItem.linkUrl} className="w-full" />
+                        </div>
+                      ) : (
+                        <a
+                          href={resolvedAssetUrls[activeItem.linkUrl] || activeItem.linkUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF6E0] dark:bg-[#B7791F]/15 hover:bg-[#FAF5F4] text-xs font-medium transition-colors"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                          Open Student Drive / Voice Note / Video Link
+                        </a>
+                      ))}
+
+                    {!activeItem.contentText && !activeItem.linkUrl && (
+                      <div className="rounded-xl border border-dashed border-[#EFE5E3] dark:border-[#2E272B] p-4 text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                        No written text or audio attachment was stored on this submission. You can still enter rubric marks and feedback below.
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -632,9 +865,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
               {/* AI Draft + Teacher Feedback Editor */}
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="text-xs font-semibold">
-                    {t('teacher.teacherFeedback')}
-                  </label>
+                  <label className="text-xs font-semibold">{t('teacher.teacherFeedback')}</label>
                   <button
                     type="button"
                     disabled={draftingAi}
@@ -650,7 +881,8 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                   <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF6E0] dark:bg-[#B7791F]/15 px-3.5 py-2.5 text-xs text-[#8A5A12] dark:text-[#F6D58E] flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <span>
-                      <strong>Draft — teacher review required:</strong> Accept, edit, or replace this feedback before clicking {t('teacher.approveAndPublish')}.
+                      <strong>Draft — teacher review required:</strong> Accept, edit, or replace
+                      this feedback before clicking {t('teacher.approveAndPublish')}.
                     </span>
                   </div>
                 )}
@@ -668,14 +900,13 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                         {t('teacher.commentBank')} (<code>#</code>)
                       </span>
                       <span className="text-[10px] text-[#6E6468]">
-                        {activeSubmission.levelId} · {activeSubmission.assessmentType}
+                        {activeItem.levelId} · {activeItem.assessmentType}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {commentBank
                         .filter(
-                          (cb) =>
-                            cb.levelId === 'ALL' || cb.levelId === activeSubmission.levelId
+                          (cb) => cb.levelId === 'ALL' || cb.levelId === activeItem.levelId
                         )
                         .slice(0, 8)
                         .map((cb) => (
@@ -752,11 +983,12 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#EFE5E3] dark:border-[#2E272B]">
                 <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
-                  Releases {Math.round((totalScore / maxRubricPoints) * 100)}% to Gradebook &amp; Audit Log.
+                  Releases {Math.round((totalScore / maxRubricPoints) * 100)}% to Gradebook &amp;
+                  Audit Log.
                 </p>
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || (activeItem.kind === 'quiz_attempt' && !onApproveAttemptReview)}
                   onClick={handleApproveAndPublish}
                   className="hq-btn-primary text-xs disabled:opacity-50"
                 >

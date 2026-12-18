@@ -24,8 +24,8 @@ export const JoinCodeCard: React.FC<JoinCodeCardProps> = ({
 
   const inviteUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/?join=${encodeURIComponent(cohort.joinCode)}`
-      : `/?join=${encodeURIComponent(cohort.joinCode)}`;
+      ? `${window.location.origin}/join/${encodeURIComponent(cohort.joinCode)}`
+      : `/join/${encodeURIComponent(cohort.joinCode)}`;
 
   const copyText = async (text: string, which: 'code' | 'link') => {
     try {

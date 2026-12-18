@@ -99,6 +99,7 @@ export default function App() {
           <Routes>
             {/* Public landing, placement test, trial booking, enrollment & guide */}
             <Route path="/" element={<LandingPage />} />
+            <Route path="/join/:joinCode" element={<LandingPage />} />
             <Route path="/placement" element={<PlacementTestPage />} />
             <Route path="/trial" element={<BookTrialPage />} />
             <Route path="/enroll" element={<PublicEnrollPage />} />

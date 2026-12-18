@@ -2623,6 +2623,70 @@ export async function gradeSubmission(params: {
 
   try {
     await batch.commit();
+
+    // Keep linked QuizAttempt status in sync so grading a Submission clears "Waiting for teacher" on the attempt too
+    if (submission.quizId && submission.studentId) {
+      try {
+        const qaSnap = await getDocs(
+          query(
+            collection(db, 'quizAttempts'),
+            where('studentId', '==', submission.studentId),
+            where('quizId', '==', submission.quizId)
+          )
+        );
+        for (const qaDoc of qaSnap.docs) {
+          const qa = qaDoc.data() as QuizAttempt;
+          const needsUpdate =
+            qa.status === 'Waiting for teacher' ||
+            qa.optionalSpeakingStatus === 'waiting_teacher' ||
+            qa.teacherReviewNeeded === true;
+          if (!needsUpdate) continue;
+          const nextAnswers = (Array.isArray(qa.answers) ? qa.answers : []).map((ans) => {
+            const matchesQuestion =
+              !submission.questionId || ans.questionId === submission.questionId;
+            if (
+              matchesQuestion &&
+              (ans.status === 'Waiting for teacher' || ans.needsTeacherReview)
+            ) {
+              return stripUndefinedDeep({
+                ...ans,
+                status: 'Approved' as const,
+                needsTeacherReview: false,
+                teacherScore: safeScore,
+                teacherComment: cleanFeedback.slice(0, 600),
+              });
+            }
+            return ans;
+          });
+          const stillWaiting = nextAnswers.some(
+            (ans) => !ans.skipped && (ans.status === 'Waiting for teacher' || ans.needsTeacherReview)
+          );
+          const isSpeakingSub =
+            submission.assessmentType === 'Speaking' || submission.rubricType === 'speaking';
+          await updateDoc(
+            doc(db, 'quizAttempts', qa.id),
+            stripUndefinedDeep({
+              answers: nextAnswers,
+              teacherReviewNeeded: stillWaiting,
+              status: stillWaiting ? 'Waiting for teacher' : 'Graded',
+              ...(isSpeakingSub
+                ? {
+                    optionalSpeakingStatus: 'graded',
+                    optionalSpeakingScore: safeScore,
+                    optionalSpeakingMaxScore: safeMax,
+                  }
+                : {}),
+              manualOverrideReason: cleanFeedback.slice(0, 500),
+              overriddenBy: actor.email,
+              overriddenAt: now,
+            })
+          );
+        }
+      } catch {
+        // Non-blocking sync if teacher lacks scope on an old attempt doc
+      }
+    }
+
     await writeAuditLog(
       actor,
       'SUBMISSION_GRADED',
@@ -2634,6 +2698,144 @@ export async function gradeSubmission(params: {
     return { updatedSubmission, grade };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `submissions/${submission.id}`);
+  }
+}
+
+export async function gradeQuizAttemptReview(params: {
+  attempt: QuizAttempt;
+  className?: string;
+  rubricType?: 'writing' | 'speaking';
+  rubricScores?: Record<string, number>;
+  score: number;
+  maxScore: number;
+  approvedFeedback: string;
+  actor: { uid: string; email: string; role: string };
+}): Promise<{ updatedAttempt: QuizAttempt; grade: Grade }> {
+  const {
+    attempt,
+    className,
+    rubricType,
+    rubricScores,
+    score,
+    maxScore,
+    approvedFeedback,
+    actor,
+  } = params;
+  const now = new Date().toISOString();
+  const safeMax = Math.max(1, Math.min(500, Number(maxScore) || 20));
+  const safeScore = Math.max(0, Math.min(safeMax, Number(score) || 0));
+  const scorePct = Math.round((safeScore / safeMax) * 100);
+  const cleanFeedback = approvedFeedback.trim().slice(0, 4000);
+  const isSpeaking =
+    rubricType === 'speaking' ||
+    attempt.optionalSpeakingStatus === 'waiting_teacher' ||
+    attempt.skill === 'Speaking';
+
+  const nextAnswers = (Array.isArray(attempt.answers) ? attempt.answers : []).map((ans) => {
+    const isPendingAnswer =
+      !ans.skipped &&
+      (ans.status === 'Waiting for teacher' ||
+        ans.needsTeacherReview === true ||
+        ans.skill === 'Speaking' ||
+        ans.skill === 'Writing' ||
+        (ans.userAnswer || '').startsWith('data:audio/'));
+    if (!isPendingAnswer) return ans;
+    return stripUndefinedDeep({
+      ...ans,
+      status: 'Approved' as const,
+      needsTeacherReview: false,
+      teacherScore: safeScore,
+      teacherComment: cleanFeedback.slice(0, 600),
+    });
+  });
+
+  const updatedAttempt: QuizAttempt = {
+    ...attempt,
+    answers: nextAnswers,
+    teacherReviewNeeded: false,
+    status: 'Graded',
+    ...(isSpeaking
+      ? {
+          optionalSpeakingStatus: 'graded' as const,
+          optionalSpeakingScore: safeScore,
+          optionalSpeakingMaxScore: safeMax,
+        }
+      : {}),
+    manualOverrideReason: cleanFeedback.slice(0, 500),
+    overriddenBy: actor.email,
+    overriddenAt: now,
+  };
+
+  const gradeId = sanitizeId(`grd_qa_${attempt.id}`);
+  const grade: Grade = {
+    id: gradeId,
+    studentId: attempt.studentId,
+    studentName: attempt.studentName,
+    guardianUid: attempt.guardianUid || '',
+    classId: attempt.classId || 'general',
+    className: (className || `Level ${attempt.levelId}`).slice(0, 140),
+    levelId: attempt.levelId,
+    teacherIds: (attempt.teacherIds || [actor.uid]).slice(0, 5),
+    category: 'continuous',
+    assessmentType: isSpeaking ? 'Speaking' : 'Writing',
+    title: attempt.quizTitle.slice(0, 180),
+    score: safeScore,
+    maxScore: safeMax,
+    scorePct,
+    rubricScores: rubricScores || {},
+    feedback: cleanFeedback,
+    recordedBy: actor.uid,
+    recordedAt: now,
+    updatedAt: now,
+  };
+
+  const notifId = makeId('notif');
+  const notif: AppNotification = {
+    id: notifId,
+    recipientUid: sanitizeId(attempt.studentId),
+    type: 'grade_posted',
+    title: `${isSpeaking ? 'Speaking' : 'Writing'} feedback ready: ${scorePct}%`,
+    body: `${attempt.quizTitle} received ${safeScore}/${safeMax} (${scorePct}%). ${cleanFeedback.slice(0, 220)}`,
+    linkPath: '/app?tab=results',
+    read: false,
+    createdAt: now,
+  };
+
+  const batch = writeBatch(db);
+  batch.update(
+    doc(db, 'quizAttempts', attempt.id),
+    stripUndefinedDeep({
+      answers: nextAnswers,
+      teacherReviewNeeded: false,
+      status: 'Graded',
+      ...(isSpeaking
+        ? {
+            optionalSpeakingStatus: 'graded',
+            optionalSpeakingScore: safeScore,
+            optionalSpeakingMaxScore: safeMax,
+          }
+        : {}),
+      manualOverrideReason: cleanFeedback.slice(0, 500),
+      overriddenBy: actor.email,
+      overriddenAt: now,
+    })
+  );
+  batch.set(doc(db, 'grades', gradeId), grade);
+  batch.set(doc(db, 'notifications', notifId), notif);
+
+  try {
+    await batch.commit();
+    await writeAuditLog(
+      actor,
+      'QUIZ_REVIEW_APPROVED',
+      'quizAttempt',
+      attempt.id,
+      attempt.status || 'Waiting for teacher',
+      `${attempt.studentName} · ${attempt.quizTitle}: ${safeScore}/${safeMax} (${scorePct}%)`
+    );
+    return { updatedAttempt, grade };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `quizAttempts/${attempt.id}`);
   }
 }
 

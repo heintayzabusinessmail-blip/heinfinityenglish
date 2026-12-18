@@ -128,6 +128,7 @@ import {
   deleteLessonItem,
   deletePricePlan,
   deleteQuiz,
+  gradeQuizAttemptReview,
   gradeSubmission,
   inviteStaffOrUser,
   issueCertificate,
@@ -250,6 +251,7 @@ import { JoinCodeCard } from '../components/JoinCodeCard';
 import { LessonViewerModal } from '../components/LessonViewerModal';
 import { GradebookWorkspace } from '../components/GradebookWorkspace';
 import { MarkingQueueWorkspace } from '../components/MarkingQueueWorkspace';
+import { countPendingMarkingItems } from '../utils/markingQueue';
 import { QuizBuilderCard } from '../components/QuizBuilderCard';
 import { RubricSettingsPanel } from '../components/RubricSettingsPanel';
 import { PrintableCertificate } from '../components/PrintableCertificate';
@@ -459,6 +461,8 @@ export const AdminDashboard: React.FC = () => {
 
   // Phase 2 Assessment collections & sub-tab state
   const [assessmentSubTab, setAssessmentSubTab] = useState<AssessmentSubTab>('gradebook');
+  const [markingStudentFilter, setMarkingStudentFilter] = useState<string | null>(null);
+  const [markingItemFilter, setMarkingItemFilter] = useState<string | null>(null);
   const [financeSubTab, setFinanceSubTab] = useState<FinanceSubTab>('queue');
   const [rubrics, setRubrics] = useState<RubricConfig[]>([]);
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
@@ -1758,8 +1762,8 @@ export const AdminDashboard: React.FC = () => {
 
   // Phase 2 Admin Assessment Handlers
   const pendingMarkingCount = useMemo(
-    () => submissions.filter((s) => s.status === 'Submitted').length,
-    [submissions]
+    () => countPendingMarkingItems(submissions, quizAttempts),
+    [submissions, quizAttempts]
   );
 
   const handleAdminApproveSubmission = async (params: {
@@ -1812,6 +1816,82 @@ export const AdminDashboard: React.FC = () => {
       await gradeSubmission({ ...params, actor });
     }
     showToast(`Published ${params.score}/${params.maxScore} for ${params.submission.studentName}.`);
+  };
+
+  const handleAdminApproveAttemptReview = async (params: {
+    attempt: QuizAttempt;
+    className?: string;
+    rubricType?: 'writing' | 'speaking';
+    rubricScores: Record<string, number>;
+    score: number;
+    maxScore: number;
+    approvedFeedback: string;
+  }) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const scorePct = Math.round((params.score / Math.max(1, params.maxScore)) * 100);
+      const isSpeaking =
+        params.rubricType === 'speaking' ||
+        params.attempt.optionalSpeakingStatus === 'waiting_teacher';
+      const nextAnswers = (params.attempt.answers || []).map((ans) =>
+        ans.status === 'Waiting for teacher' || ans.needsTeacherReview
+          ? {
+              ...ans,
+              status: 'Approved' as const,
+              needsTeacherReview: false,
+              teacherScore: params.score,
+              teacherComment: params.approvedFeedback,
+            }
+          : ans
+      );
+      const updatedAttempt: QuizAttempt = {
+        ...params.attempt,
+        answers: nextAnswers,
+        teacherReviewNeeded: false,
+        status: 'Graded',
+        ...(isSpeaking
+          ? {
+              optionalSpeakingStatus: 'graded' as const,
+              optionalSpeakingScore: params.score,
+              optionalSpeakingMaxScore: params.maxScore,
+            }
+          : {}),
+        manualOverrideReason: params.approvedFeedback,
+        overriddenBy: actor.email,
+        overriddenAt: now,
+      };
+      const newGrade: Grade = {
+        id: sanitizeId(`grd_qa_${params.attempt.id}`),
+        studentId: params.attempt.studentId,
+        studentName: params.attempt.studentName,
+        guardianUid: params.attempt.guardianUid || '',
+        classId: params.attempt.classId || 'general',
+        className: params.className || `Level ${params.attempt.levelId}`,
+        levelId: params.attempt.levelId,
+        teacherIds: params.attempt.teacherIds || [actor.uid],
+        category: 'continuous',
+        assessmentType: isSpeaking ? 'Speaking' : 'Writing',
+        title: params.attempt.quizTitle,
+        score: params.score,
+        maxScore: params.maxScore,
+        scorePct,
+        rubricScores: params.rubricScores,
+        feedback: params.approvedFeedback,
+        recordedBy: actor.uid,
+        recordedAt: now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        quizAttempts: prev.quizAttempts.map((a) =>
+          a.id === updatedAttempt.id ? updatedAttempt : a
+        ),
+        grades: [...prev.grades.filter((g) => g.id !== newGrade.id), newGrade],
+      }));
+    } else {
+      await gradeQuizAttemptReview({ ...params, actor });
+    }
+    showToast(`Published ${params.score}/${params.maxScore} for ${params.attempt.studentName}.`);
   };
 
   const handleAdminSaveQuiz = async (
@@ -4164,7 +4244,9 @@ export const AdminDashboard: React.FC = () => {
             submissions={submissions}
             lessonItems={sortedLessonItems}
             studentMastery={studentMastery}
-            onOpenMarkingQueue={() => {
+            onOpenMarkingQueue={(studentId, itemId) => {
+              setMarkingStudentFilter(studentId || null);
+              setMarkingItemFilter(itemId || null);
               selectAdminTab('assessment');
               setAssessmentSubTab('marking');
             }}
@@ -7496,9 +7578,18 @@ export const AdminDashboard: React.FC = () => {
             {assessmentSubTab === 'marking' && (
               <MarkingQueueWorkspace
                 submissions={submissions}
+                quizAttempts={quizAttempts}
+                classes={classes}
                 rubrics={rubrics}
                 commentBank={commentBank}
+                initialStudentId={markingStudentFilter}
+                initialItemId={markingItemFilter}
+                onClearStudentFilter={() => {
+                  setMarkingStudentFilter(null);
+                  setMarkingItemFilter(null);
+                }}
                 onApproveGrade={handleAdminApproveSubmission}
+                onApproveAttemptReview={handleAdminApproveAttemptReview}
               />
             )}
 

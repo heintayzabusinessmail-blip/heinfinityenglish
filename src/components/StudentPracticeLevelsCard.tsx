@@ -160,7 +160,10 @@ export const StudentPracticeLevelsCard: React.FC<StudentPracticeLevelsCardProps>
             <span>{t('practiceLevels.title', 'Practice levels')}</span>
           </div>
           <h4 className="text-sm font-bold text-[#1F1A1C] dark:text-white mt-0.5">
-            {t('practiceLevels.subtitle', 'Allowed Practice & Quizzes Levels')} · {student.displayName}
+            {t('practiceLevels.subtitle', {
+              name: student.displayName,
+              defaultValue: `Control which levels appear in Practice & Quizzes for ${student.displayName}.`,
+            })}
           </h4>
           <p className="text-xs text-[#6E6468] dark:text-neutral-400 mt-0.5">
             {t(
@@ -194,7 +197,7 @@ export const StudentPracticeLevelsCard: React.FC<StudentPracticeLevelsCardProps>
       <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] px-3.5 py-2.5 text-xs space-y-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-bold text-[#1F1A1C] dark:text-neutral-200">
-            {t('practiceLevels.fromEnrolledClasses', 'Levels from enrolled classes')}:
+            {t('practiceLevels.fromEnrolledClasses', 'Levels from enrolled classes:')}
           </span>
           {studentEnrolledClasses.length > 0 ? (
             studentEnrolledClasses.map((cls) => (

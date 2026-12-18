@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { collection, doc, getDoc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import {
@@ -194,8 +194,9 @@ export const LandingPage: React.FC = () => {
   } = useAuth();
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const { joinCode: pathJoinCode } = useParams<{ joinCode?: string }>();
   const [searchParams] = useSearchParams();
-  const initialJoin = searchParams.get('code') || searchParams.get('join') || '';
+  const initialJoin = pathJoinCode || searchParams.get('code') || searchParams.get('join') || '';
 
   // Navigation & modals
   const [mobileNavOpen, setMobileNavOpen] = useState(false);

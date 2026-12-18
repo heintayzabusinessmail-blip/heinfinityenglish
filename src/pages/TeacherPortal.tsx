@@ -85,6 +85,7 @@ import {
   confirmSessionAttendance,
   deleteLessonItem,
   deleteQuiz,
+  gradeQuizAttemptReview,
   gradeSubmission,
   issueCertificate,
   saveGrade,
@@ -155,6 +156,7 @@ import { StatusChip } from '../components/StatusChip';
 import { JoinCodeCard } from '../components/JoinCodeCard';
 import { LessonViewerModal } from '../components/LessonViewerModal';
 import { MarkingQueueWorkspace } from '../components/MarkingQueueWorkspace';
+import { countPendingMarkingItems } from '../utils/markingQueue';
 import { QuizBuilderCard } from '../components/QuizBuilderCard';
 import { GradebookWorkspace } from '../components/GradebookWorkspace';
 import { PrintablePayslip } from '../components/PrintablePayslip';
@@ -356,6 +358,8 @@ export const TeacherPortal: React.FC = () => {
   const [checkAllClassesModalOpen, setCheckAllClassesModalOpen] = useState(false);
   const [checkAllClassesInitialId, setCheckAllClassesInitialId] = useState<string | undefined>(undefined);
   const [monitorClassFilter, setMonitorClassFilter] = useState<string>('ALL');
+  const [markingStudentFilter, setMarkingStudentFilter] = useState<string | null>(null);
+  const [markingItemFilter, setMarkingItemFilter] = useState<string | null>(null);
   const [localGuideProgress, setLocalGuideProgress] = useState<UserGuideProgress | undefined>(
     effectiveProfile?.guideProgress
   );
@@ -1365,8 +1369,8 @@ export const TeacherPortal: React.FC = () => {
   };
 
   const pendingMarkingCount = useMemo(
-    () => submissions.filter((s) => s.status === 'Submitted').length,
-    [submissions]
+    () => countPendingMarkingItems(submissions, quizAttempts),
+    [submissions, quizAttempts]
   );
 
   // Phase 3: Current month teaching hours derived from teacher's own scheduled sessions
@@ -1438,6 +1442,82 @@ export const TeacherPortal: React.FC = () => {
       await gradeSubmission({ ...params, actor: teacherActor });
     }
     setFeedbackBanner(`Approved & published grade for ${params.submission.studentName}.`);
+  };
+
+  const handleTeacherApproveAttemptReview = async (params: {
+    attempt: QuizAttempt;
+    className?: string;
+    rubricType?: 'writing' | 'speaking';
+    rubricScores: Record<string, number>;
+    score: number;
+    maxScore: number;
+    approvedFeedback: string;
+  }) => {
+    if (useLocalDemo) {
+      const now = new Date().toISOString();
+      const scorePct = Math.round((params.score / Math.max(1, params.maxScore)) * 100);
+      const isSpeaking =
+        params.rubricType === 'speaking' ||
+        params.attempt.optionalSpeakingStatus === 'waiting_teacher';
+      const nextAnswers = (params.attempt.answers || []).map((ans) =>
+        ans.status === 'Waiting for teacher' || ans.needsTeacherReview
+          ? {
+              ...ans,
+              status: 'Approved' as const,
+              needsTeacherReview: false,
+              teacherScore: params.score,
+              teacherComment: params.approvedFeedback,
+            }
+          : ans
+      );
+      const updatedAttempt: QuizAttempt = {
+        ...params.attempt,
+        answers: nextAnswers,
+        teacherReviewNeeded: false,
+        status: 'Graded',
+        ...(isSpeaking
+          ? {
+              optionalSpeakingStatus: 'graded' as const,
+              optionalSpeakingScore: params.score,
+              optionalSpeakingMaxScore: params.maxScore,
+            }
+          : {}),
+        manualOverrideReason: params.approvedFeedback,
+        overriddenBy: teacherActor.email,
+        overriddenAt: now,
+      };
+      const newGrade: Grade = {
+        id: sanitizeId(`grd_qa_${params.attempt.id}`),
+        studentId: params.attempt.studentId,
+        studentName: params.attempt.studentName,
+        guardianUid: params.attempt.guardianUid || '',
+        classId: params.attempt.classId || 'general',
+        className: params.className || `Level ${params.attempt.levelId}`,
+        levelId: params.attempt.levelId,
+        teacherIds: params.attempt.teacherIds || [teacherUid],
+        category: 'continuous',
+        assessmentType: isSpeaking ? 'Speaking' : 'Writing',
+        title: params.attempt.quizTitle,
+        score: params.score,
+        maxScore: params.maxScore,
+        scorePct,
+        rubricScores: params.rubricScores,
+        feedback: params.approvedFeedback,
+        recordedBy: teacherUid,
+        recordedAt: now,
+        updatedAt: now,
+      };
+      setDemoData((prev) => ({
+        ...prev,
+        quizAttempts: prev.quizAttempts.map((a) =>
+          a.id === updatedAttempt.id ? updatedAttempt : a
+        ),
+        grades: [...prev.grades.filter((g) => g.id !== newGrade.id), newGrade],
+      }));
+    } else {
+      await gradeQuizAttemptReview({ ...params, actor: teacherActor });
+    }
+    setFeedbackBanner(`Approved & published feedback for ${params.attempt.studentName}.`);
   };
 
   const handleTeacherSaveQuiz = async (
@@ -2092,7 +2172,11 @@ export const TeacherPortal: React.FC = () => {
             lessonItems={lessonItems}
             studentMastery={studentMastery}
             initialClassFilter={monitorClassFilter}
-            onOpenMarkingQueue={() => selectTeacherTab('marking')}
+            onOpenMarkingQueue={(studentId, itemId) => {
+              setMarkingStudentFilter(studentId || null);
+              setMarkingItemFilter(itemId || null);
+              selectTeacherTab('marking');
+            }}
           />
         )}
         {/* At-Risk Alert Banner (2 consecutive absences) */}
@@ -2952,9 +3036,18 @@ export const TeacherPortal: React.FC = () => {
         {activeTab === 'marking' && (
           <MarkingQueueWorkspace
             submissions={submissions}
+            quizAttempts={quizAttempts}
+            classes={classes}
             rubrics={rubrics}
             commentBank={commentBank}
+            initialStudentId={markingStudentFilter}
+            initialItemId={markingItemFilter}
+            onClearStudentFilter={() => {
+              setMarkingStudentFilter(null);
+              setMarkingItemFilter(null);
+            }}
             onApproveGrade={handleTeacherApproveSubmission}
+            onApproveAttemptReview={handleTeacherApproveAttemptReview}
           />
         )}
 

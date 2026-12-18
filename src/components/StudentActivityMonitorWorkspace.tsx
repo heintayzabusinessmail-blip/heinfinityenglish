@@ -20,11 +20,14 @@ import {
   ChevronRight,
   Clock,
   Download,
+  ExternalLink,
   FileCheck,
+  FileText,
   Filter,
   Flame,
   Globe,
   MessageSquare,
+  Mic,
   PlusCircle,
   Search,
   Send,
@@ -68,6 +71,7 @@ import { getCountryFlag, getShortTimeZoneLabel } from '../utils/worldTime';
 import { useTranslation } from '../i18n';
 import { StudentPracticeLevelsCard } from './StudentPracticeLevelsCard';
 import { isSameLevel } from '../utils/sessionLessonResolver';
+import { buildUnifiedMarkingItems } from '../utils/markingQueue';
 
 // ==========================================
 // Helper: Parse Timestamp or ISO to Epoch MS
@@ -548,7 +552,7 @@ interface StudentActivityMonitorWorkspaceProps {
   initialClassFilter?: string;
   initialStudentId?: string | null;
   retentionDays?: number;
-  onOpenMarkingQueue?: () => void;
+  onOpenMarkingQueue?: (studentId?: string, itemId?: string) => void;
 }
 
 type SortKey =
@@ -905,14 +909,14 @@ export const StudentActivityMonitorWorkspace: React.FC<
       const masteryDoc = studentMastery.find((m) => m.studentId === stu.uid);
       const streakDays = masteryDoc?.streakDays || 0;
 
-      // Pending writing/speaking waiting for marking
-      const pendingMarkingCount =
-        stuSubmissions.filter((s) => s.status === 'Submitted').length +
-        stuAttempts.filter(
-          (a) =>
-            a.status === 'Waiting for teacher' ||
-            a.optionalSpeakingStatus === 'waiting_teacher'
-        ).length;
+      // Pending writing/speaking waiting for marking (unified & deduplicated with Marking Queue)
+      const pendingMarkingItems = buildUnifiedMarkingItems({
+        submissions: stuSubmissions,
+        quizAttempts: stuAttempts,
+        classes: stuClasses,
+        studentId: stu.uid,
+      }).filter((item) => item.status === 'pending');
+      const pendingMarkingCount = pendingMarkingItems.length;
 
       // Overdue practice sets
       const attemptedQuizIds = new Set(stuAttempts.map((a) => a.quizId));
@@ -984,6 +988,7 @@ export const StudentActivityMonitorWorkspace: React.FC<
         attendancePct,
         streakDays,
         pendingMarkingCount,
+        pendingMarkingItems,
         overduePracticeCount,
         flags,
         isInactive7d,
@@ -1559,7 +1564,7 @@ export const StudentActivityMonitorWorkspace: React.FC<
           >
             <ArrowLeft className="w-4 h-4 text-[#8A1F31]" />
             <span>
-              {isMy ? '← ကျောင်းသားစာရင်းသို့ ပြန်သွားရန်' : '← Back to My Students'}
+              {isMy ? 'ကျောင်းသားစာရင်းသို့ ပြန်သွားရန်' : 'Back to My Students'}
             </span>
           </button>
 
@@ -1661,8 +1666,8 @@ export const StudentActivityMonitorWorkspace: React.FC<
               {onOpenMarkingQueue && (
                 <button
                   type="button"
-                  onClick={onOpenMarkingQueue}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#FFD23F] hover:bg-amber-300 text-[#1B1B1F] text-xs font-extrabold transition"
+                  onClick={() => onOpenMarkingQueue(stu.uid)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#FFD23F] hover:bg-amber-300 text-[#1B1B1F] text-xs font-extrabold transition cursor-pointer"
                 >
                   <FileCheck className="w-4 h-4" />
                   <span>
@@ -1685,6 +1690,166 @@ export const StudentActivityMonitorWorkspace: React.FC<
             </div>
           )}
         </div>
+
+        {/* Pending Writing / Speaking Items Waiting for Teacher Marking */}
+        {selectedRow.pendingMarkingItems.length > 0 && (
+          <div className="rounded-2xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/25 p-5 shadow-sm space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-[#8A5A12] dark:text-amber-300">
+                  <FileCheck className="w-4 h-4" />
+                  <span>
+                    {isMy
+                      ? `အမှတ်ခြစ်ရန် စောင့်နေသော Writing/Speaking (${selectedRow.pendingMarkingItems.length})`
+                      : `Waiting for Teacher Marking (${selectedRow.pendingMarkingItems.length})`}
+                  </span>
+                </div>
+                <p className="text-xs text-[#6E6468] dark:text-slate-300 mt-0.5">
+                  {isMy
+                    ? 'အောက်ပါ ကျောင်းသားတင်သွင်းထားသော အဖြေများကို တိုက်ရိုက်ဖတ်ရှုပြီး အမှတ်ခြစ်နိုင်ပါသည်။'
+                    : 'Review what the student submitted below, or open any item directly in the Marking Queue to score and send feedback.'}
+                </p>
+              </div>
+              {onOpenMarkingQueue && (
+                <button
+                  type="button"
+                  onClick={() => onOpenMarkingQueue(stu.uid)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#8A1F31] hover:bg-[#701827] text-white text-xs font-bold transition cursor-pointer"
+                >
+                  <FileCheck className="w-3.5 h-3.5" />
+                  <span>
+                    {isMy ? 'Marking Queue တွင် အားလုံးဖွင့်ရန်' : 'Open all in Marking Queue'}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              {selectedRow.pendingMarkingItems.map((item) => {
+                const isSpeaking = item.assessmentType === 'Speaking';
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-[#EFE5E3] dark:border-slate-700 bg-white dark:bg-slate-900 p-4 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-[#FFF2EC] dark:bg-[#2C1A1F] px-2 py-0.5 text-[11px] font-bold text-[#8A1F31] dark:text-[#FF9EB0]">
+                            {isSpeaking ? (
+                              <Mic className="w-3 h-3" />
+                            ) : (
+                              <FileText className="w-3 h-3" />
+                            )}
+                            {isSpeaking && item.isOptional
+                              ? 'Speaking (optional)'
+                              : item.assessmentType}
+                          </span>
+                          {item.lessonCode && (
+                            <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                              {item.lessonCode}
+                            </span>
+                          )}
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {item.submittedAt
+                              ? new Date(item.submittedAt).toLocaleString('en-GB', {
+                                  timeZone: viewerTimeZone,
+                                  day: 'numeric',
+                                  month: 'short',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : ''}
+                          </span>
+                          {item.autoScoreSummary && (
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              · {item.autoScoreSummary}
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="text-sm font-bold text-[#1B1B1F] dark:text-white">
+                          {item.title}
+                        </h4>
+                      </div>
+
+                      {onOpenMarkingQueue && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMarkingQueue(stu.uid, item.id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFD23F] hover:bg-amber-300 text-[#1B1B1F] text-xs font-extrabold transition shrink-0 cursor-pointer"
+                        >
+                          <span>{isMy ? 'ဖွင့်ပြီး အမှတ်ခြစ်ရန် →' : 'Open & mark →'}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Inline preview of what the student submitted */}
+                    {item.kind === 'quiz_attempt' && item.reviewAnswers.length > 0 ? (
+                      <div className="space-y-2">
+                        {item.reviewAnswers.map((ans, idx) => {
+                          const rawAns = (ans.userAnswer || '').trim();
+                          return (
+                            <div
+                              key={`${ans.questionId || idx}`}
+                              className="rounded-lg bg-[#FCF8F7] dark:bg-slate-800/70 border border-[#EFE5E3] dark:border-slate-700 p-3 text-xs space-y-1.5"
+                            >
+                              {ans.questionPrompt && (
+                                <p className="font-semibold text-[#5C5256] dark:text-slate-300">
+                                  {ans.questionPrompt}
+                                </p>
+                              )}
+                              {rawAns.startsWith('data:audio/') ? (
+                                <audio controls src={rawAns} className="w-full" />
+                              ) : rawAns.startsWith('http://') || rawAns.startsWith('https://') ? (
+                                <a
+                                  href={rawAns}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1.5 text-[#8A1F31] dark:text-[#FF9EB0] font-semibold underline"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                  Open student link / voice note
+                                </a>
+                              ) : rawAns ? (
+                                <p className="whitespace-pre-wrap text-[#1F1A1C] dark:text-slate-100 leading-relaxed">
+                                  {rawAns}
+                                </p>
+                              ) : (
+                                <p className="italic text-slate-400">(Submitted without text)</p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {item.contentText && (
+                          <div className="rounded-lg bg-[#FCF8F7] dark:bg-slate-800/70 border border-[#EFE5E3] dark:border-slate-700 p-3 text-xs whitespace-pre-wrap text-[#1F1A1C] dark:text-slate-100 leading-relaxed">
+                            {item.contentText}
+                          </div>
+                        )}
+                        {item.linkUrl &&
+                          (item.linkUrl.startsWith('data:audio/') ? (
+                            <audio controls src={item.linkUrl} className="w-full" />
+                          ) : (
+                            <a
+                              href={item.linkUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8A1F31] dark:text-[#FF9EB0] underline"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              Open student attachment / link
+                            </a>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Practice Levels Section (Owner & Teacher) */}
         <StudentPracticeLevelsCard
