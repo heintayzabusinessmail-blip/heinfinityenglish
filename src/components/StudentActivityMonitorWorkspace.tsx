@@ -72,6 +72,7 @@ import { useTranslation } from '../i18n';
 import { StudentPracticeLevelsCard } from './StudentPracticeLevelsCard';
 import { isSameLevel } from '../utils/sessionLessonResolver';
 import { buildUnifiedMarkingItems } from '../utils/markingQueue';
+import { isFirestoreAssetUrl, useResolvedAssetUrlMap } from '../utils/firestoreAssetStorage';
 
 // ==========================================
 // Helper: Parse Timestamp or ISO to Epoch MS
@@ -1420,6 +1421,21 @@ export const StudentActivityMonitorWorkspace: React.FC<
     }
   };
 
+  // Resolve any Firestore-chunked audio/file URLs in the selected student's pending marking items
+  const selectedPendingAssetUrls = useMemo(() => {
+    const urls: string[] = [];
+    const items = selectedRow?.pendingMarkingItems || [];
+    items.forEach((item) => {
+      if (item.linkUrl && isFirestoreAssetUrl(item.linkUrl)) urls.push(item.linkUrl);
+      item.reviewAnswers.forEach((ans) => {
+        const raw = (ans.userAnswer || '').trim();
+        if (isFirestoreAssetUrl(raw)) urls.push(raw);
+      });
+    });
+    return urls;
+  }, [selectedRow]);
+  const resolvedPendingAssetUrls = useResolvedAssetUrlMap(selectedPendingAssetUrls);
+
   // ==========================================
   // Render Student Detail Page when a student is clicked
   // ==========================================
@@ -1788,6 +1804,10 @@ export const StudentActivityMonitorWorkspace: React.FC<
                       <div className="space-y-2">
                         {item.reviewAnswers.map((ans, idx) => {
                           const rawAns = (ans.userAnswer || '').trim();
+                          const isCloudAudio =
+                            isFirestoreAssetUrl(rawAns) &&
+                            (isSpeaking || /\.(mp3|wav|m4a|ogg|webm)(\?|$)/i.test(rawAns));
+                          const resolvedAnsUrl = resolvedPendingAssetUrls[rawAns] || rawAns;
                           return (
                             <div
                               key={`${ans.questionId || idx}`}
@@ -1800,9 +1820,15 @@ export const StudentActivityMonitorWorkspace: React.FC<
                               )}
                               {rawAns.startsWith('data:audio/') ? (
                                 <audio controls src={rawAns} className="w-full" />
+                              ) : isCloudAudio ? (
+                                resolvedPendingAssetUrls[rawAns] ? (
+                                  <audio controls src={resolvedAnsUrl} className="w-full" />
+                                ) : (
+                                  <p className="text-[11px] text-slate-500">Loading voice recording…</p>
+                                )
                               ) : rawAns.startsWith('http://') || rawAns.startsWith('https://') ? (
                                 <a
-                                  href={rawAns}
+                                  href={resolvedAnsUrl}
                                   target="_blank"
                                   rel="noreferrer"
                                   className="inline-flex items-center gap-1.5 text-[#8A1F31] dark:text-[#FF9EB0] font-semibold underline"
@@ -1831,9 +1857,20 @@ export const StudentActivityMonitorWorkspace: React.FC<
                         {item.linkUrl &&
                           (item.linkUrl.startsWith('data:audio/') ? (
                             <audio controls src={item.linkUrl} className="w-full" />
+                          ) : isFirestoreAssetUrl(item.linkUrl) &&
+                            (isSpeaking || /\.(mp3|wav|m4a|ogg|webm)(\?|$)/i.test(item.linkUrl)) ? (
+                            resolvedPendingAssetUrls[item.linkUrl] ? (
+                              <audio
+                                controls
+                                src={resolvedPendingAssetUrls[item.linkUrl]}
+                                className="w-full"
+                              />
+                            ) : (
+                              <p className="text-[11px] text-slate-500">Loading voice recording…</p>
+                            )
                           ) : (
                             <a
-                              href={item.linkUrl}
+                              href={resolvedPendingAssetUrls[item.linkUrl] || item.linkUrl}
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8A1F31] dark:text-[#FF9EB0] underline"

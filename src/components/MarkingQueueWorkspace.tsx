@@ -23,7 +23,7 @@ import {
 import { getDefaultRubricForLevel } from '../utils/assessment';
 import { formatMyanmarDateTime } from '../utils/myanmar';
 import { buildUnifiedMarkingItems, UnifiedMarkingItem } from '../utils/markingQueue';
-import { useResolvedAssetUrlMap } from '../utils/firestoreAssetStorage';
+import { isFirestoreAssetUrl, useResolvedAssetUrlMap } from '../utils/firestoreAssetStorage';
 import { StatusChip } from './StatusChip';
 
 interface MarkingQueueWorkspaceProps {
@@ -749,17 +749,37 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                       </div>
                     )}
 
-                    {activeItem.linkUrl &&
-                      (activeItem.linkUrl.startsWith('data:audio/') ? (
-                        <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-white/5 p-3.5 space-y-2">
-                          <p className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F]">
-                            Student Voice Recording
-                          </p>
-                          <audio controls src={activeItem.linkUrl} className="w-full" />
-                        </div>
-                      ) : (
+                    {activeItem.linkUrl && (() => {
+                      const rawLink = activeItem.linkUrl;
+                      const isDataAudio = rawLink.startsWith('data:audio/');
+                      const isCloudAsset = isFirestoreAssetUrl(rawLink);
+                      const resolvedLink = resolvedAssetUrls[rawLink] || rawLink;
+                      const isAudioLink =
+                        isDataAudio ||
+                        /\.(mp3|wav|m4a|ogg|webm)(\?|$)/i.test(rawLink) ||
+                        (isCloudAsset &&
+                          (activeItem.assessmentType === 'Speaking' ||
+                            activeItem.rubricType === 'speaking'));
+
+                      if (isAudioLink) {
+                        return (
+                          <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-white/5 p-3.5 space-y-2">
+                            <p className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F]">
+                              Student Voice Recording
+                            </p>
+                            {isCloudAsset && !resolvedAssetUrls[rawLink] ? (
+                              <p className="text-xs text-[#6E6468] dark:text-[#A89CA0]">
+                                Loading voice recording…
+                              </p>
+                            ) : (
+                              <audio controls src={resolvedLink} className="w-full" />
+                            )}
+                          </div>
+                        );
+                      }
+                      return (
                         <a
-                          href={resolvedAssetUrls[activeItem.linkUrl] || activeItem.linkUrl}
+                          href={resolvedLink}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF6E0] dark:bg-[#B7791F]/15 hover:bg-[#FAF5F4] text-xs font-medium transition-colors"
@@ -767,7 +787,8 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                           <ExternalLink className="w-4 h-4" />
                           Open Student Drive / Voice Note / Video Link
                         </a>
-                      ))}
+                      );
+                    })()}
 
                     {!activeItem.contentText && !activeItem.linkUrl && (
                       <div className="rounded-xl border border-dashed border-[#EFE5E3] dark:border-[#2E272B] p-4 text-xs text-[#6E6468] dark:text-[#A89CA0]">

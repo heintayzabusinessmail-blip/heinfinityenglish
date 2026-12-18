@@ -232,7 +232,7 @@ export function buildUnifiedMarkingItems(params: {
     const textParts: string[] = [];
     for (const ans of reviewAnswers) {
       const raw = (ans.userAnswer || '').trim();
-      if (raw.startsWith('data:audio/')) {
+      if (raw.startsWith('data:audio/') || raw.includes('/firestore-asset/')) {
         if (!extractedLink) extractedLink = raw;
       } else {
         const maybeUrl = extractUrlFromText(raw);

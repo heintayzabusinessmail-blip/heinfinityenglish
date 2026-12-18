@@ -34,6 +34,8 @@ import {
   StudioAssessment,
   TestBlueprintDoc,
 } from '../types/hq';
+import { auth } from '../firebase/config';
+import { uploadFileToFirestoreChunks } from '../utils/firestoreAssetStorage';
 import {
   computeAssessmentTotals,
   countPassageWords,
@@ -1437,21 +1439,22 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
     return () => clearInterval(id);
   }, [sectionIdx, currentSection, sectionSecondsLeft, submittedSummary, assessment.examMode]);
 
-  // Speaking prep/speak countdown
+  // Speaking prep countdown & unlimited speaking count-up (never auto-cuts off student)
   useEffect(() => {
     if (speakingPhase !== 'prep' && speakingPhase !== 'speaking') return;
     const id = setInterval(() => {
       setSpeakingClock((prev) => {
-        if (prev <= 1) {
-          if (speakingPhase === 'prep') {
+        if (speakingPhase === 'prep') {
+          if (prev <= 1) {
             setSpeakingPhase('speaking');
-            return currentSection?.speakSeconds || 120;
+            if (currentSection && currentSection.allowBrowserRecording !== false) {
+              void startBrowserRecording(currentSection.id);
+            }
+            return 0;
           }
-          stopBrowserRecording();
-          setSpeakingPhase('done');
-          return 0;
+          return prev - 1;
         }
-        return prev - 1;
+        return prev + 1;
       });
     }, 1000);
     return () => clearInterval(id);
@@ -1460,19 +1463,45 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
   const startBrowserRecording = async (secId: string) => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mr = new MediaRecorder(stream);
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : MediaRecorder.isTypeSupported('audio/mp4')
+            ? 'audio/mp4'
+            : '';
+      const mr = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime, audioBitsPerSecond: 32000 })
+        : new MediaRecorder(stream);
       chunksRef.current = [];
       mr.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
       };
-      mr.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
+      mr.onstop = async () => {
+        const mime = mr.mimeType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: mime });
         const url = URL.createObjectURL(blob);
         setRecordedAudioUrl((prev) => ({ ...prev, [secId]: url }));
         stream.getTracks().forEach((tr) => tr.stop());
+        const uid = auth.currentUser?.uid;
+        if (uid && blob.size > 0) {
+          try {
+            const ext = mime.includes('mp4') ? 'm4a' : 'webm';
+            const file = new File([blob], `speaking_assessment_${Date.now()}.${ext}`, {
+              type: mime,
+            });
+            const uploaded = await uploadFileToFirestoreChunks({
+              file,
+              scope: 'speaking_assessment',
+            });
+            setSpeakingLinks((prev) => ({ ...prev, [secId]: uploaded.url }));
+          } catch {
+            // Keep local playback URL if upload fails
+          }
+        }
       };
       mediaRecorderRef.current = mr;
-      mr.start();
+      mr.start(1000);
     } catch {
       // Browser microphone unavailable or denied — student can still paste voice-note link cleanly
     }
@@ -2048,13 +2077,15 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
                 <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214]">
                   <div className="text-xs space-y-0.5 tabular-nums">
                     <div className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                      {speakingPhase === 'idle' && `Prep: ${currentSection.prepSeconds ?? 60}s · Speak: ${currentSection.speakSeconds ?? 120}s`}
+                      {speakingPhase === 'idle' &&
+                        `Prep: ${currentSection.prepSeconds ?? 60}s · Speak: Unlimited`}
                       {speakingPhase === 'prep' && `Preparation time: ${formatSec(speakingClock)}`}
-                      {speakingPhase === 'speaking' && `Speaking time: ${formatSec(speakingClock)}`}
-                      {speakingPhase === 'done' && 'Speaking time finished'}
+                      {speakingPhase === 'speaking' &&
+                        `Recording: ${formatSec(speakingClock)} · No time limit`}
+                      {speakingPhase === 'done' && 'Recording saved ✓'}
                     </div>
                     <div className="text-[#6E6468]">
-                      Start prep timer first, or record directly when ready.
+                      Start prep timer first, or record directly with unlimited time.
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -2075,7 +2106,7 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
                         type="button"
                         onClick={() => {
                           setSpeakingPhase('speaking');
-                          setSpeakingClock(currentSection.speakSeconds ?? 120);
+                          setSpeakingClock(0);
                           if (currentSection.allowBrowserRecording !== false) {
                             void startBrowserRecording(currentSection.id);
                           }

@@ -38,6 +38,12 @@ import {
   QUESTION_TYPE_META,
 } from '../utils/quizEngine';
 import { isServerGradableB2QuestionId } from '../utils/b2BankLoader';
+import { auth } from '../firebase/config';
+import {
+  isFirestoreAssetUrl,
+  uploadFileToFirestoreChunks,
+  useResolvedAssetUrlMap,
+} from '../utils/firestoreAssetStorage';
 import { StatusChip } from './StatusChip';
 
 export interface QuizRunnerOpenResponse {
@@ -118,22 +124,31 @@ function hasAnswerValue(val: unknown): boolean {
   return false;
 }
 
-// Browser MediaRecorder speaking component with countdown timer + audio playback + fallback link/script
+// Browser MediaRecorder speaking component with unlimited duration + cloud chunked upload + audio playback
 const SpeakingRecorderControl: React.FC<{
   value: string;
   onChange: (nextVal: string) => void;
   timeLimitSec?: number;
   prepTip?: string;
   isOptional?: boolean;
-}> = ({ value, onChange, timeLimitSec = 90, prepTip, isOptional = true }) => {
+}> = ({ value, onChange, prepTip, isOptional = true }) => {
   const [recording, setRecording] = useState(false);
-  const [secondsLeft, setSecondsLeft] = useState(timeLimitSec);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [uploading, setUploading] = useState(false);
+  const [uploadPct, setUploadPct] = useState(0);
+  const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
   const [recError, setRecError] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
 
   const isAudioDataUrl = value.startsWith('data:audio/');
+  const isCloudAudioUrl = isFirestoreAssetUrl(value);
+  const hasRecordedAudio = isAudioDataUrl || isCloudAudioUrl || Boolean(localPreviewUrl);
+  const resolvedUrls = useResolvedAssetUrlMap(isCloudAudioUrl ? [value] : []);
+  const playbackSrc =
+    localPreviewUrl ||
+    (isAudioDataUrl ? value : isCloudAudioUrl ? resolvedUrls[value] || '' : '');
 
   const stopRecording = () => {
     if (timerRef.current) {
@@ -155,10 +170,24 @@ const SpeakingRecorderControl: React.FC<{
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (localPreviewUrl && localPreviewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(localPreviewUrl);
+      }
+    };
+  }, [localPreviewUrl]);
+
   const startRecording = async () => {
     setRecError(null);
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setRecError('Microphone recording is not supported in this browser. You can paste a Vocaroo / Drive link or type your response below.');
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setRecError(
+        'Microphone recording is not supported in this browser. You can paste a Vocaroo / Drive link or type your response below.'
+      );
       return;
     }
     try {
@@ -167,46 +196,85 @@ const SpeakingRecorderControl: React.FC<{
         ? 'audio/webm;codecs=opus'
         : MediaRecorder.isTypeSupported('audio/webm')
           ? 'audio/webm'
-          : '';
+          : MediaRecorder.isTypeSupported('audio/mp4')
+            ? 'audio/mp4'
+            : '';
       const recorder = preferredMime
-        ? new MediaRecorder(stream, { mimeType: preferredMime, audioBitsPerSecond: 16000 })
+        ? new MediaRecorder(stream, { mimeType: preferredMime, audioBitsPerSecond: 32000 })
         : new MediaRecorder(stream);
       chunksRef.current = [];
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
       };
-      recorder.onstop = () => {
+      recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-          if (dataUrl.length > 235000) {
-            setRecError('Recording saved locally — clip was quite long for instant upload. Keep speaking clips under 60–75 seconds or paste a Drive/Vocaroo link below.');
-            onChange(dataUrl.slice(0, 235000));
-          } else if (dataUrl) {
-            onChange(dataUrl);
+        const mime = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: mime });
+        if (blob.size === 0) return;
+
+        // Immediate local playback preview
+        const preview = URL.createObjectURL(blob);
+        setLocalPreviewUrl((prev) => {
+          if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+          return preview;
+        });
+
+        // Upload full recording via Firestore chunked storage (supports up to 20 MB / unlimited duration)
+        const uid = auth.currentUser?.uid;
+        if (uid) {
+          setUploading(true);
+          setUploadPct(5);
+          try {
+            const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
+            const file = new File([blob], `speaking_voice_${Date.now()}.${ext}`, { type: mime });
+            const uploaded = await uploadFileToFirestoreChunks({
+              file,
+              scope: 'speaking_practice',
+              onProgress: (pct) => {
+                setUploadPct(pct);
+              },
+            });
+            onChange(uploaded.url);
+          } catch (err) {
+            // Fallback to inline data URL for small clips if offline
+            if (blob.size <= 500_000) {
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+                if (dataUrl) onChange(dataUrl);
+              };
+              reader.readAsDataURL(blob);
+            } else {
+              const msg = err instanceof Error ? err.message : 'Upload failed';
+              setRecError(`Could not save recording (${msg}). Please try again or paste a voice-note link below.`);
+            }
+          } finally {
+            setUploading(false);
           }
-        };
-        reader.readAsDataURL(blob);
+        } else {
+          // Local demo / guest fallback
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+            if (dataUrl) onChange(dataUrl);
+          };
+          reader.readAsDataURL(blob);
+        }
       };
 
       mediaRecorderRef.current = recorder;
-      setSecondsLeft(timeLimitSec);
-      recorder.start();
+      setElapsedSec(0);
+      recorder.start(1000);
       setRecording(true);
 
+      // Unlimited recording — count up freely until student clicks Stop
       timerRef.current = window.setInterval(() => {
-        setSecondsLeft((prev) => {
-          if (prev <= 1) {
-            stopRecording();
-            return 0;
-          }
-          return prev - 1;
-        });
+        setElapsedSec((prev) => prev + 1);
       }, 1000);
     } catch {
-      setRecError('Microphone permission was blocked. Please allow microphone access or paste a voice-note link / transcript below.');
+      setRecError(
+        'Microphone permission was blocked. Please allow microphone access or paste a voice-note link / transcript below.'
+      );
     }
   };
 
@@ -217,11 +285,16 @@ const SpeakingRecorderControl: React.FC<{
           {!recording ? (
             <button
               type="button"
+              disabled={uploading}
               onClick={() => void startRecording()}
-              className="hq-btn-primary text-xs py-2 px-3.5"
+              className="hq-btn-primary text-xs py-2 px-3.5 disabled:opacity-50"
             >
               <Mic className="w-3.5 h-3.5" />
-              {isAudioDataUrl ? 'Re-record voice answer' : 'Record voice answer'}
+              {uploading
+                ? `Saving recording… ${uploadPct}%`
+                : hasRecordedAudio
+                  ? 'Re-record voice answer'
+                  : 'Record voice answer'}
             </button>
           ) : (
             <button
@@ -235,7 +308,9 @@ const SpeakingRecorderControl: React.FC<{
           )}
           <span className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-[#6E6468] dark:text-[#A89CA0]">
             <Clock className="w-3.5 h-3.5 text-[#8A1F31]" />
-            {recording ? `${formatDuration(secondsLeft)} left` : `Target: ${formatDuration(timeLimitSec)}`}
+            {recording
+              ? `Recording ${formatDuration(elapsedSec)} · No time limit`
+              : 'Unlimited time · Stop when finished'}
           </span>
         </div>
         <span className="text-[11px] font-medium text-[#8A1F31] dark:text-[#E0596F]">
@@ -251,10 +326,18 @@ const SpeakingRecorderControl: React.FC<{
         </p>
       )}
 
-      {isAudioDataUrl && (
+      {uploading && (
+        <div className="rounded-lg bg-[#FFF6E0] dark:bg-[#B7791F]/15 border border-[#B7791F]/30 px-3 py-2 text-xs text-[#8A5A12] dark:text-[#F6D58E] font-medium">
+          Saving your voice recording ({uploadPct}%) — please wait a moment before submitting…
+        </div>
+      )}
+
+      {playbackSrc && (
         <div className="space-y-1.5 pt-1">
-          <p className="text-[11px] font-medium text-[#2E8B57]">Voice recording ready ✓ Listen back before submitting:</p>
-          <audio controls src={value} className="w-full h-9" />
+          <p className="text-[11px] font-medium text-[#2E8B57]">
+            Voice recording ready ✓ Listen back before submitting:
+          </p>
+          <audio controls src={playbackSrc} className="w-full h-9" />
         </div>
       )}
 
@@ -270,10 +353,13 @@ const SpeakingRecorderControl: React.FC<{
         </label>
         <input
           type="text"
-          value={isAudioDataUrl ? '' : value}
-          onChange={(e) => onChange(e.target.value)}
+          value={isAudioDataUrl || isCloudAudioUrl ? '' : value}
+          onChange={(e) => {
+            setLocalPreviewUrl(null);
+            onChange(e.target.value);
+          }}
           placeholder={
-            isAudioDataUrl
+            hasRecordedAudio
               ? 'Recording attached above (typing here will replace it)'
               : 'https://voca.ro/... or type your spoken answer'
           }
@@ -1774,7 +1860,8 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                           <span>
                             {t('quiz.yourAnswer')}:{' '}
                             <strong className="text-[#1F1A1C] dark:text-[#F4EDEF]">
-                              {rec.userAnswer.startsWith('data:audio/')
+                              {rec.userAnswer.startsWith('data:audio/') ||
+                              isFirestoreAssetUrl(rec.userAnswer)
                                 ? t('quiz.voiceSubmitted')
                                 : rec.userAnswer}
                             </strong>
