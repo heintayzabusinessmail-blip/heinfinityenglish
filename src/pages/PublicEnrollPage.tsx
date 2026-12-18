@@ -11,6 +11,7 @@ import { LeadSource, PublicSiteConfig, WebsiteCourse } from '../types/hq';
 import {
   formatWebsiteCoursePrice,
   getCachedWebsiteCourses,
+  isLegacySeededWebsiteCourse,
   normalizeLevelLabelToFilterId,
   setCachedWebsiteCourses,
 } from '../utils/websiteCourses';
@@ -36,7 +37,9 @@ export const PublicEnrollPage: React.FC = () => {
   const presetName = searchParams.get('name') || '';
 
   const [courses, setCourses] = useState<WebsiteCourse[]>(() =>
-    getCachedWebsiteCourses().filter((c) => c.visible && c.status === 'published')
+    getCachedWebsiteCourses().filter(
+      (c) => c.visible && c.status === 'published' && !isLegacySeededWebsiteCourse(c)
+    )
   );
   const [privacyPolicy, setPrivacyPolicy] = useState(DEFAULT_PRIVACY_POLICY);
   const [termsOfService, setTermsOfService] = useState(DEFAULT_TERMS_OF_SERVICE);
@@ -84,22 +87,21 @@ export const PublicEnrollPage: React.FC = () => {
         if (!active) return;
         const loadedCourses = crsSnap.docs
           .map((d) => d.data() as WebsiteCourse)
+          .filter((c) => !isLegacySeededWebsiteCourse(c))
           .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
-        if (loadedCourses.length > 0) {
-          setCachedWebsiteCourses(loadedCourses);
-        }
-        const finalCourses =
-          loadedCourses.length > 0
-            ? loadedCourses
-            : getCachedWebsiteCourses().filter((c) => c.visible && c.status === 'published');
-        setCourses(finalCourses);
+        setCachedWebsiteCourses(loadedCourses);
+        setCourses(loadedCourses);
         if (!presetCourseId) {
-          const match = presetLevel
-            ? finalCourses.find(
-                (c) => normalizeLevelLabelToFilterId(c.levelLabel) === presetLevel
-              )
-            : finalCourses[0];
-          if (match) setChosenCourseId(match.id);
+          if (loadedCourses.length > 0) {
+            const match = presetLevel
+              ? loadedCourses.find(
+                  (c) => normalizeLevelLabelToFilterId(c.levelLabel) === presetLevel
+                )
+              : loadedCourses[0];
+            if (match) setChosenCourseId(match.id);
+          } else {
+            setChosenCourseId(presetLevel || 'GENERAL_ENQUIRY');
+          }
         }
         if (pubSnap.exists()) {
           const cfg = pubSnap.data() as Partial<PublicSiteConfig>;
@@ -110,10 +112,12 @@ export const PublicEnrollPage: React.FC = () => {
         console.error('[PublicEnrollPage] Failed to load websiteCourses:', err);
         if (!active) return;
         const fallbackCourses = getCachedWebsiteCourses().filter(
-          (c) => c.visible && c.status === 'published'
+          (c) => c.visible && c.status === 'published' && !isLegacySeededWebsiteCourse(c)
         );
         setCourses(fallbackCourses);
-        if (!presetCourseId && fallbackCourses[0]) setChosenCourseId(fallbackCourses[0].id);
+        if (!presetCourseId) {
+          setChosenCourseId(fallbackCourses[0]?.id || presetLevel || 'GENERAL_ENQUIRY');
+        }
       }
     }
     loadPublic();
@@ -142,11 +146,17 @@ export const PublicEnrollPage: React.FC = () => {
       preferredSchedule,
       source,
       referredByCode: referredByCode.trim().toUpperCase() || undefined,
-      chosenCourseId: selectedCourse?.id,
-      chosenCourseTitle: selectedCourse?.title,
+      chosenCourseId: selectedCourse?.id || chosenCourseId || undefined,
+      chosenCourseTitle:
+        selectedCourse?.title ||
+        (chosenCourseId && chosenCourseId !== 'GENERAL_ENQUIRY'
+          ? `Level ${chosenCourseId} English Inquiry`
+          : 'General English Inquiry'),
       recommendedLevel: selectedCourse
         ? normalizeLevelLabelToFilterId(selectedCourse.levelLabel)
-        : undefined,
+        : ['A1', 'A2', 'B1', 'B1P', 'B2', 'C1'].includes(chosenCourseId)
+          ? chosenCourseId
+          : undefined,
       notes: linkedClassId ? `Linked class ID: ${linkedClassId}` : undefined,
       stage: 'New inquiry' as const,
       agreedToTerms: true,
@@ -284,23 +294,39 @@ export const PublicEnrollPage: React.FC = () => {
             />
 
             <div>
-              <label className="block text-xs font-bold mb-1">Chosen Course *</label>
+              <label className="block text-xs font-bold mb-1">
+                {courses.length > 0 ? 'Chosen Course *' : 'Preferred Level / Program *'}
+              </label>
               <select
                 required
                 value={chosenCourseId}
                 onChange={(e) => setChosenCourseId(e.target.value)}
                 className="hq-input"
               >
-                {courses.map((c) => {
-                  const titleText = lang === 'my' && c.titleMy?.trim() ? c.titleMy.trim() : c.title;
-                  const { priceLabel, noteLabel } = formatWebsiteCoursePrice(c, lang);
-                  return (
-                    <option key={c.id} value={c.id}>
-                      [{c.levelLabel}] {titleText} — {priceLabel}
-                      {noteLabel ? ` (${noteLabel})` : ''}
+                {courses.length > 0 ? (
+                  courses.map((c) => {
+                    const titleText = lang === 'my' && c.titleMy?.trim() ? c.titleMy.trim() : c.title;
+                    const { priceLabel, noteLabel } = formatWebsiteCoursePrice(c, lang);
+                    return (
+                      <option key={c.id} value={c.id}>
+                        [{c.levelLabel}] {titleText} — {priceLabel}
+                        {noteLabel ? ` (${noteLabel})` : ''}
+                      </option>
+                    );
+                  })
+                ) : (
+                  <>
+                    <option value="GENERAL_ENQUIRY">
+                      General English — Help me choose my level
                     </option>
-                  );
-                })}
+                    <option value="A1">A1 · Starter</option>
+                    <option value="A2">A2 · Elementary</option>
+                    <option value="B1">B1 · Pre-Intermediate</option>
+                    <option value="B2">B2 · Upper-Intermediate</option>
+                    <option value="C1">C1 · Advanced</option>
+                    <option value="ONE_ON_ONE">1-on-1 Private Coaching</option>
+                  </>
+                )}
               </select>
             </div>
 

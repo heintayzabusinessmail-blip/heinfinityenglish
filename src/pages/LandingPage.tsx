@@ -64,6 +64,7 @@ import {
   formatWebsiteCoursePrice,
   formatWebsiteCourseScheduleDisplay,
   getCachedWebsiteCourses,
+  isLegacySeededWebsiteCourse,
   normalizeLevelLabelToFilterId,
   setCachedWebsiteCourses,
 } from '../utils/websiteCourses';
@@ -222,7 +223,9 @@ export const LandingPage: React.FC = () => {
   // Public Firestore content (editable in Owner › Website › Courses & Settings)
   const [levels, setLevels] = useState<Level[]>([]);
   const [websiteCourses, setWebsiteCourses] = useState<WebsiteCourse[]>(() =>
-    getCachedWebsiteCourses().filter((c) => c.visible && c.status === 'published')
+    getCachedWebsiteCourses().filter(
+      (c) => c.visible && c.status === 'published' && !isLegacySeededWebsiteCourse(c)
+    )
   );
   const [landing, setLanding] = useState<LandingPageConfig>(DEFAULT_LANDING_CONFIG);
   const [testimonials, setTestimonials] = useState<TestimonialItem[]>(DEFAULT_TESTIMONIALS);
@@ -281,7 +284,6 @@ export const LandingPage: React.FC = () => {
 
   // Live subscription to public Owner-editable Website Courses (works signed-out; updates within seconds without refresh)
   useEffect(() => {
-    const LIVE_SEEN_KEY = 'heinfinity_website_courses_live_v1';
     const q = query(
       collection(db, 'websiteCourses'),
       where('visible', '==', true),
@@ -292,31 +294,15 @@ export const LandingPage: React.FC = () => {
       (snap) => {
         const liveCourses = snap.docs
           .map((d) => d.data() as WebsiteCourse)
+          .filter((c) => !isLegacySeededWebsiteCourse(c))
           .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
-        if (liveCourses.length > 0) {
-          setWebsiteCourses(liveCourses);
-          setCachedWebsiteCourses(liveCourses);
-          try {
-            localStorage.setItem(LIVE_SEEN_KEY, '1');
-          } catch {
-            // ignore storage errors
-          }
-        } else {
-          let previouslySeeded = false;
-          try {
-            previouslySeeded = localStorage.getItem(LIVE_SEEN_KEY) === '1';
-          } catch {
-            previouslySeeded = false;
-          }
-          if (previouslySeeded) {
-            setWebsiteCourses([]);
-          }
-        }
+        setWebsiteCourses(liveCourses);
+        setCachedWebsiteCourses(liveCourses);
       },
       (err) => {
-        console.warn('[LandingPage] Using cached/default websiteCourses (Firestore unavailable or quota reached):', err);
+        console.warn('[LandingPage] Using cached websiteCourses (Firestore unavailable or quota reached):', err);
         const cached = getCachedWebsiteCourses().filter(
-          (c) => c.visible && c.status === 'published'
+          (c) => c.visible && c.status === 'published' && !isLegacySeededWebsiteCourse(c)
         );
         setWebsiteCourses(cached);
       }
@@ -572,12 +558,14 @@ export const LandingPage: React.FC = () => {
             aria-label="Main navigation"
             className="hidden lg:flex items-center gap-3.5 xl:gap-5 text-xs xl:text-sm font-medium text-[#5C5256] dark:text-[#C4B9BD] min-w-0"
           >
-            <a
-              href="#courses"
-              className="whitespace-nowrap shrink-0 hover:text-[#1F1A1C] dark:hover:text-white transition-colors"
-            >
-              {t('nav.courses')}
-            </a>
+            {websiteCourses.length > 0 && (
+              <a
+                href="#courses"
+                className="whitespace-nowrap shrink-0 hover:text-[#1F1A1C] dark:hover:text-white transition-colors"
+              >
+                {t('nav.courses')}
+              </a>
+            )}
             <a
               href="#method"
               className="whitespace-nowrap shrink-0 hover:text-[#1F1A1C] dark:hover:text-white transition-colors"
@@ -641,7 +629,9 @@ export const LandingPage: React.FC = () => {
         {mobileNavOpen && (
           <div className="lg:hidden bg-white dark:bg-[#1B171A] border-b border-[#EFE5E3] dark:border-[#2E272B] px-5 py-4 space-y-2 shadow-lg">
             {[
-              { href: '#courses', label: t('landing.coursesKicker') },
+              ...(websiteCourses.length > 0
+                ? [{ href: '#courses', label: t('landing.coursesKicker') }]
+                : []),
               { href: '#method', label: t('landing.methodKicker') },
               ...(landing.showTestimonials && testimonials.length > 0
                 ? [{ href: '#results', label: t('nav.results') }]
@@ -1054,7 +1044,8 @@ export const LandingPage: React.FC = () => {
           </div>
         </section>
 
-        {/* SECTION 6: LIVE COURSES & WORLD-TIME SCHEDULE CATALOGUE */}
+        {/* SECTION 6: LIVE COURSES & WORLD-TIME SCHEDULE CATALOGUE (shown only when Owner publishes real courses) */}
+        {websiteCourses.length > 0 && (
         <section
           id="courses"
           className="py-16 sm:py-20 border-t border-[#E6DAD6] dark:border-[#2E272B] space-y-7"
@@ -1217,6 +1208,7 @@ export const LandingPage: React.FC = () => {
             })}
           </div>
         </section>
+        )}
 
         {/* SECTION 7: INSIDE THE STUDENT HUB & PORTAL SHOWCASE (No public demo link) */}
         {landing.showPracticeShowcase && (

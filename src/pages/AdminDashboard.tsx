@@ -213,7 +213,7 @@ import {
   deleteHomeworkAssignment,
   sendHomeworkReminder,
   uploadHomeworkFile,
-  ensureWebsiteCoursesSeeded,
+  cleanupLegacySeededWebsiteCourses,
   saveWebsiteCourse,
   deleteWebsiteCourse,
   reorderWebsiteCourses,
@@ -316,7 +316,7 @@ import {
 } from '../components/InteractiveGuideWorkspace';
 import { StudentActivityMonitorWorkspace } from '../components/StudentActivityMonitorWorkspace';
 import { WebsiteCoursesWorkspace } from '../components/WebsiteCoursesWorkspace';
-import { DEFAULT_WEBSITE_COURSES } from '../utils/websiteCourses';
+import { DEFAULT_WEBSITE_COURSES, isLegacySeededWebsiteCourse } from '../utils/websiteCourses';
 import { StudentPracticeLevelsCard } from '../components/StudentPracticeLevelsCard';
 
 type AdminTab =
@@ -901,9 +901,9 @@ export const AdminDashboard: React.FC = () => {
     if (isOwner) {
       bind<WebsiteCourse>('websiteCourses', (items) =>
         setWebsiteCourses(
-          items.length > 0
-            ? [...items].sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999))
-            : DEFAULT_WEBSITE_COURSES
+          items
+            .filter((c) => !isLegacySeededWebsiteCourse(c))
+            .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999))
         )
       );
     }
@@ -962,33 +962,31 @@ export const AdminDashboard: React.FC = () => {
   const [selectedAddStudentUid, setSelectedAddStudentUid] = useState<string>('');
   const [addingStudentToClass, setAddingStudentToClass] = useState(false);
 
-  // Automatic one-time initial seed of Website Courses (only if collection is empty, never overwrites edits)
-  const websiteCoursesSeededRef = React.useRef(false);
+  // One-time cleanup of legacy auto-seeded sample Website Courses from Firestore (never touches Owner-created courses)
+  const websiteCoursesCleanedRef = React.useRef(false);
   useEffect(() => {
-    if (useLocalDemo || !isOwner || !effectiveProfile?.uid || websiteCoursesSeededRef.current) {
+    if (useLocalDemo || !isOwner || !effectiveProfile?.uid || websiteCoursesCleanedRef.current) {
       return;
     }
-    const SEEDED_KEY = 'heinfinity_website_courses_seeded_v1';
+    const CLEANED_KEY = 'heinfinity_website_courses_legacy_cleaned_v1';
     try {
-      if (localStorage.getItem(SEEDED_KEY) === '1') {
-        websiteCoursesSeededRef.current = true;
+      if (localStorage.getItem(CLEANED_KEY) === '1') {
+        websiteCoursesCleanedRef.current = true;
         return;
       }
     } catch {
       // ignore
     }
-    websiteCoursesSeededRef.current = true;
-    void ensureWebsiteCoursesSeeded({
+    websiteCoursesCleanedRef.current = true;
+    void cleanupLegacySeededWebsiteCourses({
       uid: effectiveProfile.uid,
       email: effectiveProfile.email || '',
     })
-      .then((courses) => {
-        if (courses.length > 0) {
-          try {
-            localStorage.setItem(SEEDED_KEY, '1');
-          } catch {
-            // ignore
-          }
+      .then(() => {
+        try {
+          localStorage.setItem(CLEANED_KEY, '1');
+        } catch {
+          // ignore
         }
       })
       .catch(() => undefined);

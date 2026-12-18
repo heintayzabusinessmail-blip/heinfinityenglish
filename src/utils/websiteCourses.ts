@@ -10,7 +10,23 @@ import {
   normalizeTimeZone,
 } from './worldTime';
 
-export const WEBSITE_COURSES_CACHE_KEY = 'heinfinity_website_courses_cache_v1';
+export const WEBSITE_COURSES_CACHE_KEY = 'heinfinity_website_courses_cache_v2';
+
+export const LEGACY_SEEDED_WEBSITE_COURSE_IDS = new Set([
+  'course_a1_charity',
+  'course_a2_teens',
+  'course_b1_general',
+  'course_b1p_bridge',
+  'course_b2_empower',
+  'course_c1_ielts_1on1',
+]);
+
+export function isLegacySeededWebsiteCourse(
+  course?: Pick<WebsiteCourse, 'id'> | null
+): boolean {
+  if (!course?.id) return false;
+  return LEGACY_SEEDED_WEBSITE_COURSE_IDS.has(course.id);
+}
 
 export const WEBSITE_COURSE_LEVEL_LABELS: WebsiteCourseLevelLabel[] = [
   'A1',
@@ -45,202 +61,7 @@ export const WEBSITE_COURSE_WEEKDAYS: string[] = [
   'Sun',
 ];
 
-const SEED_TIMESTAMP = '2026-01-01T00:00:00.000Z';
-
-export const DEFAULT_WEBSITE_COURSES: WebsiteCourse[] = [
-  {
-    id: 'course_a1_charity',
-    title: 'A1 Community Foundation (Free Charity Program)',
-    titleMy: 'A1 အခြေခံ လူထုအကျိုးပြု အခမဲ့အတန်း',
-    description: 'Open-access community English class led by Heinfinity volunteer teachers.',
-    descriptionMy: 'Heinfinity စေတနာ့ဝန်ထမ်း ဆရာများ ဦးဆောင်သင်ကြားပေးသော အခြေခံ အင်္ဂလိပ်စာ အခမဲ့အတန်း။',
-    levelLabel: 'A1',
-    format: 'Free community',
-    durationWeeks: 8,
-    badgeText: '',
-    badgeTextMy: '',
-    scheduleDays: ['Sat', 'Sun'],
-    startTimeMmt: '10:00',
-    schoolTimeZone: DEFAULT_SCHOOL_TIMEZONE,
-    flexibleSchedule: false,
-    priceAmount: 0,
-    currency: 'MMK',
-    isFree: true,
-    priceNote: '',
-    priceNoteMy: '',
-    buttonText: 'Join this course',
-    buttonTextMy: 'ဤသင်တန်းတက်ရန်',
-    ctaTargetType: 'enroll_form',
-    ctaJoinCode: '',
-    ctaExternalUrl: '',
-    linkedClassId: '',
-    visible: true,
-    status: 'published',
-    displayOrder: 1,
-    createdAt: SEED_TIMESTAMP,
-    updatedAt: SEED_TIMESTAMP,
-  },
-  {
-    id: 'course_a2_teens',
-    title: 'Empower A2 Teens Speaking & Grammar, 12 weeks',
-    titleMy: 'Empower A2 ဆယ်ကျော်သက် အပြောနှင့် သဒ္ဒါသင်တန်း (၁၂ ပတ်)',
-    description: 'Interactive small-group cohort for teenagers across Myanmar.',
-    descriptionMy: 'ဆယ်ကျော်သက် ကျောင်းသားများအတွက် အပြန်အလှန် ပြောဆိုလေ့ကျင့်ရသော အဖွဲ့ငယ်အတန်း။',
-    levelLabel: 'A2',
-    format: 'Group',
-    durationWeeks: 12,
-    badgeText: '',
-    badgeTextMy: '',
-    scheduleDays: ['Tue', 'Thu'],
-    startTimeMmt: '17:00',
-    schoolTimeZone: DEFAULT_SCHOOL_TIMEZONE,
-    flexibleSchedule: false,
-    priceAmount: 120000,
-    currency: 'MMK',
-    isFree: false,
-    priceNote: '',
-    priceNoteMy: '',
-    buttonText: 'Join this course',
-    buttonTextMy: 'ဤသင်တန်းတက်ရန်',
-    ctaTargetType: 'enroll_form',
-    ctaJoinCode: '',
-    ctaExternalUrl: '',
-    linkedClassId: '',
-    visible: true,
-    status: 'published',
-    displayOrder: 2,
-    createdAt: SEED_TIMESTAMP,
-    updatedAt: SEED_TIMESTAMP,
-  },
-  {
-    id: 'course_b1_general',
-    title: 'Empower B1 General English, 12 weeks',
-    titleMy: 'Empower B1 အထွေထွေ အင်္ဂလိပ်စာသင်တန်း (၁၂ ပတ်)',
-    description: 'Build clear fluency for university and modern work environments.',
-    descriptionMy: 'တက္ကသိုလ်နှင့် လုပ်ငန်းခွင်သုံး အင်္ဂလိပ်စာကို ယုံကြည်မှုရှိရှိ ပြောဆိုနိုင်ရန် လေ့ကျင့်ပေးသော အတန်း။',
-    levelLabel: 'B1',
-    format: 'Group',
-    durationWeeks: 12,
-    badgeText: '',
-    badgeTextMy: '',
-    scheduleDays: ['Mon', 'Wed'],
-    startTimeMmt: '18:00',
-    schoolTimeZone: DEFAULT_SCHOOL_TIMEZONE,
-    flexibleSchedule: false,
-    priceAmount: 140000,
-    currency: 'MMK',
-    isFree: false,
-    priceNote: '',
-    priceNoteMy: '',
-    buttonText: 'Join this course',
-    buttonTextMy: 'ဤသင်တန်းတက်ရန်',
-    ctaTargetType: 'enroll_form',
-    ctaJoinCode: '',
-    ctaExternalUrl: '',
-    linkedClassId: '',
-    visible: true,
-    status: 'published',
-    displayOrder: 3,
-    createdAt: SEED_TIMESTAMP,
-    updatedAt: SEED_TIMESTAMP,
-  },
-  {
-    id: 'course_b1p_bridge',
-    title: 'B1+ Fluency & Speaking Lab, 10 weeks',
-    titleMy: 'B1+ အင်္ဂလိပ်စကားပြော သွက်လက်မှု လက်တွေ့အတန်း (၁၀ ပတ်)',
-    description: 'Speaking-first bridge cohort focused on eliminating hesitation.',
-    descriptionMy: 'စကားပြောရာတွင် တွန့်ဆုတ်မှုမရှိဘဲ သဘာဝကျကျ ပြောဆိုနိုင်ရန် အဓိကထား လေ့ကျင့်ပေးသော အတန်း။',
-    levelLabel: 'B1+',
-    format: 'Group',
-    durationWeeks: 10,
-    badgeText: '',
-    badgeTextMy: '',
-    scheduleDays: ['Sat', 'Sun'],
-    startTimeMmt: '19:00',
-    schoolTimeZone: DEFAULT_SCHOOL_TIMEZONE,
-    flexibleSchedule: false,
-    priceAmount: 150000,
-    currency: 'MMK',
-    isFree: false,
-    priceNote: '',
-    priceNoteMy: '',
-    buttonText: 'Join this course',
-    buttonTextMy: 'ဤသင်တန်းတက်ရန်',
-    ctaTargetType: 'enroll_form',
-    ctaJoinCode: '',
-    ctaExternalUrl: '',
-    linkedClassId: '',
-    visible: true,
-    status: 'published',
-    displayOrder: 4,
-    createdAt: SEED_TIMESTAMP,
-    updatedAt: SEED_TIMESTAMP,
-  },
-  {
-    id: 'course_b2_empower',
-    title: 'Empower B2 General English, 12 weeks',
-    titleMy: 'Empower B2 အထွေထွေ အင်္ဂလိပ်စာသင်တန်း (၁၂ ပတ်)',
-    description: 'Flagship B2 cohort taught by Teacher Hein (CELTA & TESOL certified).',
-    descriptionMy: 'CELTA နှင့် TESOL လက်မှတ်ရ Teacher Hein ကိုယ်တိုင် သင်ကြားပေးသော အဓိက B2 အတန်း။',
-    levelLabel: 'B2',
-    format: 'Group',
-    durationWeeks: 12,
-    badgeText: 'Flagship',
-    badgeTextMy: 'အဓိကသင်တန်း',
-    scheduleDays: ['Mon', 'Wed', 'Fri'],
-    startTimeMmt: '19:30',
-    schoolTimeZone: DEFAULT_SCHOOL_TIMEZONE,
-    flexibleSchedule: false,
-    priceAmount: 180000,
-    currency: 'MMK',
-    isFree: false,
-    priceNote: '',
-    priceNoteMy: '',
-    buttonText: 'Join this course',
-    buttonTextMy: 'ဤသင်တန်းတက်ရန်',
-    ctaTargetType: 'enroll_form',
-    ctaJoinCode: '',
-    ctaExternalUrl: '',
-    linkedClassId: '',
-    visible: true,
-    status: 'published',
-    displayOrder: 5,
-    createdAt: SEED_TIMESTAMP,
-    updatedAt: SEED_TIMESTAMP,
-  },
-  {
-    id: 'course_c1_ielts_1on1',
-    title: 'Empower C1 Advanced 1-on-1 Coaching (20-Hour Package)',
-    titleMy: 'Empower C1 အဆင့်မြင့် 1-on-1 သီးသန့်သင်တန်း (နာရီ ၂၀ ပက်ကေ့ချ်)',
-    description: 'Personalized C1 Advanced Writing & Speaking coaching with hour-package tracking.',
-    descriptionMy: 'C1 အဆင့် အရေးနှင့် အပြောစွမ်းရည်ကို တစ်ဦးချင်း သီးသန့် လေ့ကျင့်သင်ကြားပေးသော အတန်း။',
-    levelLabel: 'C1',
-    format: '1-on-1',
-    durationWeeks: 10,
-    badgeText: '',
-    badgeTextMy: '',
-    scheduleDays: ['Mon', 'Wed'],
-    startTimeMmt: '20:00',
-    schoolTimeZone: DEFAULT_SCHOOL_TIMEZONE,
-    flexibleSchedule: true,
-    priceAmount: 450000,
-    currency: 'MMK',
-    isFree: false,
-    priceNote: '20 hours',
-    priceNoteMy: 'နာရီ ၂၀',
-    buttonText: 'Join this course',
-    buttonTextMy: 'ဤသင်တန်းတက်ရန်',
-    ctaTargetType: 'enroll_form',
-    ctaJoinCode: '',
-    ctaExternalUrl: '',
-    linkedClassId: '',
-    visible: true,
-    status: 'published',
-    displayOrder: 6,
-    createdAt: SEED_TIMESTAMP,
-    updatedAt: SEED_TIMESTAMP,
-  },
-];
+export const DEFAULT_WEBSITE_COURSES: WebsiteCourse[] = [];
 
 export function formatWebsiteCoursePrice(
   course: Pick<
@@ -362,23 +183,24 @@ export function normalizeLevelLabelToFilterId(levelLabel: WebsiteCourseLevelLabe
 
 export function getCachedWebsiteCourses(): WebsiteCourse[] {
   try {
-    if (typeof window === 'undefined') return DEFAULT_WEBSITE_COURSES;
+    if (typeof window === 'undefined') return [];
     const raw = localStorage.getItem(WEBSITE_COURSES_CACHE_KEY);
-    if (!raw) return DEFAULT_WEBSITE_COURSES;
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed as WebsiteCourse[];
+    if (Array.isArray(parsed)) {
+      return (parsed as WebsiteCourse[]).filter((c) => !isLegacySeededWebsiteCourse(c));
     }
   } catch {
     // ignore storage errors
   }
-  return DEFAULT_WEBSITE_COURSES;
+  return [];
 }
 
 export function setCachedWebsiteCourses(courses: WebsiteCourse[]): void {
   try {
     if (typeof window === 'undefined') return;
-    localStorage.setItem(WEBSITE_COURSES_CACHE_KEY, JSON.stringify(courses));
+    const clean = courses.filter((c) => !isLegacySeededWebsiteCourse(c));
+    localStorage.setItem(WEBSITE_COURSES_CACHE_KEY, JSON.stringify(clean));
   } catch {
     // ignore storage errors
   }

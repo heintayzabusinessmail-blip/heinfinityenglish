@@ -131,6 +131,7 @@ import {
 } from '../types/hq';
 import {
   DEFAULT_WEBSITE_COURSES,
+  isLegacySeededWebsiteCourse,
   WEBSITE_COURSE_CURRENCIES,
   WEBSITE_COURSE_FORMATS,
   WEBSITE_COURSE_LEVEL_LABELS,
@@ -9695,7 +9696,38 @@ export function sanitizeWebsiteCourse(raw: WebsiteCourse): WebsiteCourse {
   };
 }
 
-export async function ensureWebsiteCoursesSeeded(actor?: {
+export async function cleanupLegacySeededWebsiteCourses(actor?: {
+  uid: string;
+  email: string;
+}): Promise<number> {
+  try {
+    const snap = await getDocs(collection(db, 'websiteCourses'));
+    const legacyDocs = snap.docs.filter((d) => isLegacySeededWebsiteCourse({ id: d.id }));
+    if (legacyDocs.length === 0) return 0;
+
+    const batch = writeBatch(db);
+    legacyDocs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+
+    if (actor) {
+      await writeAuditLog(
+        { uid: actor.uid, email: actor.email, role: 'owner' },
+        'WEBSITE_COURSES_CLEANED_LEGACY',
+        'websiteCourses',
+        'legacy_seed_cleanup',
+        `Removed ${legacyDocs.length} sample website courses`,
+        legacyDocs.map((d) => d.id).join(', ')
+      ).catch(() => undefined);
+    }
+
+    return legacyDocs.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'websiteCourses/cleanupLegacy');
+    return 0;
+  }
+}
+
+export async function ensureWebsiteCoursesSeeded(_actor?: {
   uid: string;
   email: string;
 }): Promise<WebsiteCourse[]> {
@@ -9704,35 +9736,12 @@ export async function ensureWebsiteCoursesSeeded(actor?: {
   websiteCoursesSeedPromise = (async () => {
     try {
       const snap = await getDocs(collection(db, 'websiteCourses'));
-      if (!snap.empty) {
-        return snap.docs
-          .map((d) => d.data() as WebsiteCourse)
-          .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
-      }
-
-      const batch = writeBatch(db);
-      const seeded: WebsiteCourse[] = [];
-      for (const item of DEFAULT_WEBSITE_COURSES) {
-        const sanitized = sanitizeWebsiteCourse(item);
-        seeded.push(sanitized);
-        batch.set(doc(db, 'websiteCourses', sanitized.id), sanitized);
-      }
-      await batch.commit();
-
-      if (actor) {
-        await writeAuditLog(
-          { uid: actor.uid, email: actor.email, role: 'owner' },
-          'WEBSITE_COURSES_INITIAL_SEED',
-          'websiteCourses',
-          'initial_6_cards',
-          'Empty collection',
-          'Seeded 6 starting website courses'
-        ).catch(() => undefined);
-      }
-
-      return seeded;
+      return snap.docs
+        .map((d) => d.data() as WebsiteCourse)
+        .filter((c) => !isLegacySeededWebsiteCourse(c))
+        .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'websiteCourses/initialSeed');
+      handleFirestoreError(error, OperationType.GET, 'websiteCourses/list');
       throw error;
     } finally {
       websiteCoursesSeedPromise = null;

@@ -439,6 +439,13 @@ export const WebsiteCoursesWorkspace: React.FC<WebsiteCoursesWorkspaceProps> = (
         </div>
 
         <div className="divide-y divide-[#EFE5E3] dark:divide-[#2E272B] rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] overflow-hidden">
+          {sortedCourses.length === 0 && (
+            <div className="p-6 text-center text-sm text-[#6E6468] dark:text-[#A89CA0] bg-white dark:bg-[#1E191C]">
+              {currentLang === 'my'
+                ? 'လက်ရှိတွင် ဝက်ဘ်ဆိုက် ပင်မစာမျက်နှာပေါ်၌ ပြသထားသော သင်တန်းကတ်များ မရှိသေးပါ။ သင်တန်းအသစ်ထည့်လိုပါက အပေါ်ရှိ “Add course” ကို နှိပ်၍ ထည့်သွင်းနိုင်ပါသည်။'
+                : 'No course cards are currently shown on the public landing page. Click “Add course” above whenever you want to publish a real class.'}
+            </div>
+          )}
           {sortedCourses.map((course, idx) => {
             const isSelected = course.id === form.id;
             const priceInfo = formatWebsiteCoursePrice(course, currentLang);
