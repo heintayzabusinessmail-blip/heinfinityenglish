@@ -2384,6 +2384,10 @@ export async function submitQuizAttempt(params: {
 }): Promise<{ attempt: QuizAttempt; grade?: Grade }> {
   const now = new Date().toISOString();
   const attemptId = makeId('qa');
+  const derivedQuestionIds =
+    Array.isArray(params.attempt.questionIds) && params.attempt.questionIds.length > 0
+      ? params.attempt.questionIds
+      : (params.attempt.answers || []).map((a) => a.questionId).filter(Boolean);
   const attempt: QuizAttempt = {
     ...params.attempt,
     id: attemptId,
@@ -2395,6 +2399,7 @@ export async function submitQuizAttempt(params: {
     classId: params.attempt.classId ? sanitizeId(params.attempt.classId) : 'general',
     levelId: sanitizeId(params.attempt.levelId),
     teacherIds: (params.attempt.teacherIds || []).slice(0, 5),
+    questionIds: Array.from(new Set(derivedQuestionIds)).slice(0, 100),
     answers: params.attempt.answers.slice(0, 100),
     scorePct: Math.max(0, Math.min(100, Math.round(params.attempt.scorePct))),
     timeTakenSeconds: Math.max(0, Math.round(params.attempt.timeTakenSeconds)),
@@ -6187,6 +6192,7 @@ export async function saveQuestionBankBatch(
           authorUid: sanitizeId(item.authorUid || actor.uid),
           authorName: (item.authorName || 'Teacher Hein').slice(0, 120),
           status: 'Approved',
+          editedByOwner: item.editedByOwner ?? true,
           createdAt: item.createdAt || now,
           updatedAt: now,
         });

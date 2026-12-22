@@ -856,16 +856,16 @@ export const AdminDashboard: React.FC = () => {
     );
     bind<CommentBankItem>('commentBank', setCommentBank, 200);
     bind<ReusableRubric>('rubricLibrary', setRubricLibrary, 100);
-    // Phase 5B collections: hydrate 3,100-item starter Question Bank locally and stream only custom/edited questions
+    // Phase 5B collections: hydrate starter Question Bank locally and stream all approved Firestore questions
     setQuestionBank(demoDataRef.current.questionBank || []);
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'questionBank'), where('editedByOwner', '==', true), limit(300)),
+        query(collection(db, 'questionBank'), where('status', '==', 'Approved'), limit(2500)),
         (snap) => {
-          const edited = snap.docs.map((d) => d.data() as QuestionBankItem);
+          const remote = snap.docs.map((d) => d.data() as QuestionBankItem);
           const map = new Map<string, QuestionBankItem>();
           (demoDataRef.current.questionBank || []).forEach((q) => map.set(q.id, q));
-          edited.forEach((q) => map.set(q.id, q));
+          remote.forEach((q) => map.set(q.id, q));
           setQuestionBank(Array.from(map.values()));
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'questionBank')

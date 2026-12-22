@@ -428,10 +428,12 @@
         "classId": { "type": "string", "maxLength": 64 },
         "levelId": { "type": "string", "minLength": 1, "maxLength": 32 },
         "unitNumber": { "type": "number" },
+        "lessonCode": { "type": "string", "maxLength": 64 },
         "skill": { "type": "string", "maxLength": 40 },
         "mode": { "type": "string", "enum": ["practice", "test"] },
         "attemptNo": { "type": "number" },
         "teacherIds": { "type": "array", "description": "Up to 5 teacher UIDs" },
+        "questionIds": { "type": "array", "description": "Up to 100 question IDs used in this attempt for accurate scoring and review" },
         "answers": { "type": "array", "description": "Up to 100 graded responses" },
         "score": { "type": "number" },
         "maxScore": { "type": "number" },
@@ -1659,7 +1661,7 @@
     },
     "/questionBank/{questionId}": {
       "schema": { "$ref": "#/entities/QuestionBankItem" },
-      "description": "Approved Teacher Hein question bank items. Strictly Owner/Admin/Teacher only; students DENIED."
+      "description": "Approved Teacher Hein question bank items. Staff can read/manage all; active students can read Approved items strictly within their own enrolled level(s)."
     },
     "/questionDrafts/{draftId}": {
       "schema": { "$ref": "#/entities/QuestionBankItem" },

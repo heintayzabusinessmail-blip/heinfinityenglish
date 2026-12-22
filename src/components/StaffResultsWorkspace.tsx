@@ -407,21 +407,27 @@ export const StaffResultsWorkspace: React.FC<StaffResultsWorkspaceProps> = ({
 
   const perQuizReport = useMemo(() => {
     if (!activeQuizForReport) return null;
-    return computePerQuizReport(activeQuizForReport, filteredAttempts);
-  }, [activeQuizForReport, filteredAttempts]);
+    return computePerQuizReport(activeQuizForReport, filteredAttempts, questionBank);
+  }, [activeQuizForReport, filteredAttempts, questionBank]);
 
   // Question Analysis across filtered quizzes (< 30% = possibly faulty)
   const questionAnalysisRows = useMemo(() => {
-    const rows = computeQuestionAnalysisAcrossQuizzes(filteredQuizzes, filteredAttempts);
+    const rows = computeQuestionAnalysisAcrossQuizzes(
+      filteredQuizzes,
+      filteredAttempts,
+      questionBank
+    );
     return onlyFaultyQuestions ? rows.filter((r) => r.possiblyFaulty) : rows;
-  }, [filteredQuizzes, filteredAttempts, onlyFaultyQuestions]);
+  }, [filteredQuizzes, filteredAttempts, questionBank, onlyFaultyQuestions]);
 
   const faultyCount = useMemo(
     () =>
-      computeQuestionAnalysisAcrossQuizzes(filteredQuizzes, filteredAttempts).filter(
-        (r) => r.possiblyFaulty
-      ).length,
-    [filteredQuizzes, filteredAttempts]
+      computeQuestionAnalysisAcrossQuizzes(
+        filteredQuizzes,
+        filteredAttempts,
+        questionBank
+      ).filter((r) => r.possiblyFaulty).length,
+    [filteredQuizzes, filteredAttempts, questionBank]
   );
 
   // Per-Student Profile

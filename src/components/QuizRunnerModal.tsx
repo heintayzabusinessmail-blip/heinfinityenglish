@@ -59,6 +59,7 @@ export interface QuizRunnerOpenResponse {
 
 export interface QuizRunnerSubmitPayload {
   answers: QuizAnswerRecord[];
+  questionIds?: string[];
   score: number;
   maxScore: number;
   scorePct: number;
@@ -77,6 +78,7 @@ interface QuizRunnerModalProps {
   classDefaultSpeakingMode?: SpeakingMode;
   onClose: () => void;
   onSubmitAttempt: (result: QuizRunnerSubmitPayload) => Promise<void>;
+  onRebuildForTryAgain?: (lastResult: QuizRunnerSubmitPayload) => boolean | void;
   studentSeed?: string;
   onLiveProgressChange?: (info: {
     setId: string;
@@ -376,6 +378,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   classDefaultSpeakingMode,
   onClose,
   onSubmitAttempt,
+  onRebuildForTryAgain,
   studentSeed = 'student',
   onLiveProgressChange,
   onQuestionAnswered,
@@ -455,13 +458,20 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
     [flatGradable, quiz, classId, classDefaultSpeakingMode]
   );
 
-  // Restore autosaved answers if available
+  // Restore autosaved answers if available (only for questions in the current attempt draw)
   const [answers, setAnswers] = useState<Record<string, unknown>>(() => {
     try {
       const raw = window.localStorage.getItem(storageKey);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') return parsed;
+        if (parsed && typeof parsed === 'object') {
+          const validIds = new Set(flatGradable.map((q) => q.id));
+          const filtered: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+            if (validIds.has(k)) filtered[k] = v;
+          }
+          return filtered;
+        }
       }
     } catch {
       // ignore storage errors
@@ -768,6 +778,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
 
       const payload: QuizRunnerSubmitPayload = {
         answers: enrichedAnswers,
+        questionIds: flatGradable.map((q) => q.id),
         score: graded.score,
         maxScore: graded.maxScore,
         scorePct: graded.scorePct,
@@ -843,6 +854,15 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   };
 
   const handleTryAgain = () => {
+    try {
+      window.localStorage.removeItem(storageKey);
+    } catch {
+      // ignore storage errors
+    }
+    if (onRebuildForTryAgain && result) {
+      const rebuilt = onRebuildForTryAgain(result);
+      if (rebuilt) return;
+    }
     setMistakeIds(null);
     setAnswers({});
     setSkippedIds({});

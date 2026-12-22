@@ -174,9 +174,9 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
       'Writing',
       'Speaking',
     ];
-    const fromHub = getVisiblePracticeSkills(levelId, quizzes);
+    const fromHub = getVisiblePracticeSkills(levelId, quizzes, questionBank);
     return Array.from(new Set([...base, ...fromHub]));
-  }, [levelId, quizzes]);
+  }, [levelId, quizzes, questionBank]);
 
   // Per-unit & per-lesson progress (done / not done / best %) + separate Speaking (optional) status
   const lessonProgressByUnit = useMemo(() => {
@@ -263,10 +263,12 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
         levelId,
         unitCount,
         quizzes: quizzes.filter((q) => q.practiceKind !== 'lesson_practice' && !q.lessonCode),
+        allLevelQuizzes: quizzes,
+        questionBank,
         attempts: myAttempts,
         submissions: mySubs,
       }),
-    [studentId, levelId, unitCount, quizzes, myAttempts, mySubs]
+    [studentId, levelId, unitCount, quizzes, questionBank, myAttempts, mySubs]
   );
 
   const skillBars = useMemo(() => {

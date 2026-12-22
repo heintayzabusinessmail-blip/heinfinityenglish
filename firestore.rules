@@ -968,7 +968,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'quizId', 'quizTitle', 'studentId', 'studentName', 'guardianUid',
           'classId', 'levelId', 'unitNumber', 'lessonCode', 'skill', 'mode', 'attemptNo',
-          'teacherIds', 'answers', 'score', 'maxScore', 'scorePct', 'timeTakenSeconds',
+          'teacherIds', 'questionIds', 'answers', 'score', 'maxScore', 'scorePct', 'timeTakenSeconds',
           'stars', 'starsEarned', 'xpEarned', 'teacherReviewNeeded', 'status',
           'optionalSpeakingStatus', 'optionalSpeakingScore', 'optionalSpeakingMaxScore',
           'manualOverrideReason', 'overriddenBy', 'overriddenAt', 'overrideHistory',
@@ -988,6 +988,7 @@ service cloud.firestore {
         && (!('mode' in data) || data.mode in ['practice', 'test'])
         && isOptionalNumber(data, 'attemptNo')
         && (!('teacherIds' in data) || isBoundedStringList(data.teacherIds, 5))
+        && (!('questionIds' in data) || isBoundedStringList(data.questionIds, 100))
         && data.answers is list && data.answers.size() <= 100
         && data.score is number && data.score >= 0
         && data.maxScore is number && data.maxScore >= 1
@@ -3087,10 +3088,22 @@ service cloud.firestore {
       allow delete: if isValidId(rubricId) && isOwnerOrAdmin();
     }
 
-    // /questionBank/{questionId} — Approved Teacher Hein Question Bank; STRICTLY staff-only (students DENIED)
+    // /questionBank/{questionId} — Approved Teacher Hein Question Bank; staff read/write all, active students read Approved items in their own level(s) only
     match /questionBank/{questionId} {
-      allow get: if isValidId(questionId) && isStaff();
-      allow list: if isStaff();
+      allow get: if isValidId(questionId) && (
+        isStaff()
+        || (
+          isActiveStudent()
+          && existing().status == 'Approved'
+          && isStudentLevelAllowed(existing().levelId)
+        )
+      );
+      allow list: if isStaff()
+        || (
+          isActiveStudent()
+          && resource.data.status == 'Approved'
+          && isStudentLevelAllowed(resource.data.levelId)
+        );
       allow create, update: if isOwner() || (isValidId(questionId) && isStaff() && isValidQuestionBankItem(incoming())
         && incoming().status == 'Approved');
       allow delete: if isValidId(questionId) && isStaff();

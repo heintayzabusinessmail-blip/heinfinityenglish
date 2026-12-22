@@ -676,12 +676,12 @@ export const TeacherPortal: React.FC = () => {
     setQuestionBank(demoData.questionBank || []);
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'questionBank'), where('editedByOwner', '==', true), limit(300)),
+        query(collection(db, 'questionBank'), where('status', '==', 'Approved'), limit(2500)),
         (snap) => {
-          const edited = snap.docs.map((d) => d.data() as QuestionBankItem);
+          const remote = snap.docs.map((d) => d.data() as QuestionBankItem);
           const map = new Map<string, QuestionBankItem>();
           (demoData.questionBank || []).forEach((q) => map.set(q.id, q));
-          edited.forEach((q) => map.set(q.id, q));
+          remote.forEach((q) => map.set(q.id, q));
           setQuestionBank(Array.from(map.values()));
         },
         () => undefined

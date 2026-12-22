@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { collection, doc, getDoc, getDocs, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
 import {
   Video,
   BookOpen,
@@ -68,6 +68,7 @@ import {
   Level,
   PaymentProof,
   PracticeUnitMessage,
+  QuestionBankItem,
   Quiz,
   QuizAnswerRecord,
   QuizAttempt,
@@ -178,7 +179,12 @@ import { GlobalSearchItem } from '../components/GlobalSearchModal';
 import { StudentPracticeHub } from '../components/StudentPracticeHub';
 import { StudentResultsPage } from '../components/StudentResultsPage';
 import { StudentHomeworkWorkspace } from '../components/StudentHomeworkWorkspace';
-import { computeStudentMasteryDoc } from '../utils/practiceHub';
+import {
+  buildLessonPracticeAttemptQuiz,
+  computeStudentMasteryDoc,
+  getLessonPracticeQuestionPool,
+  LESSON_PRACTICE_ATTEMPT_SIZE,
+} from '../utils/practiceHub';
 import {
   CountryTimeZoneSelector,
   CountryTimeZoneValue,
@@ -443,7 +449,12 @@ export const StudentPortal: React.FC = () => {
   const [reportCards, setReportCards] = useState<ReportCard[]>([]);
   const [certificates, setCertificates] = useState<Certificate[]>([]);
 
+  const [firestoreQuestionBank, setFirestoreQuestionBank] = useState<QuestionBankItem[]>([]);
   const [activeQuiz, setActiveQuiz] = useState<Quiz | null>(null);
+  const [activeQuizSource, setActiveQuizSource] = useState<Quiz | null>(null);
+  const [activeQuizDrawNonce, setActiveQuizDrawNonce] = useState(0);
+  const [sessionSeenIdsByQuiz, setSessionSeenIdsByQuiz] = useState<Record<string, string[]>>({});
+  const [sessionWrongIdsByQuiz, setSessionWrongIdsByQuiz] = useState<Record<string, string[]>>({});
   const [lockedLevelNotice, setLockedLevelNotice] = useState<{
     requestedLevel: string;
     setTitle: string;
@@ -1394,6 +1405,17 @@ export const StudentPortal: React.FC = () => {
         setPublishedStudioAssessments(Array.from(byId.values()));
       };
 
+      const levelBankMap = new Map<string, QuestionBankItem[]>();
+      const syncLevelBank = () => {
+        const byId = new Map<string, QuestionBankItem>();
+        Array.from(levelBankMap.values())
+          .flat()
+          .forEach((item) => {
+            if (item && item.id && item.status === 'Approved') byId.set(item.id, item);
+          });
+        setFirestoreQuestionBank(Array.from(byId.values()));
+      };
+
       for (const lvl of levelSlice) {
         unsubs.push(
           onSnapshot(
@@ -1469,6 +1491,22 @@ export const StudentPortal: React.FC = () => {
             (snap) => {
               levelAssessMap.set(lvl, snap.docs.map((d) => d.data() as StudioAssessment));
               syncLevelAssess();
+            },
+            () => undefined
+          )
+        );
+
+        unsubs.push(
+          onSnapshot(
+            query(
+              collection(db, 'questionBank'),
+              where('levelId', '==', lvl),
+              where('status', '==', 'Approved'),
+              limit(1500)
+            ),
+            (snap) => {
+              levelBankMap.set(lvl, snap.docs.map((d) => d.data() as QuestionBankItem));
+              syncLevelBank();
             },
             () => undefined
           )
@@ -1738,6 +1776,96 @@ export const StudentPortal: React.FC = () => {
     });
   }, [quizAttempts, quizAliasToCanonicalId, levelLockedQuizzes]);
 
+  // Strict level-locked Question Bank pool (starter seed + approved Firestore questionBank for student's enrolled level(s) ONLY)
+  const levelLockedQuestionBank = useMemo(() => {
+    const byId = new Map<string, QuestionBankItem>();
+    const addIfAllowed = (items: QuestionBankItem[] | undefined) => {
+      for (const item of items || []) {
+        if (!item || !item.id || item.status !== 'Approved') continue;
+        if (myLevelIds.length > 0 && !myLevelIds.some((lid) => isSameLevel(lid, item.levelId))) {
+          continue;
+        }
+        byId.set(item.id, item);
+      }
+    };
+    addIfAllowed(starterBundle?.lessonPracticeQuestions);
+    addIfAllowed(starterBundle?.b2BankQuestions);
+    if (useLocalDemo) {
+      addIfAllowed(demoData.questionBank);
+    }
+    addIfAllowed(firestoreQuestionBank);
+    return Array.from(byId.values());
+  }, [starterBundle, useLocalDemo, demoData.questionBank, firestoreQuestionBank, myLevelIds]);
+
+  const getLessonDisplayCount = (qz: Quiz | null | undefined): number => {
+    if (!qz) return 0;
+    const isLessonSet = Boolean(qz.practiceKind === 'lesson_practice' || qz.lessonCode);
+    if (!isLessonSet) return qz.questions.length;
+    const pool = getLessonPracticeQuestionPool({
+      quiz: qz,
+      questionBank: levelLockedQuestionBank,
+      classId: activeClass?.id,
+      classDefaultSpeakingMode: activeClass?.defaultSpeakingMode,
+    });
+    const baseCount = pool.length || qz.questions.length;
+    return Math.min(LESSON_PRACTICE_ATTEMPT_SIZE, baseCount);
+  };
+
+  const openPracticeQuiz = (
+    qz: Quiz,
+    options?: {
+      alreadyDrawn?: boolean;
+      extraSeenQuestionIds?: string[];
+      extraWrongQuestionIds?: string[];
+      scrollOnLock?: boolean;
+    }
+  ): string | void => {
+    if (softLock.locked) {
+      const msg =
+        'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.';
+      setPaymentBanner(msg);
+      if (options?.scrollOnLock) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      return msg;
+    }
+    const isLessonSet = Boolean(qz.practiceKind === 'lesson_practice' || qz.lessonCode);
+    let finalQuiz = qz;
+    if (isLessonSet) {
+      const canonicalSource = levelLockedQuizzes.find((x) => x.id === qz.id) || qz;
+      setActiveQuizSource(canonicalSource);
+      if (!options?.alreadyDrawn) {
+        const drawn = buildLessonPracticeAttemptQuiz({
+          quiz: canonicalSource,
+          questionBank: levelLockedQuestionBank,
+          attempts: canonicalQuizAttempts,
+          studentId: targetStudentId,
+          classId: activeClass?.id,
+          classDefaultSpeakingMode: activeClass?.defaultSpeakingMode,
+          extraSeenQuestionIds: [
+            ...(sessionSeenIdsByQuiz[canonicalSource.id] || []),
+            ...(options?.extraSeenQuestionIds || []),
+          ],
+          extraWrongQuestionIds: [
+            ...(sessionWrongIdsByQuiz[canonicalSource.id] || []),
+            ...(options?.extraWrongQuestionIds || []),
+          ],
+        });
+        finalQuiz = drawn.quiz;
+      }
+    } else {
+      setActiveQuizSource(null);
+    }
+    setActiveQuiz(
+      stripQuizKeysForStudent({
+        ...finalQuiz,
+        mode: finalQuiz.mode || 'practice',
+        displayMode: finalQuiz.displayMode || 'one_per_page',
+      })
+    );
+    setActiveQuizDrawNonce((n) => n + 1);
+  };
+
   // Always synchronize selectedLevelId with activeClass.levelId when activeClass loads or changes,
   // or when selectedLevelId is not in myLevelIds!
   useEffect(() => {
@@ -1863,7 +1991,7 @@ export const StudentPortal: React.FC = () => {
     setLockedLevelNotice(null);
     if (handledDeepLinkSetRef.current !== foundQuiz.id) {
       handledDeepLinkSetRef.current = foundQuiz.id;
-      setActiveQuiz(stripQuizKeysForStudent({ ...foundQuiz, mode: 'practice', displayMode: 'one_per_page' }));
+      openPracticeQuiz(foundQuiz);
     }
   }, [location.search, quizzes, levelLockedQuizzes, myLevelIds]);
 
@@ -3503,6 +3631,7 @@ export const StudentPortal: React.FC = () => {
             units={units}
             lessonItems={lessonItems}
             quizzes={levelLockedQuizzes}
+            questionBank={levelLockedQuestionBank}
             attempts={canonicalQuizAttempts}
             unitProgress={unitProgress}
             submissions={submissions}
@@ -3511,21 +3640,7 @@ export const StudentPortal: React.FC = () => {
             users={useLocalDemo ? demoData.users : []}
             userTimeZone={userTimeZone}
             schoolTimeZone={schoolTimeZone}
-            onStartQuiz={(quiz) => {
-              if (softLock.locked) {
-                const msg =
-                  'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.';
-                setPaymentBanner(msg);
-                return msg;
-              }
-              setActiveQuiz(
-                stripQuizKeysForStudent({
-                  ...quiz,
-                  mode: quiz.mode || 'practice',
-                  displayMode: quiz.displayMode || 'one_per_page',
-                })
-              );
-            }}
+            onStartQuiz={(quiz) => openPracticeQuiz(quiz, { alreadyDrawn: true })}
             onSaveNickname={!isGuardian ? handleSaveNickname : undefined}
             onOpenResults={() => selectStudentTab('results')}
           />
@@ -3544,30 +3659,12 @@ export const StudentPortal: React.FC = () => {
             units={units}
             lessonItems={lessonItems}
             quizzes={levelLockedQuizzes}
-            questionBank={[
-              ...(starterBundle?.lessonPracticeQuestions || []),
-              ...(starterBundle?.b2BankQuestions || []),
-              ...(useLocalDemo ? demoData.questionBank || [] : []),
-            ]}
+            questionBank={levelLockedQuestionBank}
             attempts={canonicalQuizAttempts}
             unitProgress={unitProgress}
             submissions={submissions}
             masteryDoc={studentMasteryDoc}
-            onStartQuiz={(quiz) => {
-              if (softLock.locked) {
-                const msg =
-                  'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.';
-                setPaymentBanner(msg);
-                return msg;
-              }
-              setActiveQuiz(
-                stripQuizKeysForStudent({
-                  ...quiz,
-                  mode: quiz.mode || 'practice',
-                  displayMode: quiz.displayMode || 'one_per_page',
-                })
-              );
-            }}
+            onStartQuiz={(quiz) => openPracticeQuiz(quiz)}
           />
         )}
 
@@ -3956,26 +4053,12 @@ export const StudentPortal: React.FC = () => {
                       }).isOpen && (
                         <button
                           type="button"
-                          onClick={() => {
-                            if (softLock.locked) {
-                              setPaymentBanner(
-                                'Quizzes are temporarily paused while an overdue invoice is pending.'
-                              );
-                              return;
-                            }
-                            setActiveQuiz(
-                              stripQuizKeysForStudent({
-                                ...focusResolved.matchedPracticeQuiz!,
-                                mode: 'practice',
-                                displayMode: 'one_per_page',
-                              })
-                            );
-                          }}
+                          onClick={() => openPracticeQuiz(focusResolved.matchedPracticeQuiz!)}
                           className="hq-btn-primary text-xs cursor-pointer shrink-0"
                         >
                           <Play className="w-3.5 h-3.5" />
                           {t('practice.startPractice', 'Start practice')} (
-                          {focusResolved.matchedPracticeQuiz.questions.length} Qs)
+                          {getLessonDisplayCount(focusResolved.matchedPracticeQuiz)} Qs)
                         </button>
                       )}
                   </div>
@@ -3998,20 +4081,7 @@ export const StudentPortal: React.FC = () => {
                     allowedDomains={generalSettings.allowedPracticeDomains}
                     existingSubmissions={submissions}
                     onLaunchQuiz={(qz) => {
-                      if (softLock.locked) {
-                        setPaymentBanner(
-                          'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.'
-                        );
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                        return;
-                      }
-                      setActiveQuiz(
-                        stripQuizKeysForStudent({
-                          ...qz,
-                          mode: 'practice',
-                          displayMode: 'one_per_page',
-                        })
-                      );
+                      openPracticeQuiz(qz, { scrollOnLock: true });
                     }}
                   />
                 ) : (
@@ -4067,27 +4137,13 @@ export const StudentPortal: React.FC = () => {
                                   {formatCleanLessonTitle(qz.title, qz.lessonCode)}
                                 </div>
                                 <div className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
-                                  {qz.questions.length} questions
+                                  {getLessonDisplayCount(qz)} questions
                                   {bestAttempt ? ` · Best: ${bestAttempt.scorePct}%` : ''}
                                 </div>
                               </div>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  if (softLock.locked) {
-                                    setPaymentBanner(
-                                      'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.'
-                                    );
-                                    return;
-                                  }
-                                  setActiveQuiz(
-                                    stripQuizKeysForStudent({
-                                      ...qz,
-                                      mode: 'practice',
-                                      displayMode: 'one_per_page',
-                                    })
-                                  );
-                                }}
+                                onClick={() => openPracticeQuiz(qz)}
                                 className="hq-btn-secondary text-xs shrink-0 cursor-pointer"
                               >
                                 <Play className="w-3.5 h-3.5" />
@@ -4164,26 +4220,12 @@ export const StudentPortal: React.FC = () => {
                     }).isOpen && (
                       <button
                         type="button"
-                        onClick={() => {
-                          if (softLock.locked) {
-                            setPaymentBanner(
-                              'Quizzes are temporarily paused while an overdue invoice is pending.'
-                            );
-                            return;
-                          }
-                          setActiveQuiz(
-                            stripQuizKeysForStudent({
-                              ...upcomingResolved.matchedPracticeQuiz!,
-                              mode: 'practice',
-                              displayMode: 'one_per_page',
-                            })
-                          );
-                        }}
+                        onClick={() => openPracticeQuiz(upcomingResolved.matchedPracticeQuiz!)}
                         className="hq-btn-secondary text-xs cursor-pointer"
                       >
                         <Play className="w-3.5 h-3.5" />
                         {t('practice.startPractice', 'Start practice')} (
-                        {upcomingResolved.matchedPracticeQuiz.questions.length} Qs)
+                        {getLessonDisplayCount(upcomingResolved.matchedPracticeQuiz)} Qs)
                       </button>
                     )}
                 </div>
@@ -4708,19 +4750,13 @@ export const StudentPortal: React.FC = () => {
                                         setTitle: matchedPracticeQuiz.title,
                                       }
                                     );
-                                    setActiveQuiz(
-                                      stripQuizKeysForStudent({
-                                        ...matchedPracticeQuiz,
-                                        mode: 'practice',
-                                        displayMode: 'one_per_page',
-                                      })
-                                    );
+                                    openPracticeQuiz(matchedPracticeQuiz);
                                   }}
                                   className="hq-btn-secondary relative z-10 text-xs cursor-pointer touch-manipulation"
                                 >
                                   <Play className="w-3.5 h-3.5" />
                                   {t('practice.startPractice', 'Start practice')} (
-                                  {matchedPracticeQuiz.questions.length} Qs)
+                                  {getLessonDisplayCount(matchedPracticeQuiz)} Qs)
                                 </button>
                               )}
                           </div>
@@ -4761,7 +4797,9 @@ export const StudentPortal: React.FC = () => {
                         fallbackQuiz &&
                           canonicalQuizAttempts.some((a) => a.quizId === fallbackQuiz.id)
                       );
-                      const fallbackTotalQs = fallbackQuiz?.questions.length || 10;
+                      const fallbackTotalQs = fallbackQuiz
+                        ? getLessonDisplayCount(fallbackQuiz) || 10
+                        : 10;
                       return (
                         <div
                           key={lesson.id}
@@ -4815,27 +4853,14 @@ export const StudentPortal: React.FC = () => {
                               }).isOpen && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    if (softLock.locked) {
-                                      setPaymentBanner(
-                                        'Quizzes are temporarily paused while an overdue invoice is pending.'
-                                      );
-                                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                                      return;
-                                    }
-                                    setActiveQuiz(
-                                      stripQuizKeysForStudent({
-                                        ...fallbackQuiz,
-                                        mode: 'practice',
-                                        displayMode: 'one_per_page',
-                                      })
-                                    );
-                                  }}
+                                  onClick={() =>
+                                    openPracticeQuiz(fallbackQuiz, { scrollOnLock: true })
+                                  }
                                   className="hq-btn-secondary text-xs cursor-pointer"
                                 >
                                   <Play className="w-3.5 h-3.5" />
                                   {t('practice.startPractice', 'Start practice')} (
-                                  {fallbackQuiz.questions.length} Qs)
+                                  {getLessonDisplayCount(fallbackQuiz)} Qs)
                                 </button>
                               )}
                           </div>
@@ -4981,13 +5006,7 @@ export const StudentPortal: React.FC = () => {
                 levelLockedQuizzes.find((q) => q.id === quizId) ||
                 quizzes.find((q) => q.id === quizId);
               if (found) {
-                if (softLock.locked) {
-                  setPaymentBanner(
-                    'Quizzes are temporarily paused while an overdue invoice is pending. Upload your payment slip to unlock.'
-                  );
-                  return;
-                }
-                setActiveQuiz(stripQuizKeysForStudent(found));
+                openPracticeQuiz(found);
               } else {
                 selectStudentTab('practice');
               }
@@ -6007,12 +6026,75 @@ export const StudentPortal: React.FC = () => {
       {/* Phase 2 & Part 5B: Interactive Quiz & Test Runner Modal */}
       {activeQuiz && (
         <QuizRunnerModal
+          key={`${activeQuiz.id}_${activeQuizDrawNonce}`}
           quiz={activeQuiz}
           classId={activeClass?.id}
           classDefaultSpeakingMode={activeClass?.defaultSpeakingMode}
           studentSeed={targetStudentId}
-          onClose={() => setActiveQuiz(null)}
-          onSubmitAttempt={(res) => handleQuizAttemptSubmit(activeQuiz, res)}
+          onClose={() => {
+            setActiveQuiz(null);
+            setActiveQuizSource(null);
+          }}
+          onSubmitAttempt={async (res) => {
+            await handleQuizAttemptSubmit(activeQuiz, res);
+            if (activeQuizSource && activeQuizSource.id === activeQuiz.id) {
+              const seenNow =
+                res.questionIds && res.questionIds.length > 0
+                  ? res.questionIds
+                  : res.answers.map((a) => a.questionId);
+              const wrongNow = res.answers
+                .filter((a) => !a.isCorrect && !a.needsTeacherReview && !a.skipped)
+                .map((a) => a.questionId);
+              setSessionSeenIdsByQuiz((prev) => ({
+                ...prev,
+                [activeQuizSource.id]: Array.from(
+                  new Set([...(prev[activeQuizSource.id] || []), ...seenNow])
+                ),
+              }));
+              setSessionWrongIdsByQuiz((prev) => ({
+                ...prev,
+                [activeQuizSource.id]: Array.from(
+                  new Set([...(prev[activeQuizSource.id] || []), ...wrongNow])
+                ),
+              }));
+            }
+          }}
+          onRebuildForTryAgain={(lastResult) => {
+            if (!activeQuizSource || activeQuizSource.id !== activeQuiz.id) return false;
+            const seenNow =
+              lastResult.questionIds && lastResult.questionIds.length > 0
+                ? lastResult.questionIds
+                : lastResult.answers.map((a) => a.questionId);
+            const wrongNow = lastResult.answers
+              .filter((a) => !a.isCorrect && !a.needsTeacherReview && !a.skipped)
+              .map((a) => a.questionId);
+            const mergedSeen = Array.from(
+              new Set([...(sessionSeenIdsByQuiz[activeQuizSource.id] || []), ...seenNow])
+            );
+            const mergedWrong = Array.from(
+              new Set([...(sessionWrongIdsByQuiz[activeQuizSource.id] || []), ...wrongNow])
+            );
+            const drawn = buildLessonPracticeAttemptQuiz({
+              quiz: activeQuizSource,
+              questionBank: levelLockedQuestionBank,
+              attempts: canonicalQuizAttempts,
+              studentId: targetStudentId,
+              classId: activeClass?.id,
+              classDefaultSpeakingMode: activeClass?.defaultSpeakingMode,
+              extraSeenQuestionIds: mergedSeen,
+              extraWrongQuestionIds: mergedWrong,
+            });
+            if (drawn.poolCount <= LESSON_PRACTICE_ATTEMPT_SIZE) return false;
+            setActiveQuiz(
+              stripQuizKeysForStudent({
+                ...drawn.quiz,
+                mode: drawn.quiz.mode || 'practice',
+                displayMode: drawn.quiz.displayMode || 'one_per_page',
+              })
+            );
+            setActiveQuizDrawNonce((n) => n + 1);
+            return true;
+          }}
         />
       )}
 
@@ -6091,13 +6173,7 @@ export const StudentPortal: React.FC = () => {
                 onLaunchQuiz={(qz) => {
                   setActiveStudioLessonContext(null);
                   setActiveStudioLesson(null);
-                  setActiveQuiz(
-                    stripQuizKeysForStudent({
-                      ...qz,
-                      mode: 'practice',
-                      displayMode: 'one_per_page',
-                    })
-                  );
+                  openPracticeQuiz(qz);
                 }}
                 onPracticeProgress={handleSavePracticeProgress}
                 onSubmitHomework={

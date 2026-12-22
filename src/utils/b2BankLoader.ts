@@ -1,4 +1,4 @@
-import { QuestionBankItem, Quiz, QuizQuestion } from '../types/hq';
+import { QuestionBankItem, Quiz } from '../types/hq';
 import {
   ATTACHED_B2_CSV_PATH,
   buildImportPayloadFromQuestions,
@@ -110,48 +110,20 @@ export async function fetchAndBuildAttachedB2Bank(options: {
   return parseAttachedB2CsvToBankAndQuizzes(csvText, options);
 }
 
-/**
- * Strips answer keys, explanations, and listening transcripts from a question before
- * displaying it in a student session when server-side grading handles verification.
- */
-function stripSingleQuestionKey(q: QuizQuestion): QuizQuestion {
-  const clone: QuizQuestion = {
-    ...q,
-    correctLetter: undefined,
-    correctLetters: undefined,
-    correctBoolean: undefined,
-    acceptedAnswers: undefined,
-    explanation: undefined,
-    transcript: undefined,
-    dropdownGaps: q.dropdownGaps?.map((g) => ({
-      options: g.options,
-    })),
-    subQuestions: q.subQuestions?.map(stripSingleQuestionKey),
-  };
-  return clone;
-}
-
 export function isServerGradableB2QuestionId(questionId: string): boolean {
   return /^B2-U\d+-/i.test(questionId);
 }
 
 export function stripQuizKeysForStudent(quiz: Quiz): Quiz {
-  const flat = quiz.questions.flatMap((q) => (q.subQuestions?.length ? q.subQuestions : [q]));
-  const allServerGradable =
-    flat.length > 0 && flat.every((q) => isServerGradableB2QuestionId(q.id));
-  if (!allServerGradable) {
-    // Still strip listening transcripts for safety before submission
-    return {
-      ...quiz,
-      questions: quiz.questions.map((q) => ({
-        ...q,
-        transcript: undefined,
-        subQuestions: q.subQuestions?.map((sub) => ({ ...sub, transcript: undefined })),
-      })),
-    };
-  }
+  // Always strip listening transcripts before student display.
+  // Keep answer keys intact on pooled/mixed/imported sets so client grading remains accurate
+  // whenever a set includes newly imported or non-static-CSV Question Bank items.
   return {
     ...quiz,
-    questions: quiz.questions.map(stripSingleQuestionKey),
+    questions: quiz.questions.map((q) => ({
+      ...q,
+      transcript: undefined,
+      subQuestions: q.subQuestions?.map((sub) => ({ ...sub, transcript: undefined })),
+    })),
   };
 }

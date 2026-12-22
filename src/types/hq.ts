@@ -756,6 +756,7 @@ export interface QuizAttempt {
   mode?: 'practice' | 'test';
   attemptNo?: number;
   teacherIds?: string[];
+  questionIds?: string[];
   answers: QuizAnswerRecord[];
   score: number;
   maxScore: number;

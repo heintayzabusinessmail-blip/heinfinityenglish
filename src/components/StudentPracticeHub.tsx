@@ -25,6 +25,7 @@ import {
   ClassCohort,
   LessonItem,
   Level,
+  QuestionBankItem,
   QuestionSkill,
   Quiz,
   StudentMasteryDoc,
@@ -35,11 +36,14 @@ import {
   QuizAttempt,
 } from '../types/hq';
 import {
+  buildLessonPracticeAttemptQuiz,
   buildMistakesPracticeQuiz,
   buildMixedReviewQuiz,
   buildPracticeUnitSummaries,
   computeStudentMasteryDoc,
   getClassLeaderboardRows,
+  getLessonPracticeQuestionPool,
+  LESSON_PRACTICE_ATTEMPT_SIZE,
 } from '../utils/practiceHub';
 import { stripQuizKeysForStudent } from '../utils/b2BankLoader';
 import {
@@ -71,6 +75,7 @@ interface StudentPracticeHubProps {
   units: Unit[];
   lessonItems?: LessonItem[];
   quizzes: Quiz[];
+  questionBank?: QuestionBankItem[];
   attempts: QuizAttempt[];
   unitProgress: UnitProgress[];
   submissions: Submission[];
@@ -108,6 +113,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
   units,
   lessonItems = [],
   quizzes: rawQuizzes,
+  questionBank = [],
   attempts: rawAttempts,
   unitProgress,
   submissions,
@@ -346,10 +352,22 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
         unitCount,
         unitTitlesByNumber,
         quizzes: unitReviewQuizzes,
+        allLevelQuizzes: quizzes,
+        questionBank,
         attempts,
         submissions,
       }),
-    [studentId, selectedLevelId, unitCount, unitTitlesByNumber, unitReviewQuizzes, attempts, submissions]
+    [
+      studentId,
+      selectedLevelId,
+      unitCount,
+      unitTitlesByNumber,
+      unitReviewQuizzes,
+      quizzes,
+      questionBank,
+      attempts,
+      submissions,
+    ]
   );
 
   const unitSummaryByNumber = useMemo(() => {
@@ -393,7 +411,20 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
 
   const handleLaunchQuiz = (qz: Quiz) => {
     setPracticeError(null);
-    if (!qz || !Array.isArray(qz.questions) || qz.questions.length === 0) {
+    const isLessonSet = Boolean(qz && (qz.practiceKind === 'lesson_practice' || qz.lessonCode));
+    let launchQuiz = qz;
+    if (isLessonSet) {
+      const drawn = buildLessonPracticeAttemptQuiz({
+        quiz: qz,
+        questionBank,
+        attempts,
+        studentId,
+        classId: activeCohort?.id,
+        classDefaultSpeakingMode: activeCohort?.defaultSpeakingMode,
+      });
+      launchQuiz = drawn.quiz;
+    }
+    if (!launchQuiz || !Array.isArray(launchQuiz.questions) || launchQuiz.questions.length === 0) {
       showPracticeError(
         `Could not open "${qz?.title || 'this practice set'}": it currently has no questions.`
       );
@@ -401,7 +432,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
     }
     try {
       const cleanQuiz: Quiz = stripQuizKeysForStudent({
-        ...qz,
+        ...launchQuiz,
         mode: 'practice',
         displayMode: 'one_per_page',
       });
@@ -442,6 +473,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
       unitNumber: unitNum,
       title,
       sourceQuizzes,
+      questionBank,
       mistakeQuestionIds: mistakeIds,
     });
     if (!built || built.questions.length === 0) {
@@ -467,6 +499,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
       unitNumber: unitNum,
       unitTitle,
       unitQuizzes: levelUnitQuizzes,
+      questionBank,
       weakTags,
       studentSeed: `${studentId}_${new Date().toISOString().slice(0, 10)}`,
       maxQuestions: 10,
@@ -820,15 +853,25 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                 classId: activeCohort?.id,
                 classDefaultSpeakingMode: activeCohort?.defaultSpeakingMode,
               });
-              const visibleQCount = (qz.questions || []).filter(
-                (q) =>
-                  !isQuestionHiddenForStudent(
-                    q,
-                    qz,
-                    activeCohort?.id,
-                    activeCohort?.defaultSpeakingMode
-                  )
-              ).length;
+              const poolQuestions = getLessonPracticeQuestionPool({
+                quiz: qz,
+                questionBank,
+                classId: activeCohort?.id,
+                classDefaultSpeakingMode: activeCohort?.defaultSpeakingMode,
+              });
+              const poolCount = poolQuestions.length;
+              const visibleQCount =
+                poolCount > 0
+                  ? Math.min(LESSON_PRACTICE_ATTEMPT_SIZE, poolCount)
+                  : (qz.questions || []).filter(
+                      (q) =>
+                        !isQuestionHiddenForStudent(
+                          q,
+                          qz,
+                          activeCohort?.id,
+                          activeCohort?.defaultSpeakingMode
+                        )
+                    ).length;
               return {
                 qz,
                 matchedLesson,
@@ -838,6 +881,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                 waitingForTeacher,
                 speakingInfo,
                 visibleQCount,
+                poolCount,
               };
             })
             .filter((entry) => entry.release.isVisible);
@@ -970,7 +1014,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                           Lesson Practice Sets ({visibleLessonEntries.length})
                         </p>
                         <span className="text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
-                          10 questions per lesson · auto-graded
+                          10 questions per attempt · auto-graded
                         </span>
                       </div>
 
@@ -985,6 +1029,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                             waitingForTeacher,
                             speakingInfo,
                             visibleQCount,
+                            poolCount,
                           }) => {
                             const releaseLocal =
                               release.isTeacherLocked && release.releaseDateIso
@@ -1042,6 +1087,11 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
 
                                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
                                     <span>{visibleQCount} Qs</span>
+                                    {poolCount > visibleQCount && (
+                                      <span className="tabular-nums">
+                                        {poolCount} in pool
+                                      </span>
+                                    )}
                                     {qAttempts.length > 0 && (
                                       <span className="tabular-nums">
                                         {qAttempts.length}×
@@ -1168,7 +1218,13 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                       </span>
                                     ) : (
                                       <span>
-                                        {area.questionCount} {isTeacherMarkedSkill ? 'task' : 'questions'} · Ready
+                                        {area.questionCount}{' '}
+                                        {isTeacherMarkedSkill
+                                          ? area.questionCount === 1
+                                            ? 'task'
+                                            : 'tasks'
+                                          : 'questions'}{' '}
+                                        · Ready
                                       </span>
                                     )
                                   ) : (
