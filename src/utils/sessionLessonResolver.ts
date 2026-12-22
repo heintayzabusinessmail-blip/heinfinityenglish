@@ -975,6 +975,17 @@ export function normalizeClassSessionsForStudent(params: {
         compareEmpowerLessonCodes(a.lessonCode, b.lessonCode, a.unitNumber, b.unitNumber)
       );
 
+    const manuallyAssignedLessonCodes = new Set(
+      activeList
+        .filter(
+          (s) =>
+            s.manuallyAssigned &&
+            (!s.sessionKind || s.sessionKind === 'lesson') &&
+            Boolean(s.lessonCode)
+        )
+        .map((s) => s.lessonCode!.trim().toUpperCase())
+    );
+    const usedEmpowerCodes = new Set<string>();
     let empowerCursor = 0;
     const normalizedActive = activeList.map((sess, idx) => {
       const sessionNumber = idx + 1;
@@ -987,6 +998,15 @@ export function normalizeClassSessionsForStudent(params: {
         sess.manuallyAssigned ||
         (sess.sessionKind && sess.sessionKind !== 'lesson')
       ) {
+        if (sess.lessonCode && (!sess.sessionKind || sess.sessionKind === 'lesson')) {
+          usedEmpowerCodes.add(sess.lessonCode.trim().toUpperCase());
+          while (
+            empowerCursor < structureItems.length &&
+            usedEmpowerCodes.has(structureItems[empowerCursor].lessonCode.toUpperCase())
+          ) {
+            empowerCursor += 1;
+          }
+        }
         const structForManual = sess.lessonCode
           ? getStructureItemByLessonCode(sess.lessonCode, publishedStudioLessons)
           : null;
@@ -1010,9 +1030,17 @@ export function normalizeClassSessionsForStudent(params: {
         };
       }
 
+      // Skip lessons already used or manually assigned to another session in this class so auto-order never duplicates 1A/1B
+      while (
+        empowerCursor < structureItems.length &&
+        (usedEmpowerCodes.has(structureItems[empowerCursor].lessonCode.toUpperCase()) ||
+          manuallyAssignedLessonCodes.has(structureItems[empowerCursor].lessonCode.toUpperCase()))
+      ) {
+        empowerCursor += 1;
+      }
+
       // Align to canonical Empower order by what was really taught:
-      // A past session that was NOT held, NOT marked Completed by teacher/owner, and has NO attendance
-      // does NOT advance empowerCursor so the untaught lesson moves to the next real session!
+      // A past session explicitly marked Cancelled or Missed does not consume the lesson.
       const structItem = structureItems[empowerCursor];
       const fallbackPayload = existingLessonPayloads[empowerCursor];
       const consumedLesson = didPastSessionConsumeLesson(
@@ -1022,6 +1050,9 @@ export function normalizeClassSessionsForStudent(params: {
         attendance
       );
       if (consumedLesson) {
+        if (structItem) {
+          usedEmpowerCodes.add(structItem.lessonCode.toUpperCase());
+        }
         empowerCursor += 1;
       }
 
@@ -2627,6 +2658,17 @@ export function buildNormalizedScheduleView(params: {
       });
     }
 
+    const manuallyAssignedLessonCodes = new Set(
+      sortedActive
+        .filter(
+          (s) =>
+            s.manuallyAssigned &&
+            (!s.sessionKind || s.sessionKind === 'lesson') &&
+            Boolean(s.lessonCode)
+        )
+        .map((s) => s.lessonCode!.trim().toUpperCase())
+    );
+    const usedEmpowerCodes = new Set<string>();
     let empowerCursor = 0;
     const allToRender = [...sortedActive, ...cancelledInGroup];
 
@@ -2645,7 +2687,26 @@ export function buildNormalizedScheduleView(params: {
       const isManualOrCustom =
         sess.manuallyAssigned || (sess.sessionKind && sess.sessionKind !== 'lesson');
 
+      if (!isCancelledSess && isEmpowerOrderMode && isManualOrCustom) {
+        if (resolvedCode && (!sess.sessionKind || sess.sessionKind === 'lesson')) {
+          usedEmpowerCodes.add(resolvedCode.trim().toUpperCase());
+          while (
+            empowerCursor < structureItems.length &&
+            usedEmpowerCodes.has(structureItems[empowerCursor].lessonCode.toUpperCase())
+          ) {
+            empowerCursor += 1;
+          }
+        }
+      }
+
       if (!isCancelledSess && isEmpowerOrderMode && !isManualOrCustom) {
+        while (
+          empowerCursor < structureItems.length &&
+          (usedEmpowerCodes.has(structureItems[empowerCursor].lessonCode.toUpperCase()) ||
+            manuallyAssignedLessonCodes.has(structureItems[empowerCursor].lessonCode.toUpperCase()))
+        ) {
+          empowerCursor += 1;
+        }
         const targetStruct = structureItems[empowerCursor];
         const consumedLesson = didPastSessionConsumeLesson(
           sess,
@@ -2656,6 +2717,9 @@ export function buildNormalizedScheduleView(params: {
           nowMs
         );
         if (consumedLesson) {
+          if (targetStruct) {
+            usedEmpowerCodes.add(targetStruct.lessonCode.toUpperCase());
+          }
           empowerCursor += 1;
         }
         if (targetStruct) {

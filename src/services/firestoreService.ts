@@ -10963,6 +10963,17 @@ export function buildCheckAllClassesAuditReport(params: {
     const futureSessionIds = new Set<string>();
     const pastOrTodaySessionByCode = new Map<string, string[]>();
 
+    const manuallyAssignedLessonCodes = new Set(
+      sortedClean
+        .filter(
+          (s) =>
+            s.manuallyAssigned &&
+            (!s.sessionKind || s.sessionKind === 'lesson') &&
+            Boolean(s.lessonCode)
+        )
+        .map((s) => s.lessonCode!.trim().toUpperCase())
+    );
+    const usedEmpowerCodes = new Set<string>();
     let empowerCursor = 0;
     sortedClean.forEach((sess, idx) => {
       const sessionNumber = idx + 1;
@@ -10985,10 +10996,30 @@ export function buildCheckAllClassesAuditReport(params: {
         sess.manuallyAssigned || (sess.sessionKind && sess.sessionKind !== 'lesson');
 
       let targetStructure = undefined;
-      if (isEmpowerOrder && !isManualOrCustom) {
+      if (isEmpowerOrder && isManualOrCustom) {
+        if (beforeCode && (!sess.sessionKind || sess.sessionKind === 'lesson')) {
+          usedEmpowerCodes.add(beforeCode.toUpperCase());
+          while (
+            empowerCursor < structureItems.length &&
+            usedEmpowerCodes.has(structureItems[empowerCursor].lessonCode.toUpperCase())
+          ) {
+            empowerCursor += 1;
+          }
+        }
+      } else if (isEmpowerOrder && !isManualOrCustom) {
+        while (
+          empowerCursor < structureItems.length &&
+          (usedEmpowerCodes.has(structureItems[empowerCursor].lessonCode.toUpperCase()) ||
+            manuallyAssignedLessonCodes.has(structureItems[empowerCursor].lessonCode.toUpperCase()))
+        ) {
+          empowerCursor += 1;
+        }
         targetStructure = structureItems[empowerCursor];
         const consumed = didPastSessionConsumeLesson(sess, cohort, idx, attendance);
         if (consumed) {
+          if (targetStructure) {
+            usedEmpowerCodes.add(targetStructure.lessonCode.toUpperCase());
+          }
           empowerCursor += 1;
         } else {
           untaughtPastSessionsSkippedCount += 1;
