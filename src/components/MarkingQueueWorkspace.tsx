@@ -316,10 +316,13 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
         highlights: data.highlights || undefined,
         error: data.aiUnavailableNotice || undefined,
       });
-    } catch {
+    } catch (err) {
       setAiDraftMeta({
         isDraft: false,
-        error: 'AI is not available right now — you can still create feedback and scores by hand.',
+        error:
+          err instanceof Error && err.message
+            ? err.message
+            : 'AI is not available right now — you can still create feedback and scores by hand.',
       });
     } finally {
       setDraftingAi(false);

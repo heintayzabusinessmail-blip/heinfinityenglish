@@ -4515,6 +4515,12 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
                           }),
                         });
                         const data = await res.json();
+                        if (!res.ok) {
+                          throw new Error(
+                            data.error ||
+                              'AI is not available right now — you can still create questions by hand'
+                          );
+                        }
                         if (data.aiUnavailableNotice) {
                           setAiNotice(data.aiUnavailableNotice);
                         }
@@ -4524,7 +4530,7 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
                             ? data.questions
                             : [];
                         if (rawQuestions.length === 0) {
-                          setAiNotice('AI is not available right now — you can still create questions by hand');
+                          setAiNotice('AI returned no questions. Please try again with more topic detail.');
                           return;
                         }
                         const now = new Date().toISOString();
@@ -4583,9 +4589,11 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
                         showNotice(
                           `Generated ${createdDrafts.length} AI draft question(s) in the Drafts Tray.`
                         );
-                      } catch {
+                      } catch (err) {
                         setAiNotice(
-                          'AI is not available right now — you can still create questions by hand'
+                          err instanceof Error && err.message
+                            ? err.message
+                            : 'AI is not available right now — you can still create questions by hand'
                         );
                       } finally {
                         setAiLoading(false);
@@ -4885,6 +4893,12 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
                           }),
                         });
                         const data = await res.json();
+                        if (!res.ok) {
+                          throw new Error(
+                            data.error ||
+                              'AI is not available right now — you can still review questions by hand'
+                          );
+                        }
                         if (data.aiUnavailableNotice) {
                           setAiNotice(data.aiUnavailableNotice);
                         }
@@ -4895,9 +4909,11 @@ export const ContentStudioWorkspace: React.FC<ContentStudioWorkspaceProps> = ({
                           'AI Quality Check',
                           `Checked ${sampleToCheck.length} question(s) in Content Studio`
                         );
-                      } catch {
+                      } catch (err) {
                         setAiNotice(
-                          'AI is not available right now — you can still create questions by hand'
+                          err instanceof Error && err.message
+                            ? err.message
+                            : 'AI is not available right now — you can still review questions by hand'
                         );
                       } finally {
                         setQualityCheckLoading(false);

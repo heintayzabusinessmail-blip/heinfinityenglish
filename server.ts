@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import { parseAttachedB2CsvToBankAndQuizzes } from './src/utils/b2BankLoader';
 import { gradeSingleQuestion } from './src/utils/quizEngine';
 import type { QuizAnswerRecord, QuizQuestion } from './src/types/hq';
@@ -62,10 +62,79 @@ function getGeminiClient(): GoogleGenAI {
 }
 
 function getHttpStatusForError(message: string): number {
+  if (message.includes('GEMINI_API_KEY is not configured')) return 503;
   if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID')) return 403;
-  if (message.includes('RESOURCE_EXHAUSTED')) return 429;
+  if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) return 429;
+  if (message.includes('UNAVAILABLE') || message.includes('503')) return 503;
   if (message.includes('NOT_FOUND')) return 404;
   return 500;
+}
+
+function formatGeminiErrorMessage(rawMessage: string): string {
+  if (rawMessage.includes('GEMINI_API_KEY is not configured')) {
+    return 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets (or Vercel Environment Variables).';
+  }
+  if (rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')) {
+    return 'Gemini API key was rejected (invalid or missing permission). Please verify GEMINI_API_KEY in Settings > Secrets.';
+  }
+  if (rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')) {
+    return 'Gemini API quota limit reached right now. Please try again shortly or check your API key quota in Settings > Secrets.';
+  }
+  if (rawMessage.includes('UNAVAILABLE') || rawMessage.includes('503')) {
+    return 'Gemini AI is temporarily busy. Please try again in a few seconds.';
+  }
+  return rawMessage || 'AI request failed. Please try again.';
+}
+
+async function runGeminiJsonInteraction<T>(params: {
+  input: string;
+  systemInstruction: string;
+  schema: Record<string, unknown>;
+}): Promise<T> {
+  const ai = getGeminiClient();
+  const attempts: Array<{ model: string; thinkingLevel: 'low' | 'minimal'; delayMs: number }> = [
+    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 0 },
+    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 600 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', delayMs: 0 },
+  ];
+
+  let lastError: unknown = null;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
+    }
+    try {
+      const interaction = await ai.interactions.create({
+        model: attempt.model,
+        input: params.input,
+        system_instruction: params.systemInstruction,
+        generation_config: { thinking_level: attempt.thinkingLevel },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: params.schema,
+        },
+        store: false,
+      });
+      const rawText = (interaction.output_text ?? '').trim();
+      if (!rawText) {
+        throw new Error(`Model ${attempt.model} returned an empty response.`);
+      }
+      return JSON.parse(rawText) as T;
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isAuthError =
+        msg.includes('GEMINI_API_KEY is not configured') ||
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('API_KEY_INVALID');
+      if (isAuthError) {
+        throw err;
+      }
+      console.warn(`[Gemini] Attempt with ${attempt.model} failed:`, msg.slice(0, 220));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Gemini request failed.');
 }
 
 async function startServer() {
@@ -163,162 +232,6 @@ async function startServer() {
     }
   });
 
-  const AI_UNAVAILABLE_MESSAGE =
-    'AI is not available right now — you can still create questions by hand';
-
-  function buildFallbackQuestionDrafts(params: {
-    levelId: string;
-    unitNumber: number;
-    skill: string;
-    questionTypes: string[];
-    count: number;
-    difficulty: 'easy' | 'medium' | 'hard';
-    sourceText: string;
-  }) {
-    const { levelId, unitNumber, skill, questionTypes, count, difficulty, sourceText } = params;
-    const topicHint = sourceText.trim() || 'narrative tenses (past simple, past continuous, past perfect)';
-    const narrativeBank = [
-      {
-        prompt: 'By the time the rescue helicopter finally arrived, the climbers ___ in the snow cave for nearly fourteen hours.',
-        options: ['had been waiting', 'were waiting', 'waited', 'have waited'],
-        correctLetter: 'A',
-        hint: 'Think about an ongoing action that started before another past event and continued up to it.',
-        explanation: 'Past perfect continuous ("had been waiting") emphasises the duration of an activity in progress before a second past action ("arrived").',
-        tags: ['narrative_tenses', 'past_perfect_continuous', `unit_${unitNumber}`],
-      },
-      {
-        prompt: 'While Thura ___ through the night market in Yangon, he suddenly bumped into his former university tutor.',
-        options: ['had walked', 'was walking', 'walked', 'has been walking'],
-        correctLetter: 'B',
-        hint: 'Which tense sets the background scene interrupted by a sudden past event?',
-        explanation: 'Past continuous ("was walking") describes a longer background action in progress when a shorter action ("bumped") interrupted it.',
-        tags: ['narrative_tenses', 'past_continuous', `unit_${unitNumber}`],
-      },
-      {
-        prompt: 'She couldn’t board the flight to Bangkok because she ___ her passport at the hotel reception desk.',
-        options: ['left', 'was leaving', 'had left', 'has left'],
-        correctLetter: 'C',
-        hint: 'Leaving the passport happened BEFORE she tried to board the flight.',
-        explanation: 'Past perfect ("had left") shows an action completed before another past point in time ("couldn’t board").',
-        tags: ['narrative_tenses', 'past_perfect', `unit_${unitNumber}`],
-      },
-      {
-        prompt: 'No sooner ___ the presentation than the projector screen went completely blank.',
-        options: ['did we start', 'we had started', 'had we started', 'were we starting'],
-        correctLetter: 'C',
-        hint: 'After "No sooner" at the start of a sentence, use past perfect inversion.',
-        explanation: 'Formal narrative inversion after "No sooner ... than" uses "had + subject + past participle" ("had we started").',
-        tags: ['narrative_tenses', 'inversion', `unit_${unitNumber}`],
-      },
-      {
-        prompt: 'The streets were shining under the streetlights because it ___ heavily all evening.',
-        options: ['rained', 'was raining', 'had been raining', 'used to rain'],
-        correctLetter: 'C',
-        hint: 'Look at the visible past result ("the streets were shining") caused by a recent longer past activity.',
-        explanation: 'Past perfect continuous ("had been raining") explains a visible past result caused by an earlier ongoing action.',
-        tags: ['narrative_tenses', 'past_perfect_continuous', `unit_${unitNumber}`],
-      },
-      {
-        prompt: 'When I opened the meeting room door, everyone stopped talking and ___ at me in silence.',
-        options: ['stared', 'had stared', 'was staring', 'had been staring'],
-        correctLetter: 'A',
-        hint: 'Events happening one after another in a sequence use the same narrative tense.',
-        explanation: 'Past simple ("opened", "stopped", "stared") is used for chronological actions that follow one another in a story.',
-        tags: ['narrative_tenses', 'past_simple', `unit_${unitNumber}`],
-      },
-      {
-        prompt: 'We ___ for less than twenty minutes when the ferry engine suddenly began to make a strange rattling sound.',
-        options: ['sailed', 'were sailing', 'had been sailing', 'have sailed'],
-        correctLetter: 'C',
-        hint: 'Focus on how long the journey had been in progress before the interruption.',
-        explanation: 'Past perfect continuous ("had been sailing") highlights how long an action had been happening up to a past interruption.',
-        tags: ['narrative_tenses', 'past_perfect_continuous', `unit_${unitNumber}`],
-      },
-      {
-        prompt: 'At first, Aye Chan didn’t recognise the caller because she ___ to him since their graduation ceremony five years earlier.',
-        options: ['didn’t speak', 'wasn’t speaking', 'hadn’t spoken', 'hasn’t spoken'],
-        correctLetter: 'C',
-        hint: 'Look at "since their graduation ceremony five years earlier" relative to a past moment.',
-        explanation: 'Past perfect negative ("hadn’t spoken") connects an earlier past point ("graduation") up to the narrative past moment ("didn’t recognise").',
-        tags: ['narrative_tenses', 'past_perfect', `unit_${unitNumber}`],
-      },
-    ];
-
-    const drafts = [];
-    for (let i = 0; i < count; i++) {
-      const qType = questionTypes[i % questionTypes.length] || 'multiple_choice';
-      const base = narrativeBank[i % narrativeBank.length];
-      const setTitle = `${levelId} Unit ${unitNumber} — ${skill} (${topicHint.slice(0, 36)})`;
-      if (qType === 'fill_blank') {
-        const correctAns = base.options[['A', 'B', 'C', 'D'].indexOf(base.correctLetter)] || 'had been waiting';
-        drafts.push({
-          question_id: `${levelId}_U${unitNumber}_AI_${Date.now()}_${i + 1}`,
-          set_title: setTitle,
-          level: levelId,
-          unit: unitNumber,
-          skill,
-          type: 'fill_blank',
-          prompt: base.prompt,
-          question: base.prompt,
-          options: [],
-          acceptedAnswers: [correctAns],
-          accepted_answers: correctAns,
-          points: 1,
-          partialCredit: false,
-          hint: base.hint,
-          explanation: base.explanation,
-          tags: base.tags,
-          difficulty,
-        });
-      } else if (qType === 'true_false') {
-        drafts.push({
-          question_id: `${levelId}_U${unitNumber}_AI_${Date.now()}_${i + 1}`,
-          set_title: setTitle,
-          level: levelId,
-          unit: unitNumber,
-          skill,
-          type: 'true_false',
-          prompt: `In the sentence "${base.prompt.replace('___', base.options[['A', 'B', 'C', 'D'].indexOf(base.correctLetter)])}", the verb form accurately shows the sequence of past events.`,
-          question: `In the sentence "${base.prompt.replace('___', base.options[['A', 'B', 'C', 'D'].indexOf(base.correctLetter)])}", the verb form accurately shows the sequence of past events.`,
-          options: ['TRUE', 'FALSE'],
-          correctBoolean: 'TRUE',
-          correct: 'TRUE',
-          points: 1,
-          partialCredit: false,
-          hint: base.hint,
-          explanation: base.explanation,
-          tags: base.tags,
-          difficulty,
-        });
-      } else {
-        drafts.push({
-          question_id: `${levelId}_U${unitNumber}_AI_${Date.now()}_${i + 1}`,
-          set_title: setTitle,
-          level: levelId,
-          unit: unitNumber,
-          skill,
-          type: 'multiple_choice',
-          prompt: base.prompt,
-          question: base.prompt,
-          options: base.options,
-          option_A: base.options[0],
-          option_B: base.options[1],
-          option_C: base.options[2],
-          option_D: base.options[3],
-          correctLetter: base.correctLetter,
-          correct: base.correctLetter,
-          points: 1,
-          partialCredit: false,
-          hint: base.hint,
-          explanation: base.explanation,
-          tags: base.tags,
-          difficulty,
-        });
-      }
-    }
-    return drafts;
-  }
-
   /**
    * Phase 2 & 5B: Server-side Gemini "Draft feedback & suggested rubric score"
    * for Short Answer, Writing, and Speaking submissions.
@@ -361,8 +274,6 @@ async function startServer() {
           ];
 
     try {
-      const ai = getGeminiClient();
-
       const prompt = [
         `Student: ${body.studentName || 'Student'} (CEFR Level: ${body.levelId || 'B2'})`,
         `Task: ${body.title || body.assignmentTitle || body.assessmentType || 'Student Submission'}`,
@@ -372,54 +283,47 @@ async function startServer() {
         textToMark.slice(0, 6000),
       ].join('\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are an encouraging CELTA & TESOL certified English teacher assistant at Heinfinity English in Myanmar. Draft concise, warm, constructive feedback in clear British/International English tailored to the CEFR level. Provide: (1) a 2-3 sentence overall feedback paragraph, (2) structured highlights: goodPoint, fix (with corrected example), and nextStep, and (3) fair suggested scores matching each rubric key. Return valid JSON only.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              draftFeedback: {
-                type: Type.STRING,
-                description: 'Warm, constructive feedback paragraph for the teacher to edit and approve.',
-              },
-              highlights: {
-                type: Type.OBJECT,
-                properties: {
-                  goodPoint: { type: Type.STRING },
-                  fix: { type: Type.STRING },
-                  nextStep: { type: Type.STRING },
-                },
-                required: ['goodPoint', 'fix', 'nextStep'],
-              },
-              suggestedScoresList: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    key: { type: Type.STRING },
-                    criterion: { type: Type.STRING },
-                    score: { type: Type.NUMBER },
-                    reason: { type: Type.STRING },
-                  },
-                  required: ['key', 'criterion', 'score', 'reason'],
-                },
-              },
-            },
-            required: ['draftFeedback', 'highlights', 'suggestedScoresList'],
-          },
-        },
-      });
-
-      const rawText = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(rawText) as {
+      const parsed = await runGeminiJsonInteraction<{
         draftFeedback?: string;
         highlights?: { goodPoint: string; fix: string; nextStep: string };
         suggestedScoresList?: { key: string; criterion: string; score: number; reason: string }[];
-      };
+      }>({
+        input: prompt,
+        systemInstruction:
+          'You are an encouraging CELTA & TESOL certified English teacher assistant at Heinfinity English in Myanmar. Draft concise, warm, constructive feedback in clear British/International English tailored to the CEFR level. Provide: (1) a 2-3 sentence overall feedback paragraph, (2) structured highlights: goodPoint, fix (with corrected example), and nextStep, and (3) fair suggested scores matching each rubric key. Return valid JSON only.',
+        schema: {
+          type: 'object',
+          properties: {
+            draftFeedback: {
+              type: 'string',
+              description: 'Warm, constructive feedback paragraph for the teacher to edit and approve.',
+            },
+            highlights: {
+              type: 'object',
+              properties: {
+                goodPoint: { type: 'string' },
+                fix: { type: 'string' },
+                nextStep: { type: 'string' },
+              },
+              required: ['goodPoint', 'fix', 'nextStep'],
+            },
+            suggestedScoresList: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  key: { type: 'string' },
+                  criterion: { type: 'string' },
+                  score: { type: 'number' },
+                  reason: { type: 'string' },
+                },
+                required: ['key', 'criterion', 'score', 'reason'],
+              },
+            },
+          },
+          required: ['draftFeedback', 'highlights', 'suggestedScoresList'],
+        },
+      });
 
       const suggestedScoresMap: Record<string, number> = {};
       (parsed.suggestedScoresList || []).forEach((item) => {
@@ -433,32 +337,10 @@ async function startServer() {
         suggestedScoresList: parsed.suggestedScoresList || [],
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to generate draft feedback.';
-      console.warn('Gemini draft-feedback fallback triggered:', message);
-      const wordCount = textToMark.split(/\s+/).filter(Boolean).length;
-      const ratio = wordCount >= 120 ? 0.84 : wordCount >= 60 ? 0.76 : 0.68;
-      const suggestedScoresMap: Record<string, number> = {};
-      const suggestedScoresList = criteriaList.map((c) => {
-        const score = Math.max(1, Math.min(c.maxPoints, Math.round(c.maxPoints * ratio)));
-        suggestedScoresMap[c.key] = score;
-        return {
-          key: c.key,
-          criterion: c.label,
-          score,
-          reason: `Consistent ${body.levelId || 'B2'} performance across ${c.label.toLowerCase()}.`,
-        };
-      });
-      const highlights = {
-        goodPoint: `Clear communicative intent and relevant ideas for the ${body.levelId || 'B2'} task (${wordCount} words).`,
-        fix: 'Check narrative tense consistency and linking phrases between supporting sentences.',
-        nextStep: 'Include 2–3 more precise B2 collocations and review punctuation before submitting.',
-      };
-      res.json({
-        draftFeedback: `${highlights.goodPoint} ${highlights.fix} ${highlights.nextStep}`,
-        highlights,
-        suggestedScores: suggestedScoresMap,
-        suggestedScoresList,
-        aiUnavailableNotice: AI_UNAVAILABLE_MESSAGE,
+      const rawMessage = error instanceof Error ? error.message : 'Failed to generate draft feedback.';
+      console.error('Gemini draft-feedback error:', rawMessage);
+      res.status(getHttpStatusForError(rawMessage)).json({
+        error: formatGeminiErrorMessage(rawMessage),
       });
     }
   });
@@ -521,8 +403,6 @@ async function startServer() {
         : ['multiple_choice'];
 
     try {
-      const ai = getGeminiClient();
-
       const instructionLines = [
         `Target CEFR Level: ${levelId} (Unit ${unitNumber}, Skill: ${skill}, Difficulty: ${difficulty}).`,
         `Action: ${action}.`,
@@ -536,10 +416,10 @@ async function startServer() {
         '',
         'Return strict JSON where each item aligns with the Heinfinity import column structure:',
         '- type: one of the allowed question types',
-        '- prompt (and question): the question stem',
-        '- options (and option_A..option_D): 4 clear options for multiple_choice',
-        '- correctLetter (and correct): "A" | "B" | "C" | "D" for multiple_choice',
-        '- acceptedAnswers (and accepted_answers): array of valid answers for fill_blank/word_formation/error_correction',
+        '- prompt: the question stem',
+        '- options: 4 clear options for multiple_choice',
+        '- correctLetter: "A" | "B" | "C" | "D" for multiple_choice',
+        '- acceptedAnswers: array of valid answers for fill_blank/word_formation/error_correction',
         '- points: number (usually 1)',
         '- hint: short helpful hint',
         '- explanation: clear grammatical or lexical explanation',
@@ -547,97 +427,84 @@ async function startServer() {
         '- difficulty: "easy" | "medium" | "hard"',
       ].filter(Boolean);
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: instructionLines.join('\n'),
-        config: {
-          systemInstruction:
-            'You are an experienced British/International English (CELTA/TESOL) item writer assisting Teacher Hein at Heinfinity English (Myanmar). Write clear, natural, level-appropriate DRAFT questions with unambiguous answer keys, plausible distractors, short helpful explanations, hints, and concise grammar/vocabulary tags. Never include culturally insensitive content. Return valid JSON only.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              drafts: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    type: { type: Type.STRING },
-                    prompt: { type: Type.STRING },
-                    options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    correctLetter: { type: Type.STRING },
-                    correctLetters: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    correctBoolean: { type: Type.STRING },
-                    acceptedAnswers: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    baseWord: { type: Type.STRING },
-                    wrongSegment: { type: Type.STRING },
-                    orderItems: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    pairs: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          left: { type: Type.STRING },
-                          right: { type: Type.STRING },
-                        },
-                        required: ['left', 'right'],
+      const parsed = await runGeminiJsonInteraction<{
+        drafts?: Record<string, unknown>[];
+      }>({
+        input: instructionLines.join('\n'),
+        systemInstruction:
+          'You are an experienced British/International English (CELTA/TESOL) item writer assisting Teacher Hein at Heinfinity English (Myanmar). Write clear, natural, level-appropriate DRAFT questions with unambiguous answer keys, plausible distractors, short helpful explanations, hints, and concise grammar/vocabulary tags. Never include culturally insensitive content. Return valid JSON only.',
+        schema: {
+          type: 'object',
+          properties: {
+            drafts: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  type: { type: 'string' },
+                  prompt: { type: 'string' },
+                  options: { type: 'array', items: { type: 'string' } },
+                  correctLetter: { type: 'string' },
+                  correctLetters: { type: 'array', items: { type: 'string' } },
+                  correctBoolean: { type: 'string' },
+                  acceptedAnswers: { type: 'array', items: { type: 'string' } },
+                  baseWord: { type: 'string' },
+                  wrongSegment: { type: 'string' },
+                  orderItems: { type: 'array', items: { type: 'string' } },
+                  pairs: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        left: { type: 'string' },
+                        right: { type: 'string' },
                       },
+                      required: ['left', 'right'],
                     },
-                    categories: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    categoriseItems: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          item: { type: Type.STRING },
-                          category: { type: Type.STRING },
-                        },
-                        required: ['item', 'category'],
-                      },
-                    },
-                    dropdownGaps: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                          correct: { type: Type.STRING },
-                        },
-                        required: ['options', 'correct'],
-                      },
-                    },
-                    passageText: { type: Type.STRING },
-                    wordLimit: { type: Type.STRING },
-                    points: { type: Type.NUMBER },
-                    partialCredit: { type: Type.BOOLEAN },
-                    hint: { type: Type.STRING },
-                    explanation: { type: Type.STRING },
-                    tags: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    difficulty: { type: Type.STRING },
                   },
-                  required: ['type', 'prompt', 'points', 'explanation'],
+                  categories: { type: 'array', items: { type: 'string' } },
+                  categoriseItems: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        item: { type: 'string' },
+                        category: { type: 'string' },
+                      },
+                      required: ['item', 'category'],
+                    },
+                  },
+                  dropdownGaps: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        options: { type: 'array', items: { type: 'string' } },
+                        correct: { type: 'string' },
+                      },
+                      required: ['options', 'correct'],
+                    },
+                  },
+                  passageText: { type: 'string' },
+                  wordLimit: { type: 'string' },
+                  points: { type: 'number' },
+                  partialCredit: { type: 'boolean' },
+                  hint: { type: 'string' },
+                  explanation: { type: 'string' },
+                  tags: { type: 'array', items: { type: 'string' } },
+                  difficulty: { type: 'string' },
                 },
+                required: ['type', 'prompt', 'points', 'explanation'],
               },
             },
-            required: ['drafts'],
           },
+          required: ['drafts'],
         },
       });
 
-      const rawText = (response.text ?? '{"drafts":[]}').trim();
-      let parsed: { drafts?: Record<string, unknown>[] };
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        res.status(422).json({
-          error: 'AI returned invalid JSON structure. Please try generating again.',
-        });
-        return;
-      }
-
       if (!Array.isArray(parsed.drafts) || parsed.drafts.length === 0) {
         res.status(422).json({
-          error: 'AI returned an empty or invalid drafts array.',
+          error: 'AI returned an empty or invalid drafts array. Please try generating again.',
         });
         return;
       }
@@ -675,21 +542,10 @@ async function startServer() {
 
       res.json({ drafts: normalizedDrafts, questions: normalizedDrafts });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to draft questions.';
-      console.warn('Gemini draft-questions fallback triggered:', message);
-      const fallbackDrafts = buildFallbackQuestionDrafts({
-        levelId,
-        unitNumber,
-        skill,
-        questionTypes: allowedTypes,
-        count: safeCount,
-        difficulty,
-        sourceText: sourceContent,
-      });
-      res.json({
-        drafts: fallbackDrafts,
-        questions: fallbackDrafts,
-        aiUnavailableNotice: AI_UNAVAILABLE_MESSAGE,
+      const rawMessage = error instanceof Error ? error.message : 'Failed to draft questions.';
+      console.error('Gemini draft-questions error:', rawMessage);
+      res.status(getHttpStatusForError(rawMessage)).json({
+        error: formatGeminiErrorMessage(rawMessage),
       });
     }
   });
@@ -714,8 +570,6 @@ async function startServer() {
     }
 
     try {
-      const ai = getGeminiClient();
-
       const prompt = [
         `Target CEFR level: ${levelId}`,
         'Audit each question below for: (1) two possible correct answers, (2) unclear wording, (3) wrong answer key, (4) CEFR level too high or too low, (5) repeated or implausible distractors.',
@@ -724,42 +578,38 @@ async function startServer() {
         JSON.stringify(questions.slice(0, 20)),
       ].join('\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are a meticulous Cambridge CELTA exam quality reviewer. Inspect each question objectively and return valid JSON suggestions for Teacher Hein to accept or ignore.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              findings: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    questionIndex: { type: Type.NUMBER },
-                    questionId: { type: Type.STRING },
-                    status: { type: Type.STRING },
-                    category: { type: Type.STRING },
-                    issue: { type: Type.STRING },
-                    suggestedFix: { type: Type.STRING },
-                    patchedPrompt: { type: Type.STRING },
-                    patchedExplanation: { type: Type.STRING },
-                    patchedCorrectLetter: { type: Type.STRING },
-                  },
-                  required: ['questionId', 'status', 'category', 'issue', 'suggestedFix'],
+      const parsed = await runGeminiJsonInteraction<{
+        findings?: Record<string, unknown>[];
+      }>({
+        input: prompt,
+        systemInstruction:
+          'You are a meticulous Cambridge CELTA exam quality reviewer. Inspect each question objectively and return valid JSON suggestions for Teacher Hein to accept or ignore.',
+        schema: {
+          type: 'object',
+          properties: {
+            findings: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  questionIndex: { type: 'number' },
+                  questionId: { type: 'string' },
+                  status: { type: 'string' },
+                  category: { type: 'string' },
+                  issue: { type: 'string' },
+                  suggestedFix: { type: 'string' },
+                  patchedPrompt: { type: 'string' },
+                  patchedExplanation: { type: 'string' },
+                  patchedCorrectLetter: { type: 'string' },
                 },
+                required: ['questionId', 'status', 'category', 'issue', 'suggestedFix'],
               },
             },
-            required: ['findings'],
           },
+          required: ['findings'],
         },
       });
 
-      const rawText = (response.text ?? '{"findings":[]}').trim();
-      const parsed = JSON.parse(rawText);
       const rawFindings: Record<string, unknown>[] = Array.isArray(parsed.findings) ? parsed.findings : [];
       const normalized = rawFindings.map((f, idx) => {
         const qId = String(f.questionId || questions[idx]?.id || `q_${idx}`);
@@ -788,68 +638,10 @@ async function startServer() {
       });
       res.json({ findings: normalized });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Quality check failed.';
-      console.warn('Gemini quality-check fallback triggered:', message);
-      const fallbackFindings = questions.slice(0, 20).map((q, idx) => {
-        const qId = String(q.id || `q_${idx}`);
-        const promptText = String(q.prompt || q.question || '').trim();
-        const explanationText = String(q.explanation || '').trim();
-        const opts = Array.isArray(q.options) ? q.options.map(String) : [];
-        const uniqueOpts = new Set(opts.map((o) => o.toLowerCase().trim()));
-
-        if (opts.length >= 2 && uniqueOpts.size < opts.length) {
-          return {
-            questionId: qId,
-            questionIndex: idx,
-            status: 'error',
-            severity: 'error',
-            category: 'two_possible_answers',
-            issueType: 'Two possible answers / duplicate distractor',
-            issue: 'Two options have identical or near-identical wording, creating two possible answers.',
-            explanation: 'Two options have identical or near-identical wording, creating two possible answers.',
-            suggestedFix: 'Replace the duplicate distractor with a distinct B2 grammatical form.',
-            patchedPrompt: promptText,
-            patchedExplanation: explanationText || `Verified ${levelId} answer key and distinct distractors.`,
-          };
-        }
-
-        if (!explanationText || explanationText.length < 15) {
-          return {
-            questionId: qId,
-            questionIndex: idx,
-            status: 'warning',
-            severity: 'warning',
-            category: 'unclear_wording',
-            issueType: 'Add clearer explanation & context cue',
-            issue: `Explanation is brief for ${levelId}; adding a clearer grammatical rationale helps students during review.`,
-            explanation: `Explanation is brief for ${levelId}; adding a clearer grammatical rationale helps students during review.`,
-            suggestedFix: `Expand the explanation to clarify why the key fits ${levelId} context and why distractors do not.`,
-            patchedPrompt: promptText.endsWith('.') || promptText.endsWith('?') ? promptText : `${promptText}.`,
-            patchedExplanation:
-              explanationText
-                ? `${explanationText} (CEFR ${levelId}: notice the time marker and clause relationship in the stem.)`
-                : `CEFR ${levelId} target point: check the time reference and grammatical form required by the context.`,
-          };
-        }
-
-        return {
-          questionId: qId,
-          questionIndex: idx,
-          status: 'warning',
-          severity: 'info',
-          category: 'level_check',
-          issueType: `CEFR ${levelId} distractor & stem polish`,
-          issue: `Stem and key match ${levelId}; explanation can explicitly name the contrast with the closest distractor.`,
-          explanation: `Stem and key match ${levelId}; explanation can explicitly name the contrast with the closest distractor.`,
-          suggestedFix: 'Append a brief note contrasting the correct key with the main distractor.',
-          patchedPrompt: promptText,
-          patchedExplanation: `${explanationText} [Verified for CEFR ${levelId}]`,
-        };
-      });
-
-      res.json({
-        findings: fallbackFindings,
-        aiUnavailableNotice: AI_UNAVAILABLE_MESSAGE,
+      const rawMessage = error instanceof Error ? error.message : 'Quality check failed.';
+      console.error('Gemini quality-check error:', rawMessage);
+      res.status(getHttpStatusForError(rawMessage)).json({
+        error: formatGeminiErrorMessage(rawMessage),
       });
     }
   });
@@ -884,7 +676,6 @@ async function startServer() {
     }
 
     try {
-      const ai = getGeminiClient();
       const criteriaSummary =
         Array.isArray(rubricCriteria) && rubricCriteria.length > 0
           ? rubricCriteria.map((c) => `${c.label || c.key} (/${c.maxPoints ?? 5})`).join(', ')
@@ -904,62 +695,44 @@ async function startServer() {
         .filter(Boolean)
         .join('\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are a careful CELTA/TESOL assessment assistant for Teacher Hein at Heinfinity English. For Writing, provide a gentle, non-accusatory originality/style note (e.g. whether vocabulary/syntax looks consistent with the target CEFR level or unusually formulaic/copied — explicitly a suggestion only for the teacher to verify). For both Writing and Speaking, suggest a fair draft total score, criterion breakdown, and 3 concise feedback points (strength, area to fix, next step) in clear British/International English. Return valid JSON only.',
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              originalitySignal: {
-                type: Type.STRING,
-                description: 'Low concern | Check style consistency | Possible memorised/copied phrases (suggestion only)',
-              },
-              originalityNote: { type: Type.STRING },
-              suggestedScore: { type: Type.NUMBER },
-              maxScore: { type: Type.NUMBER },
-              draftFeedback: { type: Type.STRING },
-              strength: { type: Type.STRING },
-              fix: { type: Type.STRING },
-              nextStep: { type: Type.STRING },
+      const parsed = await runGeminiJsonInteraction<Record<string, unknown>>({
+        input: prompt,
+        systemInstruction:
+          'You are a careful CELTA/TESOL assessment assistant for Teacher Hein at Heinfinity English. For Writing, provide a gentle, non-accusatory originality/style note (e.g. whether vocabulary/syntax looks consistent with the target CEFR level or unusually formulaic/copied — explicitly a suggestion only for the teacher to verify). For both Writing and Speaking, suggest a fair draft total score, criterion breakdown, and 3 concise feedback points (strength, area to fix, next step) in clear British/International English. Return valid JSON only.',
+        schema: {
+          type: 'object',
+          properties: {
+            originalitySignal: {
+              type: 'string',
+              description: 'Low concern | Check style consistency | Possible memorised/copied phrases (suggestion only)',
             },
-            required: [
-              'originalitySignal',
-              'originalityNote',
-              'suggestedScore',
-              'maxScore',
-              'draftFeedback',
-              'strength',
-              'fix',
-              'nextStep',
-            ],
+            originalityNote: { type: 'string' },
+            suggestedScore: { type: 'number' },
+            maxScore: { type: 'number' },
+            draftFeedback: { type: 'string' },
+            strength: { type: 'string' },
+            fix: { type: 'string' },
+            nextStep: { type: 'string' },
           },
+          required: [
+            'originalitySignal',
+            'originalityNote',
+            'suggestedScore',
+            'maxScore',
+            'draftFeedback',
+            'strength',
+            'fix',
+            'nextStep',
+          ],
         },
       });
 
-      const rawText = (response.text ?? '{}').trim();
-      res.json(JSON.parse(rawText));
+      res.json(parsed);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'AI draft check failed.';
-      console.warn('Gemini writing-speaking-check fallback triggered:', message);
-      const maxScore =
-        Array.isArray(rubricCriteria) && rubricCriteria.length > 0
-          ? rubricCriteria.reduce((acc, c) => acc + (c.maxPoints ?? 5), 0)
-          : 20;
-      const suggestedScore = Math.round(maxScore * 0.78);
-      res.json({
-        originalitySignal: 'Low concern',
-        originalityNote: `Vocabulary and clause structure appear consistent with ${levelId} learner production (teacher advisory only).`,
-        suggestedScore,
-        maxScore,
-        draftFeedback: `Good ${levelId} response addressing the prompt with clear examples. Review tense shifts and discourse markers to reach the top band.`,
-        strength: `Addresses the ${skill.toLowerCase()} task clearly with appropriate ${levelId} vocabulary.`,
-        fix: 'Tighten agreement and complex sentence linking in the middle section.',
-        nextStep: 'Use 2–3 varied cohesive devices (e.g. "Furthermore", "Having considered") in your next draft.',
-        aiUnavailableNotice: AI_UNAVAILABLE_MESSAGE,
+      const rawMessage = error instanceof Error ? error.message : 'AI draft check failed.';
+      console.error('Gemini writing-speaking-check error:', rawMessage);
+      res.status(getHttpStatusForError(rawMessage)).json({
+        error: formatGeminiErrorMessage(rawMessage),
       });
     }
   });

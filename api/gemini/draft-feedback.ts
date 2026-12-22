@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 
 interface ApiRequest {
   method?: string;
@@ -10,9 +10,6 @@ interface ApiResponse {
   status: (code: number) => ApiResponse;
   json: (body: unknown) => void;
 }
-
-const AI_UNAVAILABLE_MESSAGE =
-  'AI is not available right now — you can still create questions by hand';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -27,6 +24,81 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function getHttpStatusForError(message: string): number {
+  if (message.includes('GEMINI_API_KEY is not configured')) return 503;
+  if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID')) return 403;
+  if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) return 429;
+  if (message.includes('UNAVAILABLE') || message.includes('503')) return 503;
+  if (message.includes('NOT_FOUND')) return 404;
+  return 500;
+}
+
+function formatGeminiErrorMessage(rawMessage: string): string {
+  if (rawMessage.includes('GEMINI_API_KEY is not configured')) {
+    return 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets (or Vercel Environment Variables).';
+  }
+  if (rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')) {
+    return 'Gemini API key was rejected (invalid or missing permission). Please verify GEMINI_API_KEY in Settings > Secrets.';
+  }
+  if (rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')) {
+    return 'Gemini API quota limit reached right now. Please try again shortly or check your API key quota in Settings > Secrets.';
+  }
+  if (rawMessage.includes('UNAVAILABLE') || rawMessage.includes('503')) {
+    return 'Gemini AI is temporarily busy. Please try again in a few seconds.';
+  }
+  return rawMessage || 'Failed to generate draft feedback.';
+}
+
+async function runGeminiJsonInteraction<T>(params: {
+  input: string;
+  systemInstruction: string;
+  schema: Record<string, unknown>;
+}): Promise<T> {
+  const ai = getGeminiClient();
+  const attempts: Array<{ model: string; thinkingLevel: 'low' | 'minimal'; delayMs: number }> = [
+    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 0 },
+    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 600 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', delayMs: 0 },
+  ];
+
+  let lastError: unknown = null;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
+    }
+    try {
+      const interaction = await ai.interactions.create({
+        model: attempt.model,
+        input: params.input,
+        system_instruction: params.systemInstruction,
+        generation_config: { thinking_level: attempt.thinkingLevel },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: params.schema,
+        },
+        store: false,
+      });
+      const rawText = (interaction.output_text ?? '').trim();
+      if (!rawText) {
+        throw new Error(`Model ${attempt.model} returned an empty response.`);
+      }
+      return JSON.parse(rawText) as T;
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        msg.includes('GEMINI_API_KEY is not configured') ||
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('API_KEY_INVALID')
+      ) {
+        throw err;
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Gemini request failed.');
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -71,7 +143,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         ];
 
   try {
-    const ai = getGeminiClient();
     const prompt = [
       `Student: ${body.studentName || 'Student'} (CEFR Level: ${body.levelId || 'B2'})`,
       `Task: ${body.title || body.assignmentTitle || body.assessmentType || 'Student Submission'}`,
@@ -81,51 +152,44 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       textToMark.slice(0, 6000),
     ].join('\n');
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        systemInstruction:
-          'You are an encouraging CELTA & TESOL certified English teacher assistant at Heinfinity English in Myanmar. Draft concise, warm, constructive feedback in clear British/International English tailored to the CEFR level. Provide: (1) a 2-3 sentence overall feedback paragraph, (2) structured highlights: goodPoint, fix (with corrected example), and nextStep, and (3) fair suggested scores matching each rubric key. Return valid JSON only.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            draftFeedback: { type: Type.STRING },
-            highlights: {
-              type: Type.OBJECT,
-              properties: {
-                goodPoint: { type: Type.STRING },
-                fix: { type: Type.STRING },
-                nextStep: { type: Type.STRING },
-              },
-              required: ['goodPoint', 'fix', 'nextStep'],
-            },
-            suggestedScoresList: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  key: { type: Type.STRING },
-                  criterion: { type: Type.STRING },
-                  score: { type: Type.NUMBER },
-                  reason: { type: Type.STRING },
-                },
-                required: ['key', 'criterion', 'score', 'reason'],
-              },
-            },
-          },
-          required: ['draftFeedback', 'highlights', 'suggestedScoresList'],
-        },
-      },
-    });
-
-    const rawText = (response.text ?? '{}').trim();
-    const parsed = JSON.parse(rawText) as {
+    const parsed = await runGeminiJsonInteraction<{
       draftFeedback?: string;
       highlights?: { goodPoint: string; fix: string; nextStep: string };
       suggestedScoresList?: { key: string; criterion: string; score: number; reason: string }[];
-    };
+    }>({
+      input: prompt,
+      systemInstruction:
+        'You are an encouraging CELTA & TESOL certified English teacher assistant at Heinfinity English in Myanmar. Draft concise, warm, constructive feedback in clear British/International English tailored to the CEFR level. Provide: (1) a 2-3 sentence overall feedback paragraph, (2) structured highlights: goodPoint, fix (with corrected example), and nextStep, and (3) fair suggested scores matching each rubric key. Return valid JSON only.',
+      schema: {
+        type: 'object',
+        properties: {
+          draftFeedback: { type: 'string' },
+          highlights: {
+            type: 'object',
+            properties: {
+              goodPoint: { type: 'string' },
+              fix: { type: 'string' },
+              nextStep: { type: 'string' },
+            },
+            required: ['goodPoint', 'fix', 'nextStep'],
+          },
+          suggestedScoresList: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                key: { type: 'string' },
+                criterion: { type: 'string' },
+                score: { type: 'number' },
+                reason: { type: 'string' },
+              },
+              required: ['key', 'criterion', 'score', 'reason'],
+            },
+          },
+        },
+        required: ['draftFeedback', 'highlights', 'suggestedScoresList'],
+      },
+    });
 
     const suggestedScoresMap: Record<string, number> = {};
     (parsed.suggestedScoresList || []).forEach((item) => {
@@ -139,32 +203,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       suggestedScoresList: parsed.suggestedScoresList || [],
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to generate draft feedback.';
-    console.warn('Gemini draft-feedback fallback triggered:', message);
-    const wordCount = textToMark.split(/\s+/).filter(Boolean).length;
-    const ratio = wordCount >= 120 ? 0.84 : wordCount >= 60 ? 0.76 : 0.68;
-    const suggestedScoresMap: Record<string, number> = {};
-    const suggestedScoresList = criteriaList.map((c) => {
-      const score = Math.max(1, Math.min(c.maxPoints, Math.round(c.maxPoints * ratio)));
-      suggestedScoresMap[c.key] = score;
-      return {
-        key: c.key,
-        criterion: c.label,
-        score,
-        reason: `Consistent ${body.levelId || 'B2'} performance across ${c.label.toLowerCase()}.`,
-      };
-    });
-    const highlights = {
-      goodPoint: `Clear communicative intent and relevant ideas for the ${body.levelId || 'B2'} task (${wordCount} words).`,
-      fix: 'Check narrative tense consistency and linking phrases between supporting sentences.',
-      nextStep: 'Include 2–3 more precise B2 collocations and review punctuation before submitting.',
-    };
-    res.status(200).json({
-      draftFeedback: `${highlights.goodPoint} ${highlights.fix} ${highlights.nextStep}`,
-      highlights,
-      suggestedScores: suggestedScoresMap,
-      suggestedScoresList,
-      aiUnavailableNotice: AI_UNAVAILABLE_MESSAGE,
+    const rawMessage = error instanceof Error ? error.message : 'Failed to generate draft feedback.';
+    console.error('Gemini draft-feedback error:', rawMessage);
+    res.status(getHttpStatusForError(rawMessage)).json({
+      error: formatGeminiErrorMessage(rawMessage),
     });
   }
 }

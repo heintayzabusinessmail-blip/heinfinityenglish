@@ -228,8 +228,12 @@ export const SkillAssessmentEditor: React.FC<SkillAssessmentEditorProps> = ({
         data.aiUnavailableNotice ||
           `Drafted ${drafted.length} questions for review. Edit and approve before publishing to students.`
       );
-    } catch {
-      setAiMessage('AI is not available right now — you can still create questions by hand.');
+    } catch (err) {
+      setAiMessage(
+        err instanceof Error && err.message
+          ? err.message
+          : 'AI is not available right now — you can still create questions by hand.'
+      );
     } finally {
       setAiBusy(false);
     }
@@ -263,8 +267,12 @@ export const SkillAssessmentEditor: React.FC<SkillAssessmentEditorProps> = ({
       if (data.aiUnavailableNotice) {
         setAiMessage(data.aiUnavailableNotice);
       }
-    } catch {
-      setAiMessage('AI is not available right now — you can still mark and review by hand.');
+    } catch (err) {
+      setAiMessage(
+        err instanceof Error && err.message
+          ? err.message
+          : 'AI is not available right now — you can still mark and review by hand.'
+      );
     } finally {
       setAiBusy(false);
     }

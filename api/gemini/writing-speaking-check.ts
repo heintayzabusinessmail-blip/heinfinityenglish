@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 
 interface ApiRequest {
   method?: string;
@@ -10,9 +10,6 @@ interface ApiResponse {
   status: (code: number) => ApiResponse;
   json: (body: unknown) => void;
 }
-
-const AI_UNAVAILABLE_MESSAGE =
-  'AI is not available right now — you can still create questions by hand';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -27,6 +24,81 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function getHttpStatusForError(message: string): number {
+  if (message.includes('GEMINI_API_KEY is not configured')) return 503;
+  if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID')) return 403;
+  if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) return 429;
+  if (message.includes('UNAVAILABLE') || message.includes('503')) return 503;
+  if (message.includes('NOT_FOUND')) return 404;
+  return 500;
+}
+
+function formatGeminiErrorMessage(rawMessage: string): string {
+  if (rawMessage.includes('GEMINI_API_KEY is not configured')) {
+    return 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets (or Vercel Environment Variables).';
+  }
+  if (rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')) {
+    return 'Gemini API key was rejected (invalid or missing permission). Please verify GEMINI_API_KEY in Settings > Secrets.';
+  }
+  if (rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')) {
+    return 'Gemini API quota limit reached right now. Please try again shortly or check your API key quota in Settings > Secrets.';
+  }
+  if (rawMessage.includes('UNAVAILABLE') || rawMessage.includes('503')) {
+    return 'Gemini AI is temporarily busy. Please try again in a few seconds.';
+  }
+  return rawMessage || 'AI draft check failed.';
+}
+
+async function runGeminiJsonInteraction<T>(params: {
+  input: string;
+  systemInstruction: string;
+  schema: Record<string, unknown>;
+}): Promise<T> {
+  const ai = getGeminiClient();
+  const attempts: Array<{ model: string; thinkingLevel: 'low' | 'minimal'; delayMs: number }> = [
+    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 0 },
+    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 600 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', delayMs: 0 },
+  ];
+
+  let lastError: unknown = null;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
+    }
+    try {
+      const interaction = await ai.interactions.create({
+        model: attempt.model,
+        input: params.input,
+        system_instruction: params.systemInstruction,
+        generation_config: { thinking_level: attempt.thinkingLevel },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: params.schema,
+        },
+        store: false,
+      });
+      const rawText = (interaction.output_text ?? '').trim();
+      if (!rawText) {
+        throw new Error(`Model ${attempt.model} returned an empty response.`);
+      }
+      return JSON.parse(rawText) as T;
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        msg.includes('GEMINI_API_KEY is not configured') ||
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('API_KEY_INVALID')
+      ) {
+        throw err;
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Gemini request failed.');
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -60,7 +132,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   try {
-    const ai = getGeminiClient();
     const criteriaSummary =
       rubricCriteria.length > 0
         ? rubricCriteria.map((c) => `${c.label || c.key} (/${c.maxPoints ?? 5})`).join(', ')
@@ -80,59 +151,41 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       .filter(Boolean)
       .join('\n');
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        systemInstruction:
-          'You are a careful CELTA/TESOL assessment assistant for Teacher Hein at Heinfinity English. For Writing, provide a gentle, non-accusatory originality/style note. For both Writing and Speaking, suggest a fair draft total score, criterion breakdown, and 3 concise feedback points (strength, area to fix, next step) in clear British/International English. Return valid JSON only.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            originalitySignal: { type: Type.STRING },
-            originalityNote: { type: Type.STRING },
-            suggestedScore: { type: Type.NUMBER },
-            maxScore: { type: Type.NUMBER },
-            draftFeedback: { type: Type.STRING },
-            strength: { type: Type.STRING },
-            fix: { type: Type.STRING },
-            nextStep: { type: Type.STRING },
-          },
-          required: [
-            'originalitySignal',
-            'originalityNote',
-            'suggestedScore',
-            'maxScore',
-            'draftFeedback',
-            'strength',
-            'fix',
-            'nextStep',
-          ],
+    const parsed = await runGeminiJsonInteraction<Record<string, unknown>>({
+      input: prompt,
+      systemInstruction:
+        'You are a careful CELTA/TESOL assessment assistant for Teacher Hein at Heinfinity English. For Writing, provide a gentle, non-accusatory originality/style note. For both Writing and Speaking, suggest a fair draft total score, criterion breakdown, and 3 concise feedback points (strength, area to fix, next step) in clear British/International English. Return valid JSON only.',
+      schema: {
+        type: 'object',
+        properties: {
+          originalitySignal: { type: 'string' },
+          originalityNote: { type: 'string' },
+          suggestedScore: { type: 'number' },
+          maxScore: { type: 'number' },
+          draftFeedback: { type: 'string' },
+          strength: { type: 'string' },
+          fix: { type: 'string' },
+          nextStep: { type: 'string' },
         },
+        required: [
+          'originalitySignal',
+          'originalityNote',
+          'suggestedScore',
+          'maxScore',
+          'draftFeedback',
+          'strength',
+          'fix',
+          'nextStep',
+        ],
       },
     });
 
-    const rawText = (response.text ?? '{}').trim();
-    res.status(200).json(JSON.parse(rawText));
+    res.status(200).json(parsed);
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'AI draft check failed.';
-    console.warn('Gemini writing-speaking-check fallback triggered:', message);
-    const maxScore =
-      rubricCriteria.length > 0
-        ? rubricCriteria.reduce((acc, c) => acc + (c.maxPoints ?? 5), 0)
-        : 20;
-    const suggestedScore = Math.round(maxScore * 0.78);
-    res.status(200).json({
-      originalitySignal: 'Low concern',
-      originalityNote: `Vocabulary and clause structure appear consistent with ${levelId} learner production (teacher advisory only).`,
-      suggestedScore,
-      maxScore,
-      draftFeedback: `Good ${levelId} response addressing the prompt with clear examples. Review tense shifts and discourse markers to reach the top band.`,
-      strength: `Addresses the ${skill.toLowerCase()} task clearly with appropriate ${levelId} vocabulary.`,
-      fix: 'Tighten agreement and complex sentence linking in the middle section.',
-      nextStep: 'Use 2–3 varied cohesive devices (e.g. "Furthermore", "Having considered") in your next draft.',
-      aiUnavailableNotice: AI_UNAVAILABLE_MESSAGE,
+    const rawMessage = error instanceof Error ? error.message : 'AI draft check failed.';
+    console.error('Gemini writing-speaking-check error:', rawMessage);
+    res.status(getHttpStatusForError(rawMessage)).json({
+      error: formatGeminiErrorMessage(rawMessage),
     });
   }
 }

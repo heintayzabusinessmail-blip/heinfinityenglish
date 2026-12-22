@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 
 interface ApiRequest {
   method?: string;
@@ -10,9 +10,6 @@ interface ApiResponse {
   status: (code: number) => ApiResponse;
   json: (body: unknown) => void;
 }
-
-const AI_UNAVAILABLE_MESSAGE =
-  'AI is not available right now — you can still create questions by hand';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -29,133 +26,79 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-function buildFallbackQuestionDrafts(params: {
-  levelId: string;
-  unitNumber: number;
-  skill: string;
-  questionTypes: string[];
-  count: number;
-  difficulty: 'easy' | 'medium' | 'hard';
-  sourceText: string;
-}) {
-  const { levelId, unitNumber, skill, questionTypes, count, difficulty, sourceText } = params;
-  const topicHint = sourceText.trim() || 'narrative tenses (past simple, past continuous, past perfect)';
-  const narrativeBank = [
-    {
-      prompt: 'By the time the rescue helicopter finally arrived, the climbers ___ in the snow cave for nearly fourteen hours.',
-      options: ['had been waiting', 'were waiting', 'waited', 'have waited'],
-      correctLetter: 'A',
-      hint: 'Think about an ongoing action that started before another past event and continued up to it.',
-      explanation: 'Past perfect continuous ("had been waiting") emphasises the duration of an activity in progress before a second past action ("arrived").',
-      tags: ['narrative_tenses', 'past_perfect_continuous', `unit_${unitNumber}`],
-    },
-    {
-      prompt: 'While Thura ___ through the night market in Yangon, he suddenly bumped into his former university tutor.',
-      options: ['had walked', 'was walking', 'walked', 'has been walking'],
-      correctLetter: 'B',
-      hint: 'Which tense sets the background scene interrupted by a sudden past event?',
-      explanation: 'Past continuous ("was walking") describes a longer background action in progress when a shorter action ("bumped") interrupted it.',
-      tags: ['narrative_tenses', 'past_continuous', `unit_${unitNumber}`],
-    },
-    {
-      prompt: 'She couldn’t board the flight to Bangkok because she ___ her passport at the hotel reception desk.',
-      options: ['left', 'was leaving', 'had left', 'has left'],
-      correctLetter: 'C',
-      hint: 'Leaving the passport happened BEFORE she tried to board the flight.',
-      explanation: 'Past perfect ("had left") shows an action completed before another past point in time ("couldn’t board").',
-      tags: ['narrative_tenses', 'past_perfect', `unit_${unitNumber}`],
-    },
-    {
-      prompt: 'No sooner ___ the presentation than the projector screen went completely blank.',
-      options: ['did we start', 'we had started', 'had we started', 'were we starting'],
-      correctLetter: 'C',
-      hint: 'After "No sooner" at the start of a sentence, use past perfect inversion.',
-      explanation: 'Formal narrative inversion after "No sooner ... than" uses "had + subject + past participle" ("had we started").',
-      tags: ['narrative_tenses', 'inversion', `unit_${unitNumber}`],
-    },
-    {
-      prompt: 'The streets were shining under the streetlights because it ___ heavily all evening.',
-      options: ['rained', 'was raining', 'had been raining', 'used to rain'],
-      correctLetter: 'C',
-      hint: 'Look at the visible past result ("the streets were shining") caused by a recent longer past activity.',
-      explanation: 'Past perfect continuous ("had been raining") explains a visible past result caused by an earlier ongoing action.',
-      tags: ['narrative_tenses', 'past_perfect_continuous', `unit_${unitNumber}`],
-    },
+function getHttpStatusForError(message: string): number {
+  if (message.includes('GEMINI_API_KEY is not configured')) return 503;
+  if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID')) return 403;
+  if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) return 429;
+  if (message.includes('UNAVAILABLE') || message.includes('503')) return 503;
+  if (message.includes('NOT_FOUND')) return 404;
+  return 500;
+}
+
+function formatGeminiErrorMessage(rawMessage: string): string {
+  if (rawMessage.includes('GEMINI_API_KEY is not configured')) {
+    return 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets (or Vercel Environment Variables).';
+  }
+  if (rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')) {
+    return 'Gemini API key was rejected (invalid or missing permission). Please verify GEMINI_API_KEY in Settings > Secrets.';
+  }
+  if (rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')) {
+    return 'Gemini API quota limit reached right now. Please try again shortly or check your API key quota in Settings > Secrets.';
+  }
+  if (rawMessage.includes('UNAVAILABLE') || rawMessage.includes('503')) {
+    return 'Gemini AI is temporarily busy. Please try again in a few seconds.';
+  }
+  return rawMessage || 'Failed to draft questions.';
+}
+
+async function runGeminiJsonInteraction<T>(params: {
+  input: string;
+  systemInstruction: string;
+  schema: Record<string, unknown>;
+}): Promise<T> {
+  const ai = getGeminiClient();
+  const attempts: Array<{ model: string; thinkingLevel: 'low' | 'minimal'; delayMs: number }> = [
+    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 0 },
+    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 600 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', delayMs: 0 },
   ];
 
-  const drafts = [];
-  for (let i = 0; i < count; i++) {
-    const qType = questionTypes[i % questionTypes.length] || 'multiple_choice';
-    const base = narrativeBank[i % narrativeBank.length];
-    const setTitle = `${levelId} Unit ${unitNumber} — ${skill} (${topicHint.slice(0, 36)})`;
-    if (qType === 'fill_blank') {
-      const correctAns = base.options[['A', 'B', 'C', 'D'].indexOf(base.correctLetter)] || 'had been waiting';
-      drafts.push({
-        question_id: `${levelId}_U${unitNumber}_AI_${Date.now()}_${i + 1}`,
-        set_title: setTitle,
-        level: levelId,
-        unit: unitNumber,
-        skill,
-        type: 'fill_blank',
-        prompt: base.prompt,
-        question: base.prompt,
-        options: [],
-        acceptedAnswers: [correctAns],
-        accepted_answers: correctAns,
-        points: 1,
-        partialCredit: false,
-        hint: base.hint,
-        explanation: base.explanation,
-        tags: base.tags,
-        difficulty,
+  let lastError: unknown = null;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
+    }
+    try {
+      const interaction = await ai.interactions.create({
+        model: attempt.model,
+        input: params.input,
+        system_instruction: params.systemInstruction,
+        generation_config: { thinking_level: attempt.thinkingLevel },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: params.schema,
+        },
+        store: false,
       });
-    } else if (qType === 'true_false') {
-      drafts.push({
-        question_id: `${levelId}_U${unitNumber}_AI_${Date.now()}_${i + 1}`,
-        set_title: setTitle,
-        level: levelId,
-        unit: unitNumber,
-        skill,
-        type: 'true_false',
-        prompt: `In the sentence "${base.prompt.replace('___', base.options[['A', 'B', 'C', 'D'].indexOf(base.correctLetter)])}", the verb form accurately shows the sequence of past events.`,
-        question: `In the sentence "${base.prompt.replace('___', base.options[['A', 'B', 'C', 'D'].indexOf(base.correctLetter)])}", the verb form accurately shows the sequence of past events.`,
-        options: ['TRUE', 'FALSE'],
-        correctBoolean: 'TRUE',
-        correct: 'TRUE',
-        points: 1,
-        partialCredit: false,
-        hint: base.hint,
-        explanation: base.explanation,
-        tags: base.tags,
-        difficulty,
-      });
-    } else {
-      drafts.push({
-        question_id: `${levelId}_U${unitNumber}_AI_${Date.now()}_${i + 1}`,
-        set_title: setTitle,
-        level: levelId,
-        unit: unitNumber,
-        skill,
-        type: 'multiple_choice',
-        prompt: base.prompt,
-        question: base.prompt,
-        options: base.options,
-        option_A: base.options[0],
-        option_B: base.options[1],
-        option_C: base.options[2],
-        option_D: base.options[3],
-        correctLetter: base.correctLetter,
-        correct: base.correctLetter,
-        points: 1,
-        partialCredit: false,
-        hint: base.hint,
-        explanation: base.explanation,
-        tags: base.tags,
-        difficulty,
-      });
+      const rawText = (interaction.output_text ?? '').trim();
+      if (!rawText) {
+        throw new Error(`Model ${attempt.model} returned an empty response.`);
+      }
+      return JSON.parse(rawText) as T;
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        msg.includes('GEMINI_API_KEY is not configured') ||
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('API_KEY_INVALID')
+      ) {
+        throw err;
+      }
     }
   }
-  return drafts;
+  throw lastError instanceof Error ? lastError : new Error('Gemini request failed.');
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -207,7 +150,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       : ['multiple_choice'];
 
   try {
-    const ai = getGeminiClient();
     const instructionLines = [
       `Target CEFR Level: ${levelId} (Unit ${unitNumber}, Skill: ${skill}, Difficulty: ${difficulty}).`,
       `Action: ${action}.`,
@@ -219,49 +161,97 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         ? `Reference question to transform/improve:\n${JSON.stringify(existingQuestion).slice(0, 2500)}`
         : '',
       '',
-      'Return strict JSON where each item aligns with the Heinfinity import column structure.',
+      'Return strict JSON where each item aligns with the Heinfinity import column structure:',
+      '- type: one of the allowed question types',
+      '- prompt: the question stem',
+      '- options: 4 clear options for multiple_choice',
+      '- correctLetter: "A" | "B" | "C" | "D" for multiple_choice',
+      '- acceptedAnswers: array of valid answers for fill_blank/word_formation/error_correction',
+      '- points: number (usually 1)',
+      '- hint: short helpful hint',
+      '- explanation: clear grammatical or lexical explanation',
+      '- tags: array of topic tags',
+      '- difficulty: "easy" | "medium" | "hard"',
     ].filter(Boolean);
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: instructionLines.join('\n'),
-      config: {
-        systemInstruction:
-          'You are an experienced British/International English (CELTA/TESOL) item writer assisting Teacher Hein at Heinfinity English (Myanmar). Write clear, natural, level-appropriate DRAFT questions with unambiguous answer keys, plausible distractors, short helpful explanations, hints, and concise grammar/vocabulary tags. Return valid JSON only.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            drafts: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  type: { type: Type.STRING },
-                  prompt: { type: Type.STRING },
-                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  correctLetter: { type: Type.STRING },
-                  correctBoolean: { type: Type.STRING },
-                  acceptedAnswers: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  points: { type: Type.NUMBER },
-                  hint: { type: Type.STRING },
-                  explanation: { type: Type.STRING },
-                  tags: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  difficulty: { type: Type.STRING },
+    const parsed = await runGeminiJsonInteraction<{ drafts?: Record<string, unknown>[] }>({
+      input: instructionLines.join('\n'),
+      systemInstruction:
+        'You are an experienced British/International English (CELTA/TESOL) item writer assisting Teacher Hein at Heinfinity English (Myanmar). Write clear, natural, level-appropriate DRAFT questions with unambiguous answer keys, plausible distractors, short helpful explanations, hints, and concise grammar/vocabulary tags. Return valid JSON only.',
+      schema: {
+        type: 'object',
+        properties: {
+          drafts: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                type: { type: 'string' },
+                prompt: { type: 'string' },
+                options: { type: 'array', items: { type: 'string' } },
+                correctLetter: { type: 'string' },
+                correctLetters: { type: 'array', items: { type: 'string' } },
+                correctBoolean: { type: 'string' },
+                acceptedAnswers: { type: 'array', items: { type: 'string' } },
+                baseWord: { type: 'string' },
+                wrongSegment: { type: 'string' },
+                orderItems: { type: 'array', items: { type: 'string' } },
+                pairs: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      left: { type: 'string' },
+                      right: { type: 'string' },
+                    },
+                    required: ['left', 'right'],
+                  },
                 },
-                required: ['type', 'prompt', 'points', 'explanation'],
+                categories: { type: 'array', items: { type: 'string' } },
+                categoriseItems: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      item: { type: 'string' },
+                      category: { type: 'string' },
+                    },
+                    required: ['item', 'category'],
+                  },
+                },
+                dropdownGaps: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      options: { type: 'array', items: { type: 'string' } },
+                      correct: { type: 'string' },
+                    },
+                    required: ['options', 'correct'],
+                  },
+                },
+                passageText: { type: 'string' },
+                wordLimit: { type: 'string' },
+                points: { type: 'number' },
+                partialCredit: { type: 'boolean' },
+                hint: { type: 'string' },
+                explanation: { type: 'string' },
+                tags: { type: 'array', items: { type: 'string' } },
+                difficulty: { type: 'string' },
               },
+              required: ['type', 'prompt', 'points', 'explanation'],
             },
           },
-          required: ['drafts'],
         },
+        required: ['drafts'],
       },
     });
 
-    const rawText = (response.text ?? '{"drafts":[]}').trim();
-    const parsed = JSON.parse(rawText) as { drafts?: Record<string, unknown>[] };
     if (!Array.isArray(parsed.drafts) || parsed.drafts.length === 0) {
-      throw new Error('Empty drafts array');
+      res.status(422).json({
+        error: 'AI returned an empty or invalid drafts array. Please try generating again.',
+      });
+      return;
     }
 
     const normalizedDrafts = parsed.drafts.map((d, idx) => {
@@ -295,21 +285,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     res.status(200).json({ drafts: normalizedDrafts, questions: normalizedDrafts });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to draft questions.';
-    console.warn('Gemini draft-questions fallback triggered:', message);
-    const fallbackDrafts = buildFallbackQuestionDrafts({
-      levelId,
-      unitNumber,
-      skill,
-      questionTypes: allowedTypes,
-      count: safeCount,
-      difficulty,
-      sourceText: sourceContent,
-    });
-    res.status(200).json({
-      drafts: fallbackDrafts,
-      questions: fallbackDrafts,
-      aiUnavailableNotice: AI_UNAVAILABLE_MESSAGE,
+    const rawMessage = error instanceof Error ? error.message : 'Failed to draft questions.';
+    console.error('Gemini draft-questions error:', rawMessage);
+    res.status(getHttpStatusForError(rawMessage)).json({
+      error: formatGeminiErrorMessage(rawMessage),
     });
   }
 }

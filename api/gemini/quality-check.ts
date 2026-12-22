@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 
 interface ApiRequest {
   method?: string;
@@ -10,9 +10,6 @@ interface ApiResponse {
   status: (code: number) => ApiResponse;
   json: (body: unknown) => void;
 }
-
-const AI_UNAVAILABLE_MESSAGE =
-  'AI is not available right now — you can still create questions by hand';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -27,6 +24,81 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function getHttpStatusForError(message: string): number {
+  if (message.includes('GEMINI_API_KEY is not configured')) return 503;
+  if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID')) return 403;
+  if (message.includes('RESOURCE_EXHAUSTED') || message.includes('429')) return 429;
+  if (message.includes('UNAVAILABLE') || message.includes('503')) return 503;
+  if (message.includes('NOT_FOUND')) return 404;
+  return 500;
+}
+
+function formatGeminiErrorMessage(rawMessage: string): string {
+  if (rawMessage.includes('GEMINI_API_KEY is not configured')) {
+    return 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets (or Vercel Environment Variables).';
+  }
+  if (rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')) {
+    return 'Gemini API key was rejected (invalid or missing permission). Please verify GEMINI_API_KEY in Settings > Secrets.';
+  }
+  if (rawMessage.includes('RESOURCE_EXHAUSTED') || rawMessage.includes('429')) {
+    return 'Gemini API quota limit reached right now. Please try again shortly or check your API key quota in Settings > Secrets.';
+  }
+  if (rawMessage.includes('UNAVAILABLE') || rawMessage.includes('503')) {
+    return 'Gemini AI is temporarily busy. Please try again in a few seconds.';
+  }
+  return rawMessage || 'Quality check failed.';
+}
+
+async function runGeminiJsonInteraction<T>(params: {
+  input: string;
+  systemInstruction: string;
+  schema: Record<string, unknown>;
+}): Promise<T> {
+  const ai = getGeminiClient();
+  const attempts: Array<{ model: string; thinkingLevel: 'low' | 'minimal'; delayMs: number }> = [
+    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 0 },
+    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 600 },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', delayMs: 0 },
+  ];
+
+  let lastError: unknown = null;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
+    }
+    try {
+      const interaction = await ai.interactions.create({
+        model: attempt.model,
+        input: params.input,
+        system_instruction: params.systemInstruction,
+        generation_config: { thinking_level: attempt.thinkingLevel },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: params.schema,
+        },
+        store: false,
+      });
+      const rawText = (interaction.output_text ?? '').trim();
+      if (!rawText) {
+        throw new Error(`Model ${attempt.model} returned an empty response.`);
+      }
+      return JSON.parse(rawText) as T;
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        msg.includes('GEMINI_API_KEY is not configured') ||
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('API_KEY_INVALID')
+      ) {
+        throw err;
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Gemini request failed.');
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -48,7 +120,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
   }
 
   try {
-    const ai = getGeminiClient();
     const prompt = [
       `Target CEFR level: ${levelId}`,
       'Audit each question below for: (1) two possible correct answers, (2) unclear wording, (3) wrong answer key, (4) CEFR level too high or too low, (5) repeated or implausible distractors.',
@@ -57,42 +128,36 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       JSON.stringify(questions.slice(0, 20)),
     ].join('\n');
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        systemInstruction:
-          'You are a meticulous Cambridge CELTA exam quality reviewer. Inspect each question objectively and return valid JSON suggestions for Teacher Hein to accept or ignore.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            findings: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  questionIndex: { type: Type.NUMBER },
-                  questionId: { type: Type.STRING },
-                  status: { type: Type.STRING },
-                  category: { type: Type.STRING },
-                  issue: { type: Type.STRING },
-                  suggestedFix: { type: Type.STRING },
-                  patchedPrompt: { type: Type.STRING },
-                  patchedExplanation: { type: Type.STRING },
-                  patchedCorrectLetter: { type: Type.STRING },
-                },
-                required: ['questionId', 'status', 'category', 'issue', 'suggestedFix'],
+    const parsed = await runGeminiJsonInteraction<{ findings?: Record<string, unknown>[] }>({
+      input: prompt,
+      systemInstruction:
+        'You are a meticulous Cambridge CELTA exam quality reviewer. Inspect each question objectively and return valid JSON suggestions for Teacher Hein to accept or ignore.',
+      schema: {
+        type: 'object',
+        properties: {
+          findings: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                questionIndex: { type: 'number' },
+                questionId: { type: 'string' },
+                status: { type: 'string' },
+                category: { type: 'string' },
+                issue: { type: 'string' },
+                suggestedFix: { type: 'string' },
+                patchedPrompt: { type: 'string' },
+                patchedExplanation: { type: 'string' },
+                patchedCorrectLetter: { type: 'string' },
               },
+              required: ['questionId', 'status', 'category', 'issue', 'suggestedFix'],
             },
           },
-          required: ['findings'],
         },
+        required: ['findings'],
       },
     });
 
-    const rawText = (response.text ?? '{"findings":[]}').trim();
-    const parsed = JSON.parse(rawText) as { findings?: Record<string, unknown>[] };
     const rawFindings = Array.isArray(parsed.findings) ? parsed.findings : [];
     const normalized = rawFindings.map((f, idx) => {
       const qId = String(f.questionId || questions[idx]?.id || `q_${idx}`);
@@ -121,49 +186,10 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
     res.status(200).json({ findings: normalized });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Quality check failed.';
-    console.warn('Gemini quality-check fallback triggered:', message);
-    const fallbackFindings = questions.slice(0, 20).map((q, idx) => {
-      const qId = String(q.id || `q_${idx}`);
-      const promptText = String(q.prompt || q.question || '').trim();
-      const explanationText = String(q.explanation || '').trim();
-      const opts = Array.isArray(q.options) ? q.options.map(String) : [];
-      const uniqueOpts = new Set(opts.map((o) => o.toLowerCase().trim()));
-
-      if (opts.length >= 2 && uniqueOpts.size < opts.length) {
-        return {
-          questionId: qId,
-          questionIndex: idx,
-          status: 'error',
-          severity: 'error',
-          category: 'two_possible_answers',
-          issueType: 'Two possible answers / duplicate distractor',
-          issue: 'Two options have identical or near-identical wording, creating two possible answers.',
-          explanation: 'Two options have identical or near-identical wording, creating two possible answers.',
-          suggestedFix: 'Replace the duplicate distractor with a distinct B2 grammatical form.',
-          patchedPrompt: promptText,
-          patchedExplanation: explanationText || `Verified ${levelId} answer key and distinct distractors.`,
-        };
-      }
-
-      return {
-        questionId: qId,
-        questionIndex: idx,
-        status: 'warning',
-        severity: 'info',
-        category: 'level_check',
-        issueType: `CEFR ${levelId} distractor & stem polish`,
-        issue: `Stem and key match ${levelId}; explanation can explicitly name the contrast with the closest distractor.`,
-        explanation: `Stem and key match ${levelId}; explanation can explicitly name the contrast with the closest distractor.`,
-        suggestedFix: 'Append a brief note contrasting the correct key with the main distractor.',
-        patchedPrompt: promptText,
-        patchedExplanation: `${explanationText} [Verified for CEFR ${levelId}]`,
-      };
-    });
-
-    res.status(200).json({
-      findings: fallbackFindings,
-      aiUnavailableNotice: AI_UNAVAILABLE_MESSAGE,
+    const rawMessage = error instanceof Error ? error.message : 'Quality check failed.';
+    console.error('Gemini quality-check error:', rawMessage);
+    res.status(getHttpStatusForError(rawMessage)).json({
+      error: formatGeminiErrorMessage(rawMessage),
     });
   }
 }

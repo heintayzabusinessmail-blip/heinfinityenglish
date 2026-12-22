@@ -749,8 +749,13 @@ export const QuizBuilderStudio: React.FC<QuizBuilderStudioProps> = ({
             : `Quality Check found ${data.findings.length} suggestion(s) to review.`
         );
       }
-    } catch {
-      showNotice('error', 'AI is not available right now — you can still create questions by hand');
+    } catch (err) {
+      showNotice(
+        'error',
+        err instanceof Error && err.message
+          ? err.message
+          : 'AI is not available right now — you can still review questions by hand.'
+      );
     } finally {
       setQcBusy(false);
     }
