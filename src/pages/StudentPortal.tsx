@@ -4557,9 +4557,7 @@ export const StudentPortal: React.FC = () => {
                       unitTitle: cleanedUnitTitle,
                       sourceMode,
                       isRecentlyUpdated,
-                      matchedPracticeQuiz,
                       sessionStatus,
-                      practiceSummaryBadge,
                       availableChips,
                       lockedLaterBlocks,
                       scheduledOpenMessage,
@@ -4567,6 +4565,9 @@ export const StudentPortal: React.FC = () => {
                       sessionNumber,
                       displayTitle,
                     } = resolved;
+                    const lessonAvailableChips = availableChips.filter(
+                      (chip) => chip.trim().toLowerCase() !== 'practice'
+                    );
 
                     return (
                       <div
@@ -4586,7 +4587,7 @@ export const StudentPortal: React.FC = () => {
                       >
                         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                           <div className="space-y-2 min-w-0 flex-1">
-                            {/* Top Badge Strip: Session #, Read-Only Session Status, Separate Practice Completion, Unit, Live Sync */}
+                            {/* Top Badge Strip: Session #, Read-Only Session Status, Unit, Live Sync */}
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white text-xs font-extrabold tabular-nums">
                                 Session #{sessionNumber}
@@ -4603,15 +4604,6 @@ export const StudentPortal: React.FC = () => {
                                         : 'gold'
                                 }
                               />
-                              {practiceSummaryBadge && (
-                                <span
-                                  data-practice-done-badge="true"
-                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#2E8B57]/15 text-[#1E633D] dark:text-[#7BE0A8] border border-[#2E8B57]/35 text-[11px] font-bold"
-                                >
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  {practiceSummaryBadge}
-                                </span>
-                              )}
                               <span className="text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3]">
                                 {cleanedUnitTitle}
                               </span>
@@ -4674,12 +4666,12 @@ export const StudentPortal: React.FC = () => {
 
                             {/* Available Now Chips */}
                             <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                              {availableChips.length > 0 ? (
+                              {lessonAvailableChips.length > 0 ? (
                                 <>
                                   <span className="text-[11px] font-bold text-[#6E6468] dark:text-neutral-400 mr-1">
                                     Available now:
                                   </span>
-                                  {availableChips.map((chip) => (
+                                  {lessonAvailableChips.map((chip) => (
                                     <span
                                       key={chip}
                                       className="px-2.5 py-0.5 rounded-md bg-[#FFF2EC] dark:bg-[#292125] border border-[#8A1F31]/20 text-[11px] font-bold text-[#8A1F31] dark:text-[#FF9EB0]"
@@ -4699,7 +4691,7 @@ export const StudentPortal: React.FC = () => {
                                 </span>
                               )}
 
-                              {scheduledOpenMessage && availableChips.length > 0 && (
+                              {scheduledOpenMessage && lessonAvailableChips.length > 0 && (
                                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 px-2.5 py-0.5 rounded-md">
                                   <Clock className="w-3 h-3" />
                                   {lockedLaterBlocks.length} more item
@@ -4709,7 +4701,7 @@ export const StudentPortal: React.FC = () => {
                             </div>
                           </div>
 
-                          {/* Action Buttons: Open Lesson & Practice (Read-only session status — no student "Mark as done" button) */}
+                          {/* Action Button: Open Lesson */}
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <button
                               type="button"
@@ -4743,42 +4735,6 @@ export const StudentPortal: React.FC = () => {
                               <BookOpen className="w-4 h-4" />
                               Open lesson
                             </button>
-
-                            {matchedPracticeQuiz &&
-                              evaluatePracticeReleaseForClass({
-                                quiz: matchedPracticeQuiz,
-                                cohort: selectedCohort,
-                                session: sess,
-                                todayIso: getStudentTodayYmd(userTimeZone),
-                              }).isOpen && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (softLock.locked) {
-                                      setPaymentBanner(
-                                        'Quizzes are temporarily paused while an overdue invoice is pending.'
-                                      );
-                                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                                      return;
-                                    }
-                                    void recordActivity(
-                                      'opened_practice_set',
-                                      `Opened practice set ${matchedPracticeQuiz.title}`,
-                                      {
-                                        lessonCode: matchedPracticeQuiz.lessonCode,
-                                        setId: matchedPracticeQuiz.id,
-                                        setTitle: matchedPracticeQuiz.title,
-                                      }
-                                    );
-                                    openPracticeQuiz(matchedPracticeQuiz);
-                                  }}
-                                  className="hq-btn-secondary relative z-10 text-xs cursor-pointer touch-manipulation"
-                                >
-                                  <Play className="w-3.5 h-3.5" />
-                                  {t('practice.startPractice', 'Start practice')} (
-                                  {getLessonDisplayCount(matchedPracticeQuiz)} Qs)
-                                </button>
-                              )}
                           </div>
                         </div>
                       </div>
@@ -4806,20 +4762,6 @@ export const StudentPortal: React.FC = () => {
                         lesson.unitNumber,
                         lesson.lessonCode
                       );
-                      const fallbackQuiz = lesson.lessonCode
-                        ? levelLockedQuizzes.find(
-                            (q) =>
-                              (q.lessonCode || '').toUpperCase() ===
-                              lesson.lessonCode!.toUpperCase()
-                          )
-                        : null;
-                      const fallbackHasAttempt = Boolean(
-                        fallbackQuiz &&
-                          canonicalQuizAttempts.some((a) => a.quizId === fallbackQuiz.id)
-                      );
-                      const fallbackTotalQs = fallbackQuiz
-                        ? getLessonDisplayCount(fallbackQuiz) || 10
-                        : 10;
                       return (
                         <div
                           key={lesson.id}
@@ -4836,12 +4778,6 @@ export const StudentPortal: React.FC = () => {
                                 </span>
                               )}
                               <StatusChip label="Available" tone="gold" />
-                              {fallbackHasAttempt && (
-                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#2E8B57]/15 text-[#1E633D] dark:text-[#7BE0A8] border border-[#2E8B57]/35 text-[11px] font-bold">
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  Practice {fallbackTotalQs}/{fallbackTotalQs} done
-                                </span>
-                              )}
                             </div>
                             <h3 className="font-bold text-base">{lesson.title}</h3>
                             {lesson.summary && (
@@ -4864,25 +4800,6 @@ export const StudentPortal: React.FC = () => {
                               <BookOpen className="w-4 h-4" />
                               Open lesson
                             </button>
-                            {fallbackQuiz &&
-                              evaluatePracticeReleaseForClass({
-                                quiz: fallbackQuiz,
-                                cohort: selectedCohort,
-                                session: null,
-                                todayIso: getStudentTodayYmd(userTimeZone),
-                              }).isOpen && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openPracticeQuiz(fallbackQuiz, { scrollOnLock: true })
-                                  }
-                                  className="hq-btn-secondary text-xs cursor-pointer"
-                                >
-                                  <Play className="w-3.5 h-3.5" />
-                                  {t('practice.startPractice', 'Start practice')} (
-                                  {getLessonDisplayCount(fallbackQuiz)} Qs)
-                                </button>
-                              )}
                           </div>
                         </div>
                       );
@@ -6197,12 +6114,6 @@ export const StudentPortal: React.FC = () => {
                       }
                     />
                   )}
-                  {ctxResolved?.practiceSummaryBadge && (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#2E8B57]/15 text-[#1E633D] dark:text-[#7BE0A8] border border-[#2E8B57]/35 text-[11px] font-bold">
-                      <CheckCircle2 className="w-3 h-3" />
-                      {ctxResolved.practiceSummaryBadge}
-                    </span>
-                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -6218,7 +6129,15 @@ export const StudentPortal: React.FC = () => {
                 </div>
               </div>
               <LessonBlockStudentView
-                lesson={ctxLesson}
+                lesson={{
+                  ...ctxLesson,
+                  blocks: (ctxLesson.blocks || []).filter(
+                    (blk) =>
+                      blk.type !== 'quiz' &&
+                      !blk.id.startsWith('blk_prac_') &&
+                      blk.stageLabel !== 'Practice'
+                  ),
+                }}
                 quizzes={levelLockedQuizzes}
                 studentName={displayName}
                 studentUid={targetStudentId}
