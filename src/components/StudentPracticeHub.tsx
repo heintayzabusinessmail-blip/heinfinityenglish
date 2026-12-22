@@ -36,7 +36,6 @@ import {
   QuizAttempt,
 } from '../types/hq';
 import {
-  buildLessonPracticeAttemptQuiz,
   buildMistakesPracticeQuiz,
   buildMixedReviewQuiz,
   buildPracticeUnitSummaries,
@@ -412,19 +411,16 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
   const handleLaunchQuiz = (qz: Quiz) => {
     setPracticeError(null);
     const isLessonSet = Boolean(qz && (qz.practiceKind === 'lesson_practice' || qz.lessonCode));
-    let launchQuiz = qz;
-    if (isLessonSet) {
-      const drawn = buildLessonPracticeAttemptQuiz({
-        quiz: qz,
-        questionBank,
-        attempts,
-        studentId,
-        classId: activeCohort?.id,
-        classDefaultSpeakingMode: activeCohort?.defaultSpeakingMode,
-      });
-      launchQuiz = drawn.quiz;
-    }
-    if (!launchQuiz || !Array.isArray(launchQuiz.questions) || launchQuiz.questions.length === 0) {
+    const hasQuestions = isLessonSet
+      ? getLessonPracticeQuestionPool({
+          quiz: qz,
+          questionBank,
+          classId: activeCohort?.id,
+          classDefaultSpeakingMode: activeCohort?.defaultSpeakingMode,
+        }).length > 0 || (Array.isArray(qz.questions) && qz.questions.length > 0)
+      : Boolean(qz && Array.isArray(qz.questions) && qz.questions.length > 0);
+
+    if (!qz || !hasQuestions) {
       showPracticeError(
         `Could not open "${qz?.title || 'this practice set'}": it currently has no questions.`
       );
@@ -432,7 +428,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
     }
     try {
       const cleanQuiz: Quiz = stripQuizKeysForStudent({
-        ...launchQuiz,
+        ...qz,
         mode: 'practice',
         displayMode: 'one_per_page',
       });
@@ -1029,7 +1025,6 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                             waitingForTeacher,
                             speakingInfo,
                             visibleQCount,
-                            poolCount,
                           }) => {
                             const releaseLocal =
                               release.isTeacherLocked && release.releaseDateIso
@@ -1086,12 +1081,10 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                                   )}
 
                                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#6E6468] dark:text-[#A89CA0]">
-                                    <span>{visibleQCount} Qs</span>
-                                    {poolCount > visibleQCount && (
-                                      <span className="tabular-nums">
-                                        {poolCount} in pool
-                                      </span>
-                                    )}
+                                    <span>
+                                      {visibleQCount}{' '}
+                                      {visibleQCount === 1 ? 'question' : 'questions'}
+                                    </span>
                                     {qAttempts.length > 0 && (
                                       <span className="tabular-nums">
                                         {qAttempts.length}×
@@ -1172,111 +1165,46 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                         Unit {unitNum} Review Bank (By Skill)
                       </p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-                        {unitSummary.areas.map((area) => {
-                          const isTeacherMarkedSkill =
-                            area.skill === 'Writing' || area.skill === 'Speaking';
-
-                          return (
+                        {unitSummary.areas
+                          .filter((area) => Boolean(area.quiz))
+                          .map((area) => (
                             <div
                               key={`${unitNum}_${area.skill}`}
                               className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-3.5 flex flex-col justify-between gap-3"
                             >
-                              <div className="space-y-2">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                                    <span className="text-[#8A1F31] dark:text-[#E0596F]">
-                                      {SKILL_ICON_MAP[area.skill] || <BookOpen className="w-3.5 h-3.5" />}
-                                    </span>
-                                    {area.skill}
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                                  <span className="text-[#8A1F31] dark:text-[#E0596F]">
+                                    {SKILL_ICON_MAP[area.skill] || <BookOpen className="w-3.5 h-3.5" />}
                                   </span>
-                                  <div className="flex items-center gap-0.5" aria-label={`${area.stars} out of 3 stars`}>
-                                    {[1, 2, 3].map((s) => (
-                                      <Star
-                                        key={s}
-                                        className={`w-3.5 h-3.5 ${
-                                          s <= area.stars
-                                            ? 'text-[#D4A017] fill-[#FFD23F]'
-                                            : 'text-[#DFD5D3] dark:text-[#3A3135]'
-                                        }`}
-                                      />
-                                    ))}
-                                  </div>
-                                </div>
-
-                                <div className="text-xs text-[#6E6468] dark:text-[#A89CA0] tabular-nums">
-                                  {area.waitingForTeacher ? (
-                                    <span className="text-[#B7791F] dark:text-[#F6D58E] font-medium">
-                                      Waiting for Teacher Hein
-                                    </span>
-                                  ) : area.quiz ? (
-                                    area.bestPct !== null ? (
-                                      <span>
-                                        {area.doneCount}/{area.questionCount || area.doneCount} done · best{' '}
-                                        <strong className="text-[#1F1A1C] dark:text-[#F4EDEF]">
-                                          {area.bestPct}%
-                                        </strong>
-                                      </span>
-                                    ) : (
-                                      <span>
-                                        {area.questionCount}{' '}
-                                        {isTeacherMarkedSkill
-                                          ? area.questionCount === 1
-                                            ? 'task'
-                                            : 'tasks'
-                                          : 'questions'}{' '}
-                                        · Ready
-                                      </span>
-                                    )
-                                  ) : (
-                                    <span>Coming soon</span>
-                                  )}
+                                  {area.skill}
+                                </span>
+                                <div className="flex items-center gap-0.5" aria-label={`${area.stars} out of 3 stars`}>
+                                  {[1, 2, 3].map((s) => (
+                                    <Star
+                                      key={s}
+                                      className={`w-3.5 h-3.5 ${
+                                        s <= area.stars
+                                          ? 'text-[#D4A017] fill-[#FFD23F]'
+                                          : 'text-[#DFD5D3] dark:text-[#3A3135]'
+                                      }`}
+                                    />
+                                  ))}
                                 </div>
                               </div>
 
                               <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#EFE5E3]/70 dark:border-[#2E272B]">
-                                {area.quiz ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleLaunchQuiz(area.quiz!)}
-                                      className="relative z-10 inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-1.5 -ml-2 rounded-lg text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F] hover:bg-[#FFF2EC] dark:hover:bg-[#2C1A1F] cursor-pointer touch-manipulation select-none"
-                                    >
-                                      {area.attemptCount > 0 ? (
-                                        <>
-                                          <CheckCircle2 className="w-3.5 h-3.5" />
-                                          {t('student.tryAgain')}
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Play className="w-3.5 h-3.5" />
-                                          {t('student.startPractice')}
-                                        </>
-                                      )}
-                                    </button>
-                                    {area.mistakeQuestionIds.length > 0 && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleLaunchMistakes(
-                                            unitNum,
-                                            area.quiz!.title,
-                                            area.mistakeQuestionIds,
-                                            [area.quiz!]
-                                          )
-                                        }
-                                        className="text-[11px] font-medium text-[#6E6468] hover:text-[#8A1F31] cursor-pointer"
-                                      >
-                                        {area.mistakeQuestionIds.length} missed
-                                      </button>
-                                    )}
-                                  </>
-                                ) : (
-                                  <span className="text-[11px] text-[#9A8E92]">Not published yet</span>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleLaunchQuiz(area.quiz!)}
+                                  className="relative z-10 inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-1.5 -ml-2 rounded-lg text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F] hover:bg-[#FFF2EC] dark:hover:bg-[#2C1A1F] cursor-pointer touch-manipulation select-none"
+                                >
+                                  <Play className="w-3.5 h-3.5" />
+                                  {t('student.startPractice', 'Start practice')}
+                                </button>
                               </div>
                             </div>
-                          );
-                        })}
+                          ))}
                       </div>
                     </div>
                   )}

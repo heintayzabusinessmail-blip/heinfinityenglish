@@ -181,6 +181,7 @@ import { StudentResultsPage } from '../components/StudentResultsPage';
 import { StudentHomeworkWorkspace } from '../components/StudentHomeworkWorkspace';
 import {
   buildLessonPracticeAttemptQuiz,
+  buildUnitReviewAttemptQuiz,
   computeStudentMasteryDoc,
   getLessonPracticeQuestionPool,
   LESSON_PRACTICE_ATTEMPT_SIZE,
@@ -1830,6 +1831,7 @@ export const StudentPortal: React.FC = () => {
       return msg;
     }
     const isLessonSet = Boolean(qz.practiceKind === 'lesson_practice' || qz.lessonCode);
+    const isUnitReviewSet = !isLessonSet && qz.practiceKind === 'unit_review';
     let finalQuiz = qz;
     if (isLessonSet) {
       const canonicalSource = levelLockedQuizzes.find((x) => x.id === qz.id) || qz;
@@ -1853,6 +1855,24 @@ export const StudentPortal: React.FC = () => {
         });
         finalQuiz = drawn.quiz;
       }
+    } else if (isUnitReviewSet) {
+      setActiveQuizSource(qz);
+      const drawn = buildUnitReviewAttemptQuiz({
+        quiz: qz,
+        attempts: canonicalQuizAttempts,
+        studentId: targetStudentId,
+        classId: activeClass?.id,
+        classDefaultSpeakingMode: activeClass?.defaultSpeakingMode,
+        extraSeenQuestionIds: [
+          ...(sessionSeenIdsByQuiz[qz.id] || []),
+          ...(options?.extraSeenQuestionIds || []),
+        ],
+        extraWrongQuestionIds: [
+          ...(sessionWrongIdsByQuiz[qz.id] || []),
+          ...(options?.extraWrongQuestionIds || []),
+        ],
+      });
+      finalQuiz = drawn.quiz;
     } else {
       setActiveQuizSource(null);
     }
@@ -3640,7 +3660,7 @@ export const StudentPortal: React.FC = () => {
             users={useLocalDemo ? demoData.users : []}
             userTimeZone={userTimeZone}
             schoolTimeZone={schoolTimeZone}
-            onStartQuiz={(quiz) => openPracticeQuiz(quiz, { alreadyDrawn: true })}
+            onStartQuiz={(quiz) => openPracticeQuiz(quiz)}
             onSaveNickname={!isGuardian ? handleSaveNickname : undefined}
             onOpenResults={() => selectStudentTab('results')}
           />
@@ -6045,6 +6065,11 @@ export const StudentPortal: React.FC = () => {
               const wrongNow = res.answers
                 .filter((a) => !a.isCorrect && !a.needsTeacherReview && !a.skipped)
                 .map((a) => a.questionId);
+              const rightNow = new Set(
+                res.answers
+                  .filter((a) => a.isCorrect && !a.needsTeacherReview && !a.skipped)
+                  .map((a) => a.questionId)
+              );
               setSessionSeenIdsByQuiz((prev) => ({
                 ...prev,
                 [activeQuizSource.id]: Array.from(
@@ -6054,7 +6079,10 @@ export const StudentPortal: React.FC = () => {
               setSessionWrongIdsByQuiz((prev) => ({
                 ...prev,
                 [activeQuizSource.id]: Array.from(
-                  new Set([...(prev[activeQuizSource.id] || []), ...wrongNow])
+                  new Set([
+                    ...(prev[activeQuizSource.id] || []).filter((id) => !rightNow.has(id)),
+                    ...wrongNow,
+                  ])
                 ),
               }));
             }
@@ -6068,12 +6096,42 @@ export const StudentPortal: React.FC = () => {
             const wrongNow = lastResult.answers
               .filter((a) => !a.isCorrect && !a.needsTeacherReview && !a.skipped)
               .map((a) => a.questionId);
+            const rightNow = new Set(
+              lastResult.answers
+                .filter((a) => a.isCorrect && !a.needsTeacherReview && !a.skipped)
+                .map((a) => a.questionId)
+            );
             const mergedSeen = Array.from(
               new Set([...(sessionSeenIdsByQuiz[activeQuizSource.id] || []), ...seenNow])
             );
             const mergedWrong = Array.from(
-              new Set([...(sessionWrongIdsByQuiz[activeQuizSource.id] || []), ...wrongNow])
+              new Set([
+                ...(sessionWrongIdsByQuiz[activeQuizSource.id] || []).filter(
+                  (id) => !rightNow.has(id)
+                ),
+                ...wrongNow,
+              ])
             );
+            if (activeQuizSource.practiceKind === 'unit_review') {
+              const drawn = buildUnitReviewAttemptQuiz({
+                quiz: activeQuizSource,
+                attempts: canonicalQuizAttempts,
+                studentId: targetStudentId,
+                classId: activeClass?.id,
+                classDefaultSpeakingMode: activeClass?.defaultSpeakingMode,
+                extraSeenQuestionIds: mergedSeen,
+                extraWrongQuestionIds: mergedWrong,
+              });
+              setActiveQuiz(
+                stripQuizKeysForStudent({
+                  ...drawn.quiz,
+                  mode: drawn.quiz.mode || 'practice',
+                  displayMode: drawn.quiz.displayMode || 'one_per_page',
+                })
+              );
+              setActiveQuizDrawNonce((n) => n + 1);
+              return true;
+            }
             const drawn = buildLessonPracticeAttemptQuiz({
               quiz: activeQuizSource,
               questionBank: levelLockedQuestionBank,

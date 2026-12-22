@@ -1816,7 +1816,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                   </div>
                 )}
 
-                {/* End-of-set action buttons: Try again + Practise my mistakes */}
+                {/* End-of-set action buttons: Practice again / Try again + Practise my mistakes */}
                 <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
@@ -1824,7 +1824,9 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                     className="hq-btn-primary text-xs"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    {t('quiz.tryAgain')}
+                    {quiz.practiceKind === 'unit_review'
+                      ? 'Practice again'
+                      : t('quiz.tryAgain')}
                   </button>
                   {result.answers.some((a) => !a.isCorrect && !a.needsTeacherReview && !a.skipped) && (
                     <button

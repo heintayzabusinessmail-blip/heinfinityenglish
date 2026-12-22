@@ -353,6 +353,7 @@ export function computeStudentMasteryDoc(params: {
 
 export const LESSON_PRACTICE_ATTEMPT_SIZE = 10;
 export const LESSON_PRACTICE_POOL_MAX = 30;
+export const UNIT_REVIEW_ATTEMPT_SIZE = 20;
 
 export function normalizeLessonCodeKey(raw?: string | null): string {
   return String(raw || '')
@@ -718,6 +719,168 @@ export function buildLessonPracticeAttemptQuiz(params: {
 }
 
 /**
+ * Builds a Unit Review Bank (by skill) session of up to 20 questions (or all available if fewer than 20):
+ * 1. Questions the student has never seen in earlier sessions of this unit+skill
+ * 2. Questions they answered wrongly before
+ * 3. Random from the remaining seen questions
+ * Mixes question types across every tier via round-robin diversity selection.
+ */
+export function buildUnitReviewAttemptQuiz(params: {
+  quiz: Quiz;
+  attempts?: QuizAttempt[];
+  studentId?: string;
+  classId?: string;
+  classDefaultSpeakingMode?: SpeakingMode;
+  attemptSize?: number;
+  extraSeenQuestionIds?: string[];
+  extraWrongQuestionIds?: string[];
+}): { quiz: Quiz; poolCount: number; attemptCount: number } {
+  const {
+    quiz,
+    attempts = [],
+    studentId,
+    classId,
+    classDefaultSpeakingMode,
+    attemptSize = UNIT_REVIEW_ATTEMPT_SIZE,
+    extraSeenQuestionIds = [],
+    extraWrongQuestionIds = [],
+  } = params;
+
+  const passageByGroup = new Map<
+    string,
+    { passageText?: string; mediaUrl?: string; maxPlays?: number }
+  >();
+  const rawFlat = flattenQuizQuestions(quiz.questions || []);
+  for (const q of rawFlat) {
+    if (!q.groupId) continue;
+    const prev = passageByGroup.get(q.groupId) || {};
+    passageByGroup.set(q.groupId, {
+      passageText: prev.passageText || (q.passageText?.trim() ? q.passageText.trim() : undefined),
+      mediaUrl: prev.mediaUrl || (q.mediaUrl?.trim() ? q.mediaUrl.trim() : undefined),
+      maxPlays: prev.maxPlays ?? q.maxPlays ?? q.playLimit,
+    });
+  }
+
+  const byId = new Map<string, QuizQuestion>();
+  for (const q of rawFlat) {
+    if (!q || !q.id) continue;
+    if (isPassageHeaderOnly(q)) continue;
+    if (isQuestionHiddenForStudent(q, quiz, classId, classDefaultSpeakingMode)) continue;
+    const grp = q.groupId ? passageByGroup.get(q.groupId) : undefined;
+    const hydrated: QuizQuestion =
+      grp && (!q.passageText || !q.mediaUrl)
+        ? {
+            ...q,
+            passageText: q.passageText || grp.passageText,
+            mediaUrl: q.mediaUrl || grp.mediaUrl,
+            maxPlays: q.maxPlays ?? grp.maxPlays,
+            playLimit: q.playLimit ?? grp.maxPlays,
+          }
+        : q;
+    byId.set(q.id, hydrated);
+  }
+
+  const pool = Array.from(byId.values());
+  if (pool.length === 0) {
+    return { quiz, poolCount: 0, attemptCount: 0 };
+  }
+
+  const targetSize = Math.min(attemptSize, pool.length);
+
+  const relevantAttempts = attempts
+    .filter((a) => {
+      if (studentId && a.studentId !== studentId) return false;
+      if (a.quizId === quiz.id) return true;
+      return (
+        !a.lessonCode &&
+        isSameLevel(a.levelId, quiz.levelId) &&
+        (a.unitNumber || 0) === (quiz.unitNumber || 0) &&
+        Boolean(quiz.skill) &&
+        (a.skill || '') === quiz.skill
+      );
+    })
+    .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+
+  const seenIds = new Set<string>(extraSeenQuestionIds);
+  const latestCorrectByQ = new Map<string, boolean>();
+
+  for (const att of relevantAttempts) {
+    for (const qId of att.questionIds || []) {
+      if (qId) seenIds.add(qId);
+    }
+    for (const ans of att.answers || []) {
+      if (!ans.questionId) continue;
+      seenIds.add(ans.questionId);
+      if (
+        !ans.skipped &&
+        !ans.needsTeacherReview &&
+        !(ans.isOptional && ans.questionType === 'speaking')
+      ) {
+        latestCorrectByQ.set(ans.questionId, Boolean(ans.isCorrect));
+      }
+    }
+  }
+
+  const wrongIds = new Set<string>(extraWrongQuestionIds);
+  latestCorrectByQ.forEach((isRight, qId) => {
+    if (!isRight) wrongIds.add(qId);
+  });
+
+  const unseen = pool.filter((q) => !seenIds.has(q.id));
+  const wrongSeen = pool.filter((q) => seenIds.has(q.id) && wrongIds.has(q.id));
+  const otherSeen = pool.filter((q) => seenIds.has(q.id) && !wrongIds.has(q.id));
+
+  const typeCounts = new Map<string, number>();
+  const speakingCounter = { count: 0 };
+  const selected: QuizQuestion[] = [];
+
+  if (unseen.length >= targetSize) {
+    selected.push(
+      ...pickDiverseQuestionsFromTier(unseen, targetSize, typeCounts, speakingCounter)
+    );
+  } else {
+    if (unseen.length > 0) {
+      selected.push(
+        ...pickDiverseQuestionsFromTier(unseen, unseen.length, typeCounts, speakingCounter)
+      );
+    }
+    if (selected.length < targetSize && wrongSeen.length > 0) {
+      selected.push(
+        ...pickDiverseQuestionsFromTier(
+          wrongSeen,
+          targetSize - selected.length,
+          typeCounts,
+          speakingCounter
+        )
+      );
+    }
+    if (selected.length < targetSize && otherSeen.length > 0) {
+      selected.push(
+        ...pickDiverseQuestionsFromTier(
+          otherSeen,
+          targetSize - selected.length,
+          typeCounts,
+          speakingCounter
+        )
+      );
+    }
+  }
+
+  const maxScore = Math.max(1, Math.min(1000, computeQuizMaxPoints(selected)));
+
+  return {
+    quiz: {
+      ...quiz,
+      practiceKind: 'unit_review',
+      questions: selected,
+      maxScore,
+    },
+    poolCount: pool.length,
+    attemptCount: selected.length,
+  };
+}
+
+/**
  * Returns the active skills to display for a level — hides Listening completely when zero published Listening quizzes/questions exist.
  */
 export function getVisiblePracticeSkills(
@@ -885,6 +1048,7 @@ export function buildPracticeUnitSummaries(params: {
         if (matchingQuiz) {
           effectiveQuiz = {
             ...matchingQuiz,
+            practiceKind: matchingQuiz.practiceKind || 'unit_review',
             questions: mergedQuestions,
             maxScore: mergedMaxScore,
           };
