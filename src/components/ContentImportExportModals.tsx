@@ -140,8 +140,6 @@ export const ContentImportWizardModal: React.FC<ImportWizardModalProps> = ({
     lessonsCreated?: number;
   } | null>(null);
 
-  if (!open) return null;
-
   const processParsedAoa = (
     aoa: string[][],
     sourceName: string,
@@ -377,6 +375,8 @@ export const ContentImportWizardModal: React.FC<ImportWizardModalProps> = ({
       return true;
     });
   }, [lessonRows, previewFilter]);
+
+  if (!open) return null;
 
   const displayedQuestionRows = showAllPreviewRows
     ? filteredQuestionRows
