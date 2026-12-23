@@ -1618,11 +1618,17 @@ export async function syncLessonItemToClassLessons(params: {
     ? cohorts.filter((c) => c.id === item.classId)
     : cohorts.filter(
         (c) =>
-          (c.levelId || '').toUpperCase() === (item.levelId || '').toUpperCase() &&
+          isSameLevel(c.levelId, item.levelId) &&
           c.status !== 'Archived'
       );
 
   if (targetCohorts.length === 0) return 0;
+
+  const shortCodeFromText = (() => {
+    const combined = `${item.title || ''} ${item.topic || ''}`;
+    const m = combined.match(/\b(\d+[A-D])\b/i);
+    return m ? m[1].toUpperCase() : '';
+  })();
 
   let syncedCount = 0;
   for (const cohort of targetCohorts) {
@@ -1642,6 +1648,11 @@ export async function syncLessonItemToClassLessons(params: {
           (s) => (s.lessonCode || '').toUpperCase() === item.lessonCode!.toUpperCase()
         )
       : (item.sessionId ? cohortSessions.find((s) => s.id === item.sessionId) : undefined) ||
+        (shortCodeFromText
+          ? cohortSessions.find((s) =>
+              (s.lessonCode || '').toUpperCase().endsWith(`-${shortCodeFromText}`)
+            )
+          : undefined) ||
         cohortSessions.find((s) => Number(s.unitNumber || 0) === Number(item.unitNumber || 0)) ||
         cohortSessions[0];
 
@@ -1727,6 +1738,146 @@ export async function syncLessonItemToClassLessons(params: {
     });
     syncedCount += 1;
   }
+  return syncedCount;
+}
+
+/**
+ * Syncs real student-visible blocks (such as Google Slides, PDFs, videos, audio, notes) from a
+ * published Master Lesson in Content Studio (`contentTree`) into matching active classes'
+ * `classLessons` so students see updates immediately even without a composite index on `contentTree`.
+ * Never removes existing teacher-customised blocks in a class lesson.
+ */
+export async function syncPublishedMasterLessonToClassLessons(params: {
+  lesson: ContentLessonDoc;
+  cohorts: ClassCohort[];
+  sessions: ClassSession[];
+  existingClassLessons: ClassLessonDoc[];
+  actor: { uid: string; email: string; role: string };
+}): Promise<number> {
+  const { lesson, cohorts, sessions, existingClassLessons, actor } = params;
+  if (lesson.status !== 'published') return 0;
+
+  const lessonCodeUpper = (lesson.lessonCode || '').trim().toUpperCase();
+  if (!lessonCodeUpper) return 0;
+
+  const syncableBlocks = (lesson.blocks || []).filter((b) => {
+    if (!b || b.type === 'teacher_note' || b.visibilityWindow === 'hidden') return false;
+    if (
+      b.type === 'slides' ||
+      b.type === 'video' ||
+      b.type === 'audio' ||
+      b.type === 'file' ||
+      b.type === 'pdf' ||
+      b.type === 'image' ||
+      b.type === 'practice_website' ||
+      b.type === 'practice_embed'
+    ) {
+      return Boolean((b.url || '').trim());
+    }
+    return false;
+  });
+
+  if (syncableBlocks.length === 0) return 0;
+
+  const restrictedClassIds =
+    (lesson.visibilityScope === 'selected_classes' || lesson.visibilityScope === 'chosen_classes') &&
+    Array.isArray(lesson.assignedClassIds) &&
+    lesson.assignedClassIds.length > 0
+      ? new Set(lesson.assignedClassIds)
+      : null;
+
+  const targetCohorts = cohorts.filter(
+    (c) =>
+      c.status !== 'Archived' &&
+      isSameLevel(c.levelId, lesson.levelId) &&
+      (!restrictedClassIds || restrictedClassIds.has(c.id))
+  );
+
+  let syncedCount = 0;
+  for (const cohort of targetCohorts) {
+    const existing = existingClassLessons.find(
+      (cl) =>
+        cl.classId === cohort.id &&
+        (cl.lessonCode || '').trim().toUpperCase() === lessonCodeUpper
+    );
+    const matchedSession = sessions.find(
+      (s) =>
+        s.classId === cohort.id &&
+        s.status !== 'Cancelled' &&
+        (s.lessonCode || '').trim().toUpperCase() === lessonCodeUpper
+    );
+
+    const mergedBlocks: LessonBlock[] = existing?.blocks ? [...existing.blocks] : [];
+    let changed = false;
+    for (const blk of syncableBlocks) {
+      const normUrl = (blk.url || '').trim().toLowerCase();
+      const idx = mergedBlocks.findIndex(
+        (eb) =>
+          eb.id === blk.id ||
+          (normUrl && (eb.url || '').trim().toLowerCase() === normUrl)
+      );
+      if (idx >= 0) {
+        const cur = mergedBlocks[idx];
+        if (
+          cur.title !== blk.title ||
+          cur.url !== blk.url ||
+          cur.caption !== blk.caption ||
+          cur.visibilityWindow !== blk.visibilityWindow
+        ) {
+          mergedBlocks[idx] = { ...cur, ...blk, order: cur.order || idx + 1 };
+          changed = true;
+        }
+      } else {
+        mergedBlocks.push({ ...blk, order: mergedBlocks.length + 1 });
+        changed = true;
+      }
+    }
+
+    if (!changed && existing) continue;
+
+    const structureMatch = getStructureItemByLessonCode(lessonCodeUpper);
+    const canonicalUnitNumber =
+      structureMatch?.unitNumber ||
+      Math.max(1, Number(lesson.unitNumber) || matchedSession?.unitNumber || 1);
+    const canonicalUnitTitle = getCanonicalEmpowerUnitTitle(
+      cohort.levelId,
+      canonicalUnitNumber,
+      lessonCodeUpper
+    );
+    const clId = sanitizeId(existing?.id || `cl_${cohort.id}_${lessonCodeUpper}`);
+    await saveClassLesson({
+      classLesson: {
+        id: clId,
+        classId: cohort.id,
+        className: cohort.name,
+        levelId: cohort.levelId || lesson.levelId,
+        unitNumber: canonicalUnitNumber,
+        unitTitle: existing?.unitTitle || canonicalUnitTitle,
+        lessonCode: lessonCodeUpper,
+        masterLessonId: lesson.id,
+        sessionId: matchedSession?.id || existing?.sessionId,
+        sessionNumber: matchedSession?.sessionNumber || existing?.sessionNumber,
+        title: existing?.title || lesson.title,
+        summary: existing?.summary || lesson.summary || '',
+        skill: existing?.skill || lesson.skill || 'Mixed',
+        isCustomised: Boolean(existing?.isCustomised),
+        lastSyncedMasterAt: lesson.updatedAt || new Date().toISOString(),
+        blocks: mergedBlocks,
+        teacherIds: cohort.teacherIds || [actor.uid],
+        studentIds: cohort.studentIds || [],
+        guardianIds: cohort.guardianIds || [],
+        updatedByUid: actor.uid,
+        updatedByName: actor.role === 'owner' ? 'Teacher Hein' : actor.email,
+        createdAt: existing?.createdAt,
+      },
+      cohort,
+      recordVersion: false,
+      notifyStudents: true,
+      actor,
+    });
+    syncedCount += 1;
+  }
+
   return syncedCount;
 }
 

@@ -1446,14 +1446,30 @@ export function getSessionLesson(
       .trim()
       .toUpperCase();
 
+    const sessUnitNum =
+      Number(sess.unitNumber) ||
+      Number(getStructureItemByLessonCode(sess.lessonCode || '', publishedStudioLessons)?.unitNumber) ||
+      0;
+
     if (sessCodeUpper) {
-      // If item has a lessonCode, it MUST match this session's exact lessonCode
+      // If item has a canonical lessonCode, it MUST match this session's exact lessonCode
       if (liCodeUpper) return liCodeUpper === sessCodeUpper;
-      // Otherwise only match if teacher explicitly attached it to this exact sessionId
-      return Boolean(li.sessionId && li.sessionId === sess.id);
+      // If explicitly attached to a sessionId, match that exact session
+      if (li.sessionId) return li.sessionId === sess.id;
+      // If title/topic names a short lesson code like "1A" / "2B", match sessions ending with that code
+      const shortMatch = `${li.title || ''} ${li.topic || ''}`.match(/\b(\d+[A-D])\b/i);
+      if (shortMatch) {
+        return sessCodeUpper.endsWith(`-${shortMatch[1].toUpperCase()}`);
+      }
+      // Otherwise, unit-level materials (e.g. Unit 1 Google Slides) apply to matching unitNumber sessions
+      if (sessUnitNum > 0 && Number(li.unitNumber || 0) === sessUnitNum) {
+        return true;
+      }
+      return false;
     }
 
     if (li.sessionId && li.sessionId === sess.id) return true;
+    if (!li.sessionId && sessUnitNum > 0 && Number(li.unitNumber || 0) === sessUnitNum) return true;
     return false;
   });
 

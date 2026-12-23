@@ -1437,7 +1437,9 @@ export const StudentPortal: React.FC = () => {
               levelItemsMap.set(lvl, snap.docs.map((d) => d.data() as LessonItem));
               syncLevelItems();
             },
-            () => undefined
+            (err) => {
+              console.warn('[StudentPortal] lessonItems listener:', lvl, err.message);
+            }
           )
         );
 
@@ -1452,7 +1454,9 @@ export const StudentPortal: React.FC = () => {
               levelQuizzesMap.set(lvl, snap.docs.map((d) => d.data() as Quiz));
               syncLevelQuizzes();
             },
-            () => undefined
+            (err) => {
+              console.warn('[StudentPortal] quizzes listener:', lvl, err.message);
+            }
           )
         );
 
@@ -1486,7 +1490,9 @@ export const StudentPortal: React.FC = () => {
               );
               syncLevelStudio();
             },
-            () => undefined
+            (err) => {
+              console.warn('[StudentPortal] contentTree listener:', lvl, err.message);
+            }
           )
         );
 
@@ -1559,7 +1565,9 @@ export const StudentPortal: React.FC = () => {
             clByStudent = snap.docs.map((d) => d.data() as ClassLessonDoc);
             syncClassLessons();
           },
-          () => undefined
+          (err) => {
+            console.warn('[StudentPortal] classLessons(student) listener:', err.message);
+          }
         )
       );
 

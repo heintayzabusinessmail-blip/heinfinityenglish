@@ -328,8 +328,14 @@ export function getEmbedUrl(
   embedUrl: string;
   provider?: 'google_slides' | 'google_drive' | 'canva' | 'powerpoint' | 'pdf' | 'youtube' | 'direct';
 } {
-  const trimmed = (url || '').trim();
-  if (!trimmed) return { canEmbed: false, embedUrl: '' };
+  const rawTrimmed = (url || '').trim();
+  if (!rawTrimmed) return { canEmbed: false, embedUrl: '' };
+  const trimmed =
+    /^(?:docs\.google\.com|drive\.google\.com|www\.youtube\.com|youtu\.be|canva\.com|www\.canva\.com)\//i.test(
+      rawTrimmed
+    )
+      ? `https://${rawTrimmed}`
+      : rawTrimmed;
 
   const normalizedType = type.toLowerCase();
 
@@ -441,6 +447,27 @@ export function getEmbedUrl(
     normalizedType === 'pdf-worksheet' ||
     normalizedType === 'file'
   ) {
+    // Also support Google Slides URLs pasted into a File / PDF block
+    const pubSlidesMatch = trimmed.match(
+      /docs\.google\.com\/presentation\/d\/e\/([a-zA-Z0-9_-]+)/i
+    );
+    if (pubSlidesMatch) {
+      return {
+        canEmbed: true,
+        embedUrl: `https://docs.google.com/presentation/d/e/${pubSlidesMatch[1]}/embed?start=false&loop=false&delayms=3000`,
+        provider: 'google_slides',
+      };
+    }
+    const slidesMatch = trimmed.match(
+      /docs\.google\.com\/presentation\/d\/([a-zA-Z0-9_-]+)/i
+    );
+    if (slidesMatch) {
+      return {
+        canEmbed: true,
+        embedUrl: `https://docs.google.com/presentation/d/${slidesMatch[1]}/embed?start=false&loop=false&delayms=3000`,
+        provider: 'google_slides',
+      };
+    }
     const driveId = extractGoogleDriveFileId(trimmed);
     if (driveId && /drive\.google\.com/i.test(trimmed)) {
       return {

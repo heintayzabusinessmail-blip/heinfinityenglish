@@ -181,6 +181,7 @@ import {
   approveQuestionDraft,
   overrideQuizAttemptScore,
   saveContentLesson,
+  syncPublishedMasterLessonToClassLessons,
   deleteContentLesson,
   saveLessonTemplate,
   deleteLessonTemplate,
@@ -1591,6 +1592,13 @@ export const AdminDashboard: React.FC = () => {
     const chosenClass = liTargetClassId ? classes.find((c) => c.id === liTargetClassId) : undefined;
     const chosenSession = liTargetSessionId ? sessions.find((s) => s.id === liTargetSessionId) : undefined;
     const effectiveLevelId = chosenClass?.levelId || liLevelId;
+    const rawTrimmedUrl = liUrl.trim();
+    const normalizedLiUrl =
+      /^(?:docs\.google\.com|drive\.google\.com|www\.youtube\.com|youtu\.be|canva\.com|www\.canva\.com)\//i.test(
+        rawTrimmedUrl
+      )
+        ? `https://${rawTrimmedUrl}`
+        : rawTrimmedUrl;
     const item: LessonItem = {
       id: sanitizeId(`li_${effectiveLevelId}_u${liUnitNum}_${Date.now()}`),
       levelId: effectiveLevelId,
@@ -1611,7 +1619,7 @@ export const AdminDashboard: React.FC = () => {
         : {}),
       title: liTitle.trim(),
       type: liType,
-      url: liUrl.trim(),
+      url: normalizedLiUrl,
       instructions: liInstructions.trim(),
       ...(liTopic.trim() ? { topic: liTopic.trim() } : {}),
       ...(liAssignedStudentIds.length > 0 ? { assignedStudentIds: liAssignedStudentIds } : {}),
@@ -1632,8 +1640,8 @@ export const AdminDashboard: React.FC = () => {
           existingClassLessons: classLessonsDocs,
           actor,
         });
-      } catch {
-        // Non-fatal fallback; item is still saved in lessonItems
+      } catch (syncErr) {
+        console.warn('[AdminDashboard] syncLessonItemToClassLessons warning:', syncErr);
       }
       // Ensure unit exists too
       if (!units.some((u) => u.levelId === effectiveLevelId && u.unitNumber === liUnitNum)) {
@@ -4324,7 +4332,7 @@ export const AdminDashboard: React.FC = () => {
                 }));
                 return saved;
               }
-              return saveContentLesson(
+              const saved = await saveContentLesson(
                 lesson,
                 {
                   uid: effectiveProfile?.uid || '',
@@ -4333,6 +4341,24 @@ export const AdminDashboard: React.FC = () => {
                 },
                 Boolean(recordVersion)
               );
+              if (saved.status === 'published') {
+                try {
+                  await syncPublishedMasterLessonToClassLessons({
+                    lesson: saved,
+                    cohorts: classes,
+                    sessions,
+                    existingClassLessons: classLessonsDocs,
+                    actor: {
+                      uid: effectiveProfile?.uid || '',
+                      email: effectiveProfile?.email || '',
+                      role: effectiveRole || 'owner',
+                    },
+                  });
+                } catch (syncErr) {
+                  console.warn('[AdminDashboard] syncPublishedMasterLessonToClassLessons warning:', syncErr);
+                }
+              }
+              return saved;
             }}
             onDeleteLessonToTrash={async (lesson) => {
               const actor = {

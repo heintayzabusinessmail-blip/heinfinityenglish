@@ -977,9 +977,24 @@ export const StudentActivityMonitorWorkspace: React.FC<
         setPresenceError(null);
       },
       (err) => {
-        console.warn('[StudentActivity] presence listener:', err.message);
+        console.warn('[StudentActivity] presence listener:', err.code, err.message);
         setPresenceLoading(false);
-        setPresenceError('Could not load live student presence right now.');
+        const code = (err as { code?: string })?.code || '';
+        if (code === 'failed-precondition') {
+          setPresenceError(
+            'Live student presence needs a Firestore index on presence (teacherIds, Array-contains). Check browser console for the direct link.'
+          );
+        } else if (code === 'permission-denied') {
+          setPresenceError(
+            'Could not load live student presence (missing Firestore permission for presence).'
+          );
+        } else if (code === 'resource-exhausted') {
+          setPresenceError(
+            'Could not load live student presence right now (daily Firestore quota reached).'
+          );
+        } else {
+          setPresenceError('Could not load live student presence right now.');
+        }
       }
     );
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
   doc,
@@ -34,15 +35,23 @@ export interface UploadedAssetChunkDoc {
   createdAt: string;
 }
 
+export interface ResolvedAssetState {
+  status: 'loading' | 'ready' | 'error';
+  url: string;
+  error?: string;
+}
+
 const resolvedBlobUrlCache = new Map<string, string>();
-const inFlightResolutions = new Map<string, Promise<string>>();
+const inFlightResolutions = new Map<string, Promise<ResolvedAssetState>>();
 
 export function isFirestoreAssetUrl(url?: string | null): boolean {
   if (!url) return false;
   const trimmed = url.trim();
   return (
     trimmed.startsWith(FIRESTORE_ASSET_URL_PREFIX) ||
-    trimmed.startsWith('firestore-asset://')
+    trimmed.startsWith('firestore-asset://') ||
+    /^https?:\/\/[^/]+\/firestore-asset\/[^/]+/i.test(trimmed) ||
+    trimmed.startsWith('/firestore-asset/')
   );
 }
 
@@ -59,7 +68,8 @@ export function extractFirestoreAssetId(url?: string | null): string | null {
     const assetId = rest.split('/')[0]?.trim();
     return assetId || null;
   }
-  return null;
+  const pathMatch = trimmed.match(/\/firestore-asset\/([^/?#]+)/i);
+  return pathMatch?.[1]?.trim() || null;
 }
 
 export function inferMimeTypeFromFileName(fileName: string, fallback = 'application/octet-stream'): string {
@@ -204,30 +214,37 @@ export async function uploadFileToFirestoreChunks(params: {
   };
 }
 
-/**
- * Resolves a `https://heinfinityenglish.app/firestore-asset/{assetId}/{fileName}` URL
- * into a browser `blob:...` Object URL by fetching and reassembling its Firestore chunks.
- */
-export async function resolveFirestoreAssetUrl(rawUrl?: string | null): Promise<string> {
-  if (!rawUrl) return '';
-  if (!isFirestoreAssetUrl(rawUrl)) return rawUrl;
+async function resolveFirestoreAssetDetailed(rawUrl?: string | null): Promise<ResolvedAssetState> {
+  if (!rawUrl) return { status: 'error', url: '', error: 'Missing file URL.' };
+  if (!isFirestoreAssetUrl(rawUrl)) {
+    return { status: 'ready', url: rawUrl };
+  }
 
   const assetId = extractFirestoreAssetId(rawUrl);
-  if (!assetId) return rawUrl;
+  if (!assetId) {
+    return { status: 'error', url: '', error: 'Invalid uploaded file reference.' };
+  }
 
   const cached = resolvedBlobUrlCache.get(assetId);
-  if (cached) return cached;
+  if (cached) {
+    return { status: 'ready', url: cached };
+  }
 
   const existingPromise = inFlightResolutions.get(assetId);
   if (existingPromise) return existingPromise;
 
-  const promise = (async () => {
+  const promise = (async (): Promise<ResolvedAssetState> => {
     try {
       const metaSnap = await getDoc(doc(db, 'uploadedAssets', assetId));
       const meta = metaSnap.exists() ? (metaSnap.data() as UploadedAssetMetaDoc) : null;
       const chunksSnap = await getDocs(collection(db, 'uploadedAssets', assetId, 'chunks'));
       if (chunksSnap.empty) {
-        return rawUrl;
+        console.warn('[FirestoreAssetStorage] Uploaded file chunks not found:', assetId);
+        return {
+          status: 'error',
+          url: '',
+          error: 'This uploaded file could not be found in storage. Please ask your teacher to re-upload it.',
+        };
       }
       const sortedChunks = chunksSnap.docs
         .map((d) => d.data() as UploadedAssetChunkDoc)
@@ -240,10 +257,17 @@ export async function resolveFirestoreAssetUrl(rawUrl?: string | null): Promise<
       const blob = new Blob([bytes as unknown as BlobPart], { type: mimeType });
       const blobUrl = URL.createObjectURL(blob);
       resolvedBlobUrlCache.set(assetId, blobUrl);
-      return blobUrl;
+      return { status: 'ready', url: blobUrl };
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
       console.warn('[FirestoreAssetStorage] Failed to resolve Firestore asset:', assetId, err);
-      return rawUrl;
+      const friendly =
+        code === 'permission-denied'
+          ? 'Sign in with a verified account to view this file (or check Firestore rules for uploadedAssets).'
+          : code === 'resource-exhausted'
+            ? 'Daily file storage limit reached. Please try again later.'
+            : 'Could not load this uploaded file right now. Tap Try again.';
+      return { status: 'error', url: '', error: friendly };
     } finally {
       inFlightResolutions.delete(assetId);
     }
@@ -254,13 +278,32 @@ export async function resolveFirestoreAssetUrl(rawUrl?: string | null): Promise<
 }
 
 /**
- * React hook that resolves an array of candidate URLs (including `firestore-asset` URLs)
- * into browser-renderable `blob:...` URLs.
+ * Resolves a `https://heinfinityenglish.app/firestore-asset/{assetId}/{fileName}` URL
+ * into a browser `blob:...` Object URL by fetching and reassembling its Firestore chunks.
+ * Returns `''` (never the non-resolvable virtual domain URL) if chunks cannot be loaded.
  */
-export function useResolvedAssetUrlMap(
-  urls: Array<string | undefined | null>
-): Record<string, string> {
-  const [resolvedMap, setResolvedMap] = useState<Record<string, string>>({});
+export async function resolveFirestoreAssetUrl(rawUrl?: string | null): Promise<string> {
+  const res = await resolveFirestoreAssetDetailed(rawUrl);
+  return res.status === 'ready' ? res.url : '';
+}
+
+/**
+ * React hook that tracks loading / ready / error status for any Firestore-chunked asset URLs.
+ * Automatically re-attempts once Firebase Auth finishes hydrating, and supports manual retries.
+ */
+export function useResolvedAssetStates(
+  urls: Array<string | undefined | null>,
+  retryNonce = 0
+): Record<string, ResolvedAssetState> {
+  const [stateMap, setStateMap] = useState<Record<string, ResolvedAssetState>>({});
+  const [authUid, setAuthUid] = useState<string>(() => auth.currentUser?.uid || '');
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUid(user?.uid || '');
+    });
+    return () => unsub();
+  }, []);
 
   const keySignature = urls
     .filter((u): u is string => Boolean(u && isFirestoreAssetUrl(u)))
@@ -273,10 +316,36 @@ export function useResolvedAssetUrlMap(
     );
     if (firestoreUrls.length === 0) return;
 
+    // Seed immediate cached hits and mark uncached entries as loading so UI never mounts the virtual domain URL
+    setStateMap((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const u of firestoreUrls) {
+        const aid = extractFirestoreAssetId(u);
+        const cached = aid ? resolvedBlobUrlCache.get(aid) : undefined;
+        if (cached) {
+          if (next[u]?.status !== 'ready' || next[u]?.url !== cached) {
+            next[u] = { status: 'ready', url: cached };
+            changed = true;
+          }
+        } else if (!next[u] || (retryNonce > 0 && next[u].status === 'error')) {
+          next[u] = { status: 'loading', url: '' };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+
     firestoreUrls.forEach((u) => {
-      void resolveFirestoreAssetUrl(u).then((blobUrl) => {
-        if (!cancelled && blobUrl) {
-          setResolvedMap((prev) => (prev[u] === blobUrl ? prev : { ...prev, [u]: blobUrl }));
+      void resolveFirestoreAssetDetailed(u).then((res) => {
+        if (!cancelled) {
+          setStateMap((prev) => {
+            const cur = prev[u];
+            if (cur && cur.status === res.status && cur.url === res.url && cur.error === res.error) {
+              return prev;
+            }
+            return { ...prev, [u]: res };
+          });
         }
       });
     });
@@ -284,7 +353,24 @@ export function useResolvedAssetUrlMap(
     return () => {
       cancelled = true;
     };
-  }, [keySignature]);
+  }, [keySignature, authUid, retryNonce]);
 
-  return resolvedMap;
+  return stateMap;
+}
+
+/**
+ * React hook that resolves an array of candidate URLs (including `firestore-asset` URLs)
+ * into browser-renderable `blob:...` URLs. Never returns unresolved virtual marker URLs.
+ */
+export function useResolvedAssetUrlMap(
+  urls: Array<string | undefined | null>
+): Record<string, string> {
+  const states = useResolvedAssetStates(urls);
+  const out: Record<string, string> = {};
+  for (const [raw, st] of Object.entries(states)) {
+    if (st.status === 'ready' && st.url) {
+      out[raw] = st.url;
+    }
+  }
+  return out;
 }

@@ -73,7 +73,11 @@ import {
   isGoogleDriveOrSlidesUrl,
 } from '../utils/myanmar';
 import { getCanonicalEmpowerUnitTitle } from '../utils/levelTemplateEngine';
-import { isFirestoreAssetUrl, useResolvedAssetUrlMap } from '../utils/firestoreAssetStorage';
+import {
+  isFirestoreAssetUrl,
+  useResolvedAssetStates,
+  useResolvedAssetUrlMap,
+} from '../utils/firestoreAssetStorage';
 
 /**
  * Safe rich-text renderer using pure React elements (zero dangerouslySetInnerHTML).
@@ -654,15 +658,19 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
           </div>
 
           {block.url && (
-            <a
-              href={editorResolvedAssetUrls[block.url] || block.url}
-              download={isFirestoreAssetUrl(block.url) ? block.fileName || true : undefined}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs text-[#8A1F31] hover:underline inline-flex items-center gap-1"
-            >
-              Preview / download <ExternalLink className="w-3 h-3" />
-            </a>
+            isFirestoreAssetUrl(block.url) && !editorResolvedAssetUrls[block.url] ? (
+              <span className="text-xs text-[#6E6468]">Loading file preview…</span>
+            ) : (
+              <a
+                href={editorResolvedAssetUrls[block.url] || block.url}
+                download={isFirestoreAssetUrl(block.url) ? block.fileName || true : undefined}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs text-[#8A1F31] hover:underline inline-flex items-center gap-1"
+              >
+                Preview / download <ExternalLink className="w-3 h-3" />
+              </a>
+            )
           )}
         </div>
 
@@ -851,7 +859,20 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
                 type="url"
                 disabled={disabled}
                 value={block.url || ''}
-                onChange={(e) => updateSingleBlock(block.id, { url: e.target.value })}
+                onChange={(e) => {
+                  const nextUrl = e.target.value;
+                  if (block.fileName && !isFirestoreAssetUrl(nextUrl)) {
+                    updateSingleBlock(block.id, {
+                      url: nextUrl,
+                      fileName: undefined,
+                      fileSizeBytes: undefined,
+                      fileMimeType: undefined,
+                      storagePath: undefined,
+                    });
+                  } else {
+                    updateSingleBlock(block.id, { url: nextUrl });
+                  }
+                }}
                 placeholder={
                   block.type === 'video'
                     ? 'YouTube or Google Drive video URL'
@@ -2079,9 +2100,33 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
   } | null>(null);
   const [studentGoogleShareMap, setStudentGoogleShareMap] = useState<Record<string, GoogleShareCheckResult>>({});
   const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
-  const studentResolvedAssetUrls = useResolvedAssetUrlMap(
-    (lesson.blocks || []).map((b) => b.url)
+  const [assetRetryNonce, setAssetRetryNonce] = useState(0);
+  const studentAssetStates = useResolvedAssetStates(
+    (lesson.blocks || []).map((b) => b.url),
+    assetRetryNonce
   );
+
+  const getBlockAssetInfo = (rawUrl?: string) => {
+    const trimmed = (rawUrl || '').trim();
+    if (!trimmed) {
+      return { isFsAsset: false, state: null, url: '' };
+    }
+    if (isFirestoreAssetUrl(trimmed)) {
+      const st = studentAssetStates[trimmed] || { status: 'loading' as const, url: '' };
+      return {
+        isFsAsset: true,
+        state: st,
+        url: st.status === 'ready' ? st.url : '',
+      };
+    }
+    const normalized =
+      /^(?:docs\.google\.com|drive\.google\.com|www\.youtube\.com|youtu\.be|canva\.com|www\.canva\.com)\//i.test(
+        trimmed
+      )
+        ? `https://${trimmed}`
+        : trimmed;
+    return { isFsAsset: false, state: null, url: normalized };
+  };
 
   // Check Google Slides / Drive sharing status on student view so private files show a friendly message
   useEffect(() => {
@@ -2300,11 +2345,26 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
               );
 
             case 'image': {
-              const effectiveImgUrl =
-                (block.url && studentResolvedAssetUrls[block.url]) || block.url || '';
+              const imgAsset = getBlockAssetInfo(block.url);
+              const effectiveImgUrl = imgAsset.url;
               return (
                 <figure key={block.id} className="space-y-2">
-                  {effectiveImgUrl ? (
+                  {imgAsset.isFsAsset && imgAsset.state?.status === 'loading' ? (
+                    <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FAF5F4]/60 dark:bg-[#181417] p-8 text-center text-xs text-[#6E6468]">
+                      Loading image…
+                    </div>
+                  ) : imgAsset.isFsAsset && imgAsset.state?.status === 'error' ? (
+                    <div className="rounded-2xl border border-[#C4342D]/30 bg-[#FCEBEA]/70 dark:bg-[#3A191B]/50 p-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[#9B1C1C] dark:text-[#FCA5A5]">
+                      <span>{imgAsset.state.error || 'Could not load uploaded image.'}</span>
+                      <button
+                        type="button"
+                        onClick={() => setAssetRetryNonce((n) => n + 1)}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1F1A1D] border border-[#C4342D]/30 font-semibold cursor-pointer"
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  ) : effectiveImgUrl ? (
                     <img
                       src={effectiveImgUrl}
                       alt={block.title || 'Lesson visual'}
@@ -2378,19 +2438,19 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
             }
 
             case 'audio': {
-              const effectiveAudioUrl =
-                (block.url && studentResolvedAssetUrls[block.url]) || block.url || '';
+              const audioAsset = getBlockAssetInfo(block.url);
+              const effectiveAudioUrl = audioAsset.url;
               const max = Number(block.maxPlays) || 0;
               const used = audioPlays[block.id] || 0;
               const limitReached = max > 0 && used >= max;
               const isDriveAudio = Boolean(block.url && isGoogleDriveOrSlidesUrl(block.url));
               const isPrivateGoogle = studentGoogleShareMap[block.id]?.status === 'private';
               const directAudioUrl = effectiveAudioUrl
-                ? isFirestoreAssetUrl(block.url)
+                ? audioAsset.isFsAsset
                   ? effectiveAudioUrl
                   : getGoogleDriveAudioDirectUrl(effectiveAudioUrl)
                 : '';
-              const driveEmbed = isDriveAudio ? getEmbedUrl('Video', block.url || '') : null;
+              const driveEmbed = isDriveAudio ? getEmbedUrl('Video', effectiveAudioUrl || block.url || '') : null;
 
               return (
                 <div key={block.id} className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] p-4 space-y-2.5">
@@ -2406,7 +2466,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       {effectiveAudioUrl && (
                         <a
                           href={effectiveAudioUrl}
-                          download={isFirestoreAssetUrl(block.url) ? block.fileName || true : undefined}
+                          download={audioAsset.isFsAsset ? block.fileName || true : undefined}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-xs text-[#8A1F31] hover:underline inline-flex items-center gap-1"
@@ -2416,7 +2476,22 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       )}
                     </div>
                   </div>
-                  {isPrivateGoogle ? (
+                  {audioAsset.isFsAsset && audioAsset.state?.status === 'loading' ? (
+                    <div className="text-xs text-[#6E6468] bg-[#FAF5F4]/80 dark:bg-[#181417] px-3 py-2.5 rounded-xl">
+                      Loading audio clip…
+                    </div>
+                  ) : audioAsset.isFsAsset && audioAsset.state?.status === 'error' ? (
+                    <div className="text-xs text-[#9B1C1C] bg-[#FCEBEA]/75 px-3 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2">
+                      <span>{audioAsset.state.error || 'Could not load audio clip.'}</span>
+                      <button
+                        type="button"
+                        onClick={() => setAssetRetryNonce((n) => n + 1)}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-[#C4342D]/30 font-semibold cursor-pointer"
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  ) : isPrivateGoogle ? (
                     <div className="text-xs text-[#8F5B14] bg-[#FFF6E0] px-3 py-2.5 rounded-xl flex items-start gap-2">
                       <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                       <span>
@@ -2455,18 +2530,28 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
             }
 
             case 'slides': {
-              const effectiveSlideUrl =
-                (block.url && studentResolvedAssetUrls[block.url]) || block.url || '';
+              const slideAsset = getBlockAssetInfo(block.url);
+              const effectiveSlideUrl = slideAsset.url;
               const urlLower = (block.url || '').toLowerCase();
+              const isExternalDeck =
+                isGoogleDriveOrSlidesUrl(block.url) ||
+                /canva\.com\/design\/|onedrive\.live\.com|1drv\.ms\/|sharepoint\.com|office\.com/i.test(
+                  urlLower
+                );
               const isPdf =
-                block.fileMimeType === 'application/pdf' ||
-                (block.fileName || '').toLowerCase().endsWith('.pdf') ||
-                urlLower.endsWith('.pdf') ||
-                urlLower.startsWith('data:application/pdf');
+                !isExternalDeck &&
+                (block.fileMimeType === 'application/pdf' ||
+                  (block.fileName || '').toLowerCase().endsWith('.pdf') ||
+                  urlLower.endsWith('.pdf') ||
+                  urlLower.startsWith('data:application/pdf'));
               const isPptx =
-                (block.fileName || '').toLowerCase().endsWith('.pptx') ||
-                urlLower.includes('.pptx');
-              const { canEmbed, embedUrl } = getEmbedUrl('Slides', block.url || '');
+                !isExternalDeck &&
+                ((block.fileName || '').toLowerCase().endsWith('.pptx') ||
+                  urlLower.includes('.pptx'));
+              const { canEmbed, embedUrl } = getEmbedUrl(
+                'Slides',
+                slideAsset.isFsAsset ? '' : effectiveSlideUrl || block.url || ''
+              );
               const activeEmbedUrl =
                 isPdf && effectiveSlideUrl
                   ? effectiveSlideUrl
@@ -2481,7 +2566,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                     <span className="text-sm font-semibold flex items-center gap-2">
                       <Presentation className="w-4 h-4 text-[#8A1F31]" />
                       {block.title || 'Lesson Slides'}
-                      {block.fileSizeBytes ? (
+                      {block.fileSizeBytes && !isExternalDeck ? (
                         <span className="text-xs font-normal text-[#6E6468]">
                           ({formatFileSize(block.fileSizeBytes)})
                         </span>
@@ -2507,18 +2592,36 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       {effectiveSlideUrl && (
                         <a
                           href={effectiveSlideUrl}
-                          download={block.fileName || undefined}
+                          download={slideAsset.isFsAsset ? block.fileName || true : undefined}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-xs font-medium text-[#8A1F31] hover:underline inline-flex items-center gap-1"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          {isPptx ? 'Download PPTX' : 'Open / Download'}
+                          {isPptx ? 'Download PPTX' : isExternalDeck ? 'Open slides' : 'Open / Download'}
                         </a>
                       )}
                     </div>
                   </div>
-                  {isPrivateGoogle ? (
+                  {slideAsset.isFsAsset && slideAsset.state?.status === 'loading' ? (
+                    <div className="p-8 text-center text-xs text-[#6E6468] bg-[#FAF5F4]/60 dark:bg-[#181417]">
+                      Loading slides file…
+                    </div>
+                  ) : slideAsset.isFsAsset && slideAsset.state?.status === 'error' ? (
+                    <div className="p-5 bg-[#FCEBEA]/70 dark:bg-[#3A191B]/50 text-xs text-[#9B1C1C] dark:text-[#FCA5A5] flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{slideAsset.state.error || 'Could not load uploaded slides right now.'}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAssetRetryNonce((n) => n + 1)}
+                        className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#1F1A1D] border border-[#C4342D]/30 font-semibold cursor-pointer"
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  ) : isPrivateGoogle ? (
                     <div className="p-5 bg-[#FFF6E0]/75 dark:bg-[#2F2414]/40 text-xs text-[#8F5B14] dark:text-[#FFD23F] flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-start gap-2.5">
                         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -2542,6 +2645,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                     </div>
                   ) : isPdf && effectiveSlideUrl ? (
                     <iframe
+                      key={effectiveSlideUrl}
                       src={effectiveSlideUrl}
                       title={block.title || 'PDF Slides'}
                       className="w-full h-[520px] border-0 bg-white"
@@ -2549,6 +2653,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                     />
                   ) : canEmbed && embedUrl ? (
                     <iframe
+                      key={embedUrl}
                       src={embedUrl}
                       title={block.title || 'Slides'}
                       className="w-full aspect-video min-h-[300px] sm:min-h-[420px] border-0 bg-white"
@@ -2560,12 +2665,12 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       {effectiveSlideUrl && (
                         <a
                           href={effectiveSlideUrl}
-                          download={block.fileName || true}
+                          download={slideAsset.isFsAsset ? block.fileName || true : undefined}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="hq-btn-secondary text-xs"
                         >
-                          <Download className="w-3.5 h-3.5" /> Download slides
+                          <Download className="w-3.5 h-3.5" /> {isExternalDeck ? 'Open slides' : 'Download slides'}
                         </a>
                       )}
                     </div>
@@ -2576,23 +2681,29 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
 
             case 'file':
             case 'pdf': {
-              const effectiveFileUrl =
-                (block.url && studentResolvedAssetUrls[block.url]) || block.url || '';
+              const fileAsset = getBlockAssetInfo(block.url);
+              const effectiveFileUrl = fileAsset.url;
               const urlLower = (block.url || '').toLowerCase();
+              const isExternalGoogle = isGoogleDriveOrSlidesUrl(block.url);
               const isPdf =
-                block.type === 'pdf' ||
-                block.fileMimeType === 'application/pdf' ||
-                (block.fileName || '').toLowerCase().endsWith('.pdf') ||
-                urlLower.endsWith('.pdf') ||
-                urlLower.startsWith('data:application/pdf');
+                !isExternalGoogle &&
+                (block.type === 'pdf' ||
+                  block.fileMimeType === 'application/pdf' ||
+                  (block.fileName || '').toLowerCase().endsWith('.pdf') ||
+                  urlLower.endsWith('.pdf') ||
+                  urlLower.startsWith('data:application/pdf'));
               const isImage =
-                (block.fileMimeType || '').startsWith('image/') ||
-                /\.(png|jpg|jpeg|webp)$/i.test(block.fileName || block.url || '');
-              const { canEmbed, embedUrl } = getEmbedUrl('PDF-worksheet', block.url || '');
+                !isExternalGoogle &&
+                ((block.fileMimeType || '').startsWith('image/') ||
+                  /\.(png|jpg|jpeg|webp)$/i.test(block.fileName || block.url || ''));
+              const { canEmbed, embedUrl } = getEmbedUrl(
+                'PDF-worksheet',
+                fileAsset.isFsAsset ? '' : effectiveFileUrl || block.url || ''
+              );
               const viewerUrl =
-                !isFirestoreAssetUrl(block.url) && canEmbed && embedUrl
+                !fileAsset.isFsAsset && canEmbed && embedUrl
                   ? embedUrl
-                  : isPdf
+                  : isPdf && effectiveFileUrl
                     ? effectiveFileUrl
                     : '';
               const isPrivateGoogle = studentGoogleShareMap[block.id]?.status === 'private';
@@ -2604,7 +2715,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       <div className="text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] flex items-center gap-2">
                         <FileText className="w-4 h-4 text-[#8A1F31]" />
                         <span>{block.title || block.fileName || 'Worksheet & Handout'}</span>
-                        {block.fileSizeBytes ? (
+                        {block.fileSizeBytes && !isExternalGoogle ? (
                           <span className="text-xs font-normal text-[#6E6468]">
                             ({formatFileSize(block.fileSizeBytes)})
                           </span>
@@ -2632,7 +2743,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       {effectiveFileUrl && (
                         <a
                           href={effectiveFileUrl}
-                          download={block.fileName || true}
+                          download={fileAsset.isFsAsset ? block.fileName || true : undefined}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="hq-btn-secondary text-xs shrink-0"
@@ -2642,7 +2753,25 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       )}
                     </div>
                   </div>
-                  {isPrivateGoogle ? (
+                  {fileAsset.isFsAsset && fileAsset.state?.status === 'loading' ? (
+                    <div className="p-8 border-t border-[#EFE5E3] dark:border-[#2E272B] text-center text-xs text-[#6E6468] bg-[#FAF5F4]/60 dark:bg-[#181417]">
+                      Loading uploaded file…
+                    </div>
+                  ) : fileAsset.isFsAsset && fileAsset.state?.status === 'error' ? (
+                    <div className="p-5 border-t border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCEBEA]/70 dark:bg-[#3A191B]/50 text-xs text-[#9B1C1C] dark:text-[#FCA5A5] flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{fileAsset.state.error || 'Could not load this uploaded file right now.'}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAssetRetryNonce((n) => n + 1)}
+                        className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#1F1A1D] border border-[#C4342D]/30 font-semibold cursor-pointer"
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  ) : isPrivateGoogle ? (
                     <div className="p-4 border-t border-[#EFE5E3] dark:border-[#2E272B] bg-[#FFF6E0]/75 text-xs text-[#8F5B14] flex items-start gap-2">
                       <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                       <span>
@@ -2651,6 +2780,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                     </div>
                   ) : viewerUrl ? (
                     <iframe
+                      key={viewerUrl}
                       src={viewerUrl}
                       title={block.title || 'Worksheet PDF'}
                       className="w-full h-[460px] border-t border-[#EFE5E3] dark:border-[#2E272B] bg-white"
