@@ -1071,6 +1071,133 @@
     "openNowMigrationDesc": "Sets all lesson practice sets, B2 unit review sets, sessions, and class overrides to open_now and clears future release dates (including 31 Dec dates). Preserves student attempts, scores, and results.",
     "setAllOpenNowBtn": "Set all to open_now",
     "confirmOpenNowYes": "Confirm & open all now"
+  },
+  "studentGuide": {
+    "pageSummary": "Learn what you can do on every page of your Student Portal.",
+    "helpBoxToggle": "What can I do here?",
+    "openBtn": "Open",
+    "openThisTabBtn": "Open this tab",
+    "showLabel": "Show",
+    "hideLabel": "Hide",
+    "markDoneAria": "Mark step as done",
+    "markNotDoneAria": "Mark step as not done",
+    "sections": {
+      "startHere": "Start here",
+      "whichTab": "Which tab do I need?",
+      "classDay": "What to do on a class day",
+      "everyTab": "Every tab explained",
+      "buttonsEveryPage": "Buttons on every page",
+      "yourPrivacy": "Your privacy"
+    },
+    "whichTab": {
+      "overview": "Join my class",
+      "lessons": "See the slides again",
+      "practice": "Practise what I learned",
+      "schedule": "Check my class time",
+      "work": "Send my homework",
+      "results": "See my scores and weak points",
+      "grades": "Download my certificate",
+      "attendance": "Check if I was marked present",
+      "invoices": "Pay or send my payment screenshot",
+      "comms": "Ask my teacher something"
+    },
+    "classDay": {
+      "s1": "Before class: open Home and check today's lesson and time.",
+      "s2": "At class time: tap Join live class. You can do this from 15 minutes before the start.",
+      "s3": "After class: open Practice & Quizzes and do that lesson's 10 questions.",
+      "s4": "Before the due date: open Homework and submit your work.",
+      "s5": "Once a week: open Results and practise your weakest topics."
+    },
+    "tabs": {
+      "guide": {
+        "p1": "Follow the 7 short steps to learn the website.",
+        "p2": "Tick each step when you finish it.",
+        "p3": "Come back here any time you forget something."
+      },
+      "overview": {
+        "p1": "See your next class, with the day, time and lesson.",
+        "p2": "Tap Join live class to enter the class. This also marks your attendance.",
+        "p3": "Add the class to your calendar.",
+        "p4": "Open today's lesson and start today's practice.",
+        "p5": "If you study in more than one class, tap a class card to switch."
+      },
+      "practice": {
+        "p1": "Lesson practice: 10 questions for each lesson. You see your score straight away.",
+        "p2": "Try again: do it as many times as you like. You get new questions first.",
+        "p3": "Unit Review Bank: choose one skill and do up to 20 questions from the whole unit.",
+        "p4": "Speaking is optional. You can skip it.",
+        "p5": "If a set shows a lock and a date, it opens on that date."
+      },
+      "lessons": {
+        "p1": "See every lesson in your class, in order.",
+        "p2": "Tap Open lesson to see the slides and other materials.",
+        "p3": "To do that lesson's questions, open Practice & Quizzes.",
+        "p4": "A lesson is marked done automatically after you finish its practice set.",
+        "p5": "Missed a class? Study the lesson here."
+      },
+      "schedule": {
+        "p1": "See all your classes, with the date, time and lesson.",
+        "p2": "Times are shown in your own time zone, with Myanmar time under them.",
+        "p3": "Tap Add to calendar so you don't forget a class."
+      },
+      "work": {
+        "p1": "Open the homework.",
+        "p2": "Read what to do.",
+        "p3": "Do the task. You can type your answer, or send a file, a voice recording or a link.",
+        "p4": "Submit it before the due time.",
+        "p5": "Come back later to read your teacher's feedback."
+      },
+      "results": {
+        "p1": "See your average score and how many practice sets you have finished.",
+        "p2": "Skill Mastery shows how well you do in each skill.",
+        "p3": "Weakest 5 Topics shows what to work on. Tap Practise this to start.",
+        "p4": "See your best score for every lesson."
+      },
+      "grades": {
+        "p1": "Read your progress reports from your teacher.",
+        "p2": "Download your certificate as a PDF when your teacher gives you one.",
+        "p3": "Each certificate has a code, so a school or employer can check that it is real."
+      },
+      "attendance": {
+        "p1": "See each class: Present, Late, Excused or Absent.",
+        "p2": "Present: you tap Join from 15 minutes before to 10 minutes after the start.",
+        "p3": "Late: you tap Join more than 10 minutes after the start.",
+        "p4": "If something looks wrong, tell your teacher in Messages."
+      },
+      "invoices": {
+        "p1": "Open your invoice and check the amount and due date.",
+        "p2": "Tap Pay / Upload Proof and pay by one of the methods shown.",
+        "p3": "Upload your payment screenshot.",
+        "p4": "Wait for the school to check it.",
+        "p5": "Download your receipt."
+      },
+      "comms": {
+        "p1": "Open Direct Inbox to write to your teacher privately. Other students can't see it. You can also read school announcements here.",
+        "p2": "Ask about a lesson, homework, a class time or a payment.",
+        "p3": "Read your teacher's replies here."
+      },
+      "profile": {
+        "p1": "Check that your name and details are correct.",
+        "p2": "Use your real full name."
+      }
+    },
+    "buttons": {
+      "searchLabel": "Search",
+      "searchDesc": "Find a page or lesson quickly",
+      "langLabel": "EN / မြန်မာ",
+      "langDesc": "Change the website language",
+      "timeLabel": "Time, Change",
+      "timeDesc": "Choose where you live, so class times are correct",
+      "bellLabel": "Bell",
+      "bellDesc": "See new homework, lessons and feedback",
+      "darkLabel": "Dark",
+      "darkDesc": "Make the screen dark at night",
+      "helpLabel": "Help",
+      "helpDesc": "Open help",
+      "signOutLabel": "Arrow at the bottom",
+      "signOutDesc": "Sign out"
+    },
+    "privacyBody": "Your teacher can see when you were last active, which lessons and practice you did, and your answers. This is only to help you learn. Nothing outside this website is tracked."
   }
 }
 

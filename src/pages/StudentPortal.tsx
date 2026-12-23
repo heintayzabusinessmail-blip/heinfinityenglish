@@ -166,6 +166,10 @@ import {
   SpotlightTooltipBanner,
 } from '../components/InteractiveGuideWorkspace';
 import {
+  StudentHowToUsePage,
+  StudentTabHelpBox,
+} from '../components/StudentGuideHub';
+import {
   StudentPrivacyNoticeBanner,
   useStudentActivityTracker,
 } from '../components/StudentActivityMonitorWorkspace';
@@ -3304,12 +3308,15 @@ export const StudentPortal: React.FC = () => {
   const studentPageHeader: PageHeaderConfig = (() => {
     switch (activeTab) {
       case 'guide':
-        return {
-          title: '6 Easy Steps to Use Heinfinity English',
-          summary: isGuardian
-            ? 'Interactive step-by-step walkthrough for Parents & Guardians.'
-            : 'Interactive step-by-step walkthrough for your Student Portal.',
-        };
+        return isGuardian
+          ? {
+              title: '6 Easy Steps to Use Heinfinity English',
+              summary: 'Interactive step-by-step walkthrough for Parents & Guardians.',
+            }
+          : {
+              title: t('nav.howToUse', { defaultValue: 'How to use' }),
+              summary: t('studentGuide.pageSummary'),
+            };
       case 'overview':
         return {
           title: t('student.welcomeBack', { name: displayName.split(' ')[0] }),
@@ -3451,6 +3458,9 @@ export const StudentPortal: React.FC = () => {
       }}
     >
       <div className="space-y-6">
+        {!isGuardian && activeTab !== 'guide' && (
+          <StudentTabHelpBox studentId={targetStudentId} tabId={activeTab} />
+        )}
         <FirstSignInTourModal
           profile={effectiveProfile || null}
           role={isGuardian ? 'guardian' : 'student'}
@@ -3472,37 +3482,52 @@ export const StudentPortal: React.FC = () => {
           componentName={`StudentPortal:${activeTab}`}
         >
         {/* INTERACTIVE HOW TO USE WALKTHROUGH */}
-        {activeTab === 'guide' && (
-          <InteractiveGuideWorkspace
-            role={isGuardian ? 'guardian' : 'student'}
-            profile={
-              effectiveProfile
-                ? {
-                    ...effectiveProfile,
-                    guideProgress: localGuideProgress || effectiveProfile.guideProgress,
-                  }
-                : null
-            }
-            onProgressUpdated={(next) => setLocalGuideProgress(next)}
-            onNavigateToStepTarget={(targetTab, spotlight) => {
-              const tabMap: Record<string, StudentTab> = {
-                profile: 'profile',
-                overview: 'overview',
-                lessons: 'lessons',
-                practice: 'practice',
-                grades: 'grades',
-                results: 'results',
-                fees: 'invoices',
-                invoices: 'invoices',
-                messages: 'comms',
-                comms: 'comms',
-                schedule: 'schedule',
-              };
-              selectStudentTab(tabMap[targetTab] || 'overview');
-              setActiveSpotlight(spotlight);
-            }}
-          />
-        )}
+        {activeTab === 'guide' &&
+          (isGuardian ? (
+            <InteractiveGuideWorkspace
+              role="guardian"
+              profile={
+                effectiveProfile
+                  ? {
+                      ...effectiveProfile,
+                      guideProgress: localGuideProgress || effectiveProfile.guideProgress,
+                    }
+                  : null
+              }
+              onProgressUpdated={(next) => setLocalGuideProgress(next)}
+              onNavigateToStepTarget={(targetTab, spotlight) => {
+                const tabMap: Record<string, StudentTab> = {
+                  profile: 'profile',
+                  overview: 'overview',
+                  lessons: 'lessons',
+                  practice: 'practice',
+                  work: 'work',
+                  grades: 'grades',
+                  results: 'results',
+                  fees: 'invoices',
+                  invoices: 'invoices',
+                  messages: 'comms',
+                  comms: 'comms',
+                  schedule: 'schedule',
+                };
+                selectStudentTab(tabMap[targetTab] || 'overview');
+                setActiveSpotlight(spotlight);
+              }}
+            />
+          ) : (
+            <StudentHowToUsePage
+              profile={
+                effectiveProfile
+                  ? {
+                      ...effectiveProfile,
+                      guideProgress: localGuideProgress || effectiveProfile.guideProgress,
+                    }
+                  : null
+              }
+              onOpenTab={(tabId) => selectStudentTab(tabId)}
+              onProgressUpdated={(next) => setLocalGuideProgress(next)}
+            />
+          ))}
 
         {/* Guardian Read-Only Banner */}
         {isGuardian && (
@@ -4854,6 +4879,7 @@ export const StudentPortal: React.FC = () => {
             studentName={displayName}
             guardianUid={linkedStudent?.guardianUid || effectiveProfile?.guardianUid || ''}
             isGuardian={isGuardian}
+            hideHowToBox={!isGuardian}
             classes={classes}
             selectedClassId={activeClass?.id}
             onSelectClass={selectStudentClass}

@@ -53,6 +53,7 @@ interface StudentHomeworkWorkspaceProps {
   studentName: string;
   guardianUid?: string;
   isGuardian?: boolean;
+  hideHowToBox?: boolean;
   classes: ClassCohort[];
   selectedClassId?: string;
   onSelectClass?: (classId: string) => void;
@@ -137,6 +138,7 @@ function isPdfMime(mime?: string, url?: string): boolean {
 export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> = ({
   studentId,
   isGuardian = false,
+  hideHowToBox = false,
   classes,
   selectedClassId,
   onSelectClass,
@@ -1415,46 +1417,49 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
         </div>
       )}
 
-      {/* Collapsible "How homework works" Box (remembers closed) */}
-      <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] overflow-hidden">
-        <button
-          type="button"
-          onClick={toggleHowTo}
-          className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FCF8F7] dark:hover:bg-white/5 transition-colors cursor-pointer"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <HelpCircle className="w-4 h-4 text-[#8A1F31] shrink-0" />
-            <span className="text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-              {t('homework.howItWorksTitle', 'How homework works')}
+      {/* Collapsible "How homework works" Box (remembers closed; merged into StudentTabHelpBox for students) */}
+      {!hideHowToBox && (
+        <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] overflow-hidden">
+          <button
+            type="button"
+            onClick={toggleHowTo}
+            aria-expanded={howToOpen}
+            className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FCF8F7] dark:hover:bg-white/5 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <HelpCircle className="w-4 h-4 text-[#8A1F31] shrink-0" />
+              <span className="text-sm font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                {t('homework.howItWorksTitle', 'How homework works')}
+              </span>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#6E6468] dark:text-[#A89CA0] shrink-0">
+              {howToOpen ? t('homework.hideGuide', 'Hide') : t('homework.showGuide', 'Show')}
+              {howToOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             </span>
-          </div>
-          <span className="inline-flex items-center gap-1 text-xs font-medium text-[#6E6468] dark:text-[#A89CA0] shrink-0">
-            {howToOpen ? t('homework.hideGuide', 'Hide') : t('homework.showGuide', 'Show')}
-            {howToOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-          </span>
-        </button>
+          </button>
 
-        {howToOpen && (
-          <div className="px-4 sm:px-5 pb-4 pt-1 border-t border-[#EFE5E3] dark:border-[#2E272B]">
-            <ol className="grid grid-cols-1 sm:grid-cols-5 gap-3 pt-3 text-xs sm:text-sm">
-              {[
-                t('homework.studentStep1', '1) Open the homework.'),
-                t('homework.studentStep2', '2) Read What to do.'),
-                t('homework.studentStep3', '3) Do the task.'),
-                t('homework.studentStep4', '4) Submit before the due time.'),
-                t('homework.studentStep5', "5) Read your teacher's feedback."),
-              ].map((stepText, idx) => (
-                <li
-                  key={idx}
-                  className="rounded-lg bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] p-3 text-[#1F1A1C] dark:text-[#F4EDEF] leading-snug"
-                >
-                  {stepText}
-                </li>
-              ))}
-            </ol>
-          </div>
-        )}
-      </div>
+          {howToOpen && (
+            <div className="px-4 sm:px-5 pb-4 pt-1 border-t border-[#EFE5E3] dark:border-[#2E272B]">
+              <ol className="grid grid-cols-1 sm:grid-cols-5 gap-3 pt-3 text-xs sm:text-sm">
+                {[
+                  t('homework.studentStep1', '1) Open the homework.'),
+                  t('homework.studentStep2', '2) Read What to do.'),
+                  t('homework.studentStep3', '3) Do the task.'),
+                  t('homework.studentStep4', '4) Submit before the due time.'),
+                  t('homework.studentStep5', "5) Read your teacher's feedback."),
+                ].map((stepText, idx) => (
+                  <li
+                    key={idx}
+                    className="rounded-lg bg-[#FCF8F7] dark:bg-[#181417] border border-[#EFE5E3] dark:border-[#2E272B] p-3 text-[#1F1A1C] dark:text-[#F4EDEF] leading-snug"
+                  >
+                    {stepText}
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Empty State when no homework assigned yet */}
       {visibleHomework.length === 0 ? (
