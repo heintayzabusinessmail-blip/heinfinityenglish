@@ -105,6 +105,11 @@ export function handleFirestoreError(
   path: string | null
 ): never {
   if (isFirestoreQuotaError(error)) {
+    try {
+      window.localStorage.setItem('heinfinity_firestore_quota_paused_at_v1', String(Date.now()));
+    } catch {
+      // Ignore storage error
+    }
     console.warn(`[Firestore Quota] Falling back to cached data for ${operationType} on ${path || 'query'}.`);
     if (operationType === OperationType.LIST) {
       return undefined as never;
@@ -137,6 +142,47 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+/**
+ * Clears Firestore's on-device IndexedDB local cache + app caches on sign-out
+ * so shared devices do not retain another user's cached Firestore records.
+ */
+export async function clearFirestoreLocalCacheOnSignOut(): Promise<void> {
+  if (!isBrowser) return;
+  try {
+    // Delete IndexedDB databases owned by Firestore and our asset cache
+    const idbAny = window.indexedDB as IDBFactory & {
+      databases?: () => Promise<Array<{ name?: string }>>;
+    };
+    if (typeof idbAny.databases === 'function') {
+      const dbs = await idbAny.databases();
+      await Promise.all(
+        dbs
+          .map((d) => d.name || '')
+          .filter(
+            (name) =>
+              name.startsWith('firestore/') ||
+              name.startsWith('heinfinity_asset_cache')
+          )
+          .map(
+            (name) =>
+              new Promise<void>((resolve) => {
+                try {
+                  const req = window.indexedDB.deleteDatabase(name);
+                  req.onsuccess = () => resolve();
+                  req.onerror = () => resolve();
+                  req.onblocked = () => resolve();
+                } catch {
+                  resolve();
+                }
+              })
+          )
+      );
+    }
+  } catch {
+    // Non-fatal on browsers without indexedDB.databases()
+  }
+}
+
 export let firestoreConnectionStatus: 'checking' | 'connected' | 'offline' = 'checking';
 
 async function testConnection() {
@@ -144,7 +190,14 @@ async function testConnection() {
     await getDocFromServer(doc(db, 'test', 'connection'));
     firestoreConnectionStatus = 'connected';
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    if (isFirestoreQuotaError(error)) {
+      try {
+        window.localStorage.setItem('heinfinity_firestore_quota_paused_at_v1', String(Date.now()));
+      } catch {
+        // Ignore
+      }
+      firestoreConnectionStatus = 'connected';
+    } else if (error instanceof Error && error.message.includes('the client is offline')) {
       firestoreConnectionStatus = 'offline';
       console.error('Please check your Firebase configuration.');
     } else {

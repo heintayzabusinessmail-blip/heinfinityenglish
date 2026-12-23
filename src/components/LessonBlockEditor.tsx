@@ -76,7 +76,6 @@ import { getCanonicalEmpowerUnitTitle } from '../utils/levelTemplateEngine';
 import {
   isFirestoreAssetUrl,
   useResolvedAssetStates,
-  useResolvedAssetUrlMap,
 } from '../utils/firestoreAssetStorage';
 
 /**
@@ -348,7 +347,21 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
     };
   }, [blocks]);
 
-  const editorResolvedAssetUrls = useResolvedAssetUrlMap(blocks.map((b) => b.url));
+  const [editorRequestedAssets, setEditorRequestedAssets] = useState<Set<string>>(() => new Set());
+  const editorAssetStates = useResolvedAssetStates(
+    blocks.map((b) => b.url),
+    0,
+    { lazy: true, requestedUrls: editorRequestedAssets }
+  );
+  const requestEditorAsset = (url?: string) => {
+    if (!url) return;
+    setEditorRequestedAssets((prev) => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  };
 
   const updateBlocks = (next: LessonBlock[]) => {
     onChange({
@@ -658,12 +671,39 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
           </div>
 
           {block.url && (
-            isFirestoreAssetUrl(block.url) && !editorResolvedAssetUrls[block.url] ? (
-              <span className="text-xs text-[#6E6468]">Loading file preview…</span>
+            isFirestoreAssetUrl(block.url) ? (
+              (() => {
+                const st = editorAssetStates[block.url];
+                if (st?.status === 'ready' && st.url) {
+                  return (
+                    <a
+                      href={st.url}
+                      download={block.fileName || true}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-xs text-[#8A1F31] hover:underline inline-flex items-center gap-1"
+                    >
+                      Preview / download <ExternalLink className="w-3 h-3" />
+                    </a>
+                  );
+                }
+                if (st?.status === 'loading') {
+                  return <span className="text-xs text-[#6E6468]">Loading file…</span>;
+                }
+                return (
+                  <button
+                    type="button"
+                    onClick={() => requestEditorAsset(block.url)}
+                    className="text-xs text-[#8A1F31] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    {st?.status === 'error' ? 'Retry preview' : 'Load preview / download'}
+                  </button>
+                );
+              })()
             ) : (
               <a
-                href={editorResolvedAssetUrls[block.url] || block.url}
-                download={isFirestoreAssetUrl(block.url) ? block.fileName || true : undefined}
+                href={block.url}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-xs text-[#8A1F31] hover:underline inline-flex items-center gap-1"
@@ -2101,9 +2141,21 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
   const [studentGoogleShareMap, setStudentGoogleShareMap] = useState<Record<string, GoogleShareCheckResult>>({});
   const iframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
   const [assetRetryNonce, setAssetRetryNonce] = useState(0);
+  const [requestedAssetUrls, setRequestedAssetUrls] = useState<Set<string>>(() => new Set());
+  const requestStudentAsset = (rawUrl?: string) => {
+    const trimmed = (rawUrl || '').trim();
+    if (!trimmed) return;
+    setRequestedAssetUrls((prev) => {
+      if (prev.has(trimmed)) return prev;
+      const next = new Set(prev);
+      next.add(trimmed);
+      return next;
+    });
+  };
   const studentAssetStates = useResolvedAssetStates(
     (lesson.blocks || []).map((b) => b.url),
-    assetRetryNonce
+    assetRetryNonce,
+    { lazy: true, requestedUrls: requestedAssetUrls }
   );
 
   const getBlockAssetInfo = (rawUrl?: string) => {
@@ -2112,7 +2164,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
       return { isFsAsset: false, state: null, url: '' };
     }
     if (isFirestoreAssetUrl(trimmed)) {
-      const st = studentAssetStates[trimmed] || { status: 'loading' as const, url: '' };
+      const st = studentAssetStates[trimmed] || { status: 'idle' as const, url: '' };
       return {
         isFsAsset: true,
         state: st,
@@ -2349,7 +2401,18 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
               const effectiveImgUrl = imgAsset.url;
               return (
                 <figure key={block.id} className="space-y-2">
-                  {imgAsset.isFsAsset && imgAsset.state?.status === 'loading' ? (
+                  {imgAsset.isFsAsset && imgAsset.state?.status === 'idle' ? (
+                    <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FAF5F4]/60 dark:bg-[#181417] p-6 flex flex-wrap items-center justify-between gap-3 text-xs text-[#6E6468]">
+                      <span>{block.fileName || block.title || 'Uploaded image'} is ready to open.</span>
+                      <button
+                        type="button"
+                        onClick={() => requestStudentAsset(block.url)}
+                        className="hq-btn-secondary text-xs cursor-pointer"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" /> Open image
+                      </button>
+                    </div>
+                  ) : imgAsset.isFsAsset && imgAsset.state?.status === 'loading' ? (
                     <div className="rounded-2xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FAF5F4]/60 dark:bg-[#181417] p-8 text-center text-xs text-[#6E6468]">
                       Loading image…
                     </div>
@@ -2358,7 +2421,10 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       <span>{imgAsset.state.error || 'Could not load uploaded image.'}</span>
                       <button
                         type="button"
-                        onClick={() => setAssetRetryNonce((n) => n + 1)}
+                        onClick={() => {
+                          requestStudentAsset(block.url);
+                          setAssetRetryNonce((n) => n + 1);
+                        }}
                         className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1F1A1D] border border-[#C4342D]/30 font-semibold cursor-pointer"
                       >
                         Try again
@@ -2476,7 +2542,18 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       )}
                     </div>
                   </div>
-                  {audioAsset.isFsAsset && audioAsset.state?.status === 'loading' ? (
+                  {audioAsset.isFsAsset && audioAsset.state?.status === 'idle' ? (
+                    <div className="text-xs text-[#6E6468] bg-[#FAF5F4]/80 dark:bg-[#181417] px-3 py-2.5 rounded-xl flex flex-wrap items-center justify-between gap-2">
+                      <span>Tap to load this audio clip on your device.</span>
+                      <button
+                        type="button"
+                        onClick={() => requestStudentAsset(block.url)}
+                        className="hq-btn-secondary text-xs cursor-pointer"
+                      >
+                        <Play className="w-3.5 h-3.5" /> Load audio
+                      </button>
+                    </div>
+                  ) : audioAsset.isFsAsset && audioAsset.state?.status === 'loading' ? (
                     <div className="text-xs text-[#6E6468] bg-[#FAF5F4]/80 dark:bg-[#181417] px-3 py-2.5 rounded-xl">
                       Loading audio clip…
                     </div>
@@ -2485,7 +2562,10 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       <span>{audioAsset.state.error || 'Could not load audio clip.'}</span>
                       <button
                         type="button"
-                        onClick={() => setAssetRetryNonce((n) => n + 1)}
+                        onClick={() => {
+                          requestStudentAsset(block.url);
+                          setAssetRetryNonce((n) => n + 1);
+                        }}
                         className="px-2.5 py-1 rounded-lg bg-white border border-[#C4342D]/30 font-semibold cursor-pointer"
                       >
                         Try again
@@ -2603,7 +2683,20 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       )}
                     </div>
                   </div>
-                  {slideAsset.isFsAsset && slideAsset.state?.status === 'loading' ? (
+                  {slideAsset.isFsAsset && slideAsset.state?.status === 'idle' ? (
+                    <div className="p-5 bg-[#FAF5F4]/60 dark:bg-[#181417] text-xs text-[#6E6468] flex flex-wrap items-center justify-between gap-3">
+                      <span>
+                        {block.fileName || block.title || 'Uploaded slides'} — saved on your device after you open it once.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => requestStudentAsset(block.url)}
+                        className="hq-btn-secondary text-xs cursor-pointer"
+                      >
+                        <Presentation className="w-3.5 h-3.5" /> Open slides
+                      </button>
+                    </div>
+                  ) : slideAsset.isFsAsset && slideAsset.state?.status === 'loading' ? (
                     <div className="p-8 text-center text-xs text-[#6E6468] bg-[#FAF5F4]/60 dark:bg-[#181417]">
                       Loading slides file…
                     </div>
@@ -2615,7 +2708,10 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setAssetRetryNonce((n) => n + 1)}
+                        onClick={() => {
+                          requestStudentAsset(block.url);
+                          setAssetRetryNonce((n) => n + 1);
+                        }}
                         className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#1F1A1D] border border-[#C4342D]/30 font-semibold cursor-pointer"
                       >
                         Try again
@@ -2753,7 +2849,20 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       )}
                     </div>
                   </div>
-                  {fileAsset.isFsAsset && fileAsset.state?.status === 'loading' ? (
+                  {fileAsset.isFsAsset && fileAsset.state?.status === 'idle' ? (
+                    <div className="p-5 border-t border-[#EFE5E3] dark:border-[#2E272B] bg-[#FAF5F4]/60 dark:bg-[#181417] text-xs text-[#6E6468] flex flex-wrap items-center justify-between gap-3">
+                      <span>
+                        {block.fileName || block.title || 'Uploaded worksheet'} — tap to open and cache on this device.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => requestStudentAsset(block.url)}
+                        className="hq-btn-secondary text-xs cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Open file
+                      </button>
+                    </div>
+                  ) : fileAsset.isFsAsset && fileAsset.state?.status === 'loading' ? (
                     <div className="p-8 border-t border-[#EFE5E3] dark:border-[#2E272B] text-center text-xs text-[#6E6468] bg-[#FAF5F4]/60 dark:bg-[#181417]">
                       Loading uploaded file…
                     </div>
@@ -2765,7 +2874,10 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setAssetRetryNonce((n) => n + 1)}
+                        onClick={() => {
+                          requestStudentAsset(block.url);
+                          setAssetRetryNonce((n) => n + 1);
+                        }}
                         className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#1F1A1D] border border-[#C4342D]/30 font-semibold cursor-pointer"
                       >
                         Try again

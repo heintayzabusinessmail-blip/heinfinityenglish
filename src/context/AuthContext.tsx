@@ -7,14 +7,21 @@ import {
   signOut,
   User as FirebaseUser,
 } from 'firebase/auth';
-import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import {
   auth,
   authPersistenceReady,
+  clearFirestoreLocalCacheOnSignOut,
   db,
   googleProvider,
   isFirestoreQuotaError,
 } from '../firebase/config';
+import {
+  clearQuestionBankDeviceCache,
+  isQuotaPaused,
+  markQuotaExceeded,
+} from '../utils/firestoreQuotaGuard';
+import { clearAssetDeviceCache } from '../utils/firestoreAssetStorage';
 import { buildDemoDataset, DemoDataset } from '../data/demoData';
 import {
   GeneralSettings,
@@ -36,7 +43,6 @@ import {
   suggestCountryFromTimeZone,
 } from '../utils/worldTime';
 import {
-  runOneTimeHghHomeworkMigration,
   updateUserLanguage,
   updateUserLocationTimeZone,
 } from '../services/firestoreService';
@@ -364,45 +370,84 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [language]);
 
-  // Live subscription to public settings/translations (Owner-editable Myanmar overrides + Myanmar digits flag)
+  // One-time cached load of public settings/translations (avoids continuous onSnapshot listener on every visitor)
   useEffect(() => {
-    const unsub = onSnapshot(
-      doc(db, 'settings', 'translations'),
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as TranslationsSettings;
-          const overrides =
-            data.overrides && typeof data.overrides === 'object' ? data.overrides : {};
-          const digitsOn = Boolean(data.myanmarDigits);
-          setTranslationOverrides(overrides);
-          setMyanmarDigitsState(digitsOn);
-          setMyanmarDigitsEnabled(digitsOn);
-          applyMyanmarOverrides(overrides);
-          setTranslationsVersion((v) => v + 1);
-        } else {
-          setTranslationOverrides({});
-          setMyanmarDigitsState(false);
-          setMyanmarDigitsEnabled(false);
-          applyMyanmarOverrides({});
-          setTranslationsVersion((v) => v + 1);
-        }
-      },
-      (err) => {
-        console.warn('[Heinfinity i18n] Translations settings listener warning:', err);
+    let active = true;
+    const CACHE_KEY = 'heinfinity_translations_settings_cache_v1';
+    const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+    const applySettings = (data?: TranslationsSettings | null) => {
+      if (!active) return;
+      if (data) {
+        const overrides =
+          data.overrides && typeof data.overrides === 'object' ? data.overrides : {};
+        const digitsOn = Boolean(data.myanmarDigits);
+        setTranslationOverrides(overrides);
+        setMyanmarDigitsState(digitsOn);
+        setMyanmarDigitsEnabled(digitsOn);
+        applyMyanmarOverrides(overrides);
+        setTranslationsVersion((v) => v + 1);
+      } else {
+        setTranslationOverrides({});
+        setMyanmarDigitsState(false);
+        setMyanmarDigitsEnabled(false);
+        applyMyanmarOverrides({});
+        setTranslationsVersion((v) => v + 1);
       }
-    );
-    return () => unsub();
+    };
+
+    try {
+      const cachedRaw = localStorage.getItem(CACHE_KEY);
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw) as { savedAt: number; data: TranslationsSettings | null };
+        if (parsed && Date.now() - (parsed.savedAt || 0) < CACHE_TTL_MS) {
+          applySettings(parsed.data);
+          return () => {
+            active = false;
+          };
+        }
+      }
+    } catch {
+      // Fall through to one-time Firestore read
+    }
+
+    if (isQuotaPaused()) {
+      return () => {
+        active = false;
+      };
+    }
+
+    void getDoc(doc(db, 'settings', 'translations'))
+      .then((snap) => {
+        const data = snap.exists() ? (snap.data() as TranslationsSettings) : null;
+        applySettings(data);
+        try {
+          localStorage.setItem(CACHE_KEY, JSON.stringify({ savedAt: Date.now(), data }));
+        } catch {
+          // ignore storage quota errors
+        }
+      })
+      .catch((err) => {
+        if (isFirestoreQuotaError(err)) markQuotaExceeded();
+        console.warn('[Heinfinity i18n] Translations settings read warning:', err);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Live subscription to settings/general for Owner-only developerDemoEnabled toggle
+  // One-time load of settings/general for Owner-only developerDemoEnabled toggle (keyed on stable uid + role)
   useEffect(() => {
-    if (!profile || profile.role !== 'owner') {
+    if (!profile?.uid || profile.role !== 'owner') {
       setDeveloperDemoEnabled(false);
       return;
     }
-    const unsub = onSnapshot(
-      doc(db, 'settings', 'general'),
-      (snap) => {
+    if (isQuotaPaused()) return;
+    let active = true;
+    void getDoc(doc(db, 'settings', 'general'))
+      .then((snap) => {
+        if (!active) return;
         if (snap.exists()) {
           const data = snap.data() as GeneralSettings;
           const enabled = Boolean(data.developerDemoEnabled);
@@ -414,42 +459,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else {
           setDeveloperDemoEnabled(false);
         }
-      },
-      () => undefined
-    );
-    return () => unsub();
-  }, [profile]);
-
-  // One-time safe migration for pre-existing "hgh" homework in "Private class with Henary"
-  const hghMigrationStartedRef = useRef(false);
-  useEffect(() => {
-    if (!profile || isDemoSandbox) return;
-    if (profile.role !== 'owner' && profile.role !== 'admin' && profile.role !== 'teacher') return;
-    if (hghMigrationStartedRef.current) return;
-    const DONE_KEY = 'heinfinity_hgh_migration_done_v1';
-    try {
-      if (localStorage.getItem(DONE_KEY) === '1') {
-        hghMigrationStartedRef.current = true;
-        return;
-      }
-    } catch {
-      // ignore
-    }
-    hghMigrationStartedRef.current = true;
-    runOneTimeHghHomeworkMigration({
-      uid: profile.uid,
-      email: profile.email,
-      displayName: profile.displayName,
-    })
-      .then(() => {
-        try {
-          localStorage.setItem(DONE_KEY, '1');
-        } catch {
-          // ignore
-        }
       })
-      .catch(() => undefined);
-  }, [profile, isDemoSandbox]);
+      .catch((err) => {
+        if (isFirestoreQuotaError(err)) markQuotaExceeded();
+      });
+    return () => {
+      active = false;
+    };
+  }, [profile?.uid, profile?.role]);
 
   // Sync signed-in user's preferred language (or default to Myanmar for MM country / my browser)
   useEffect(() => {
@@ -488,10 +505,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [firebaseUser, isDemoSandbox, profile?.uid]
   );
 
-  // Sync Firebase Auth & User Profile document
+  // Sync Firebase Auth & User Profile document (one-time getDoc, no live listener)
   useEffect(() => {
-    let unsubProfile: (() => void) | null = null;
-    let unsubSec: (() => void) | null = null;
     let currentAuthUid: string | null = null;
     let persistenceReadyComplete = false;
 
@@ -503,15 +518,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
-      if (unsubProfile) {
-        unsubProfile();
-        unsubProfile = null;
-      }
-      if (unsubSec) {
-        unsubSec();
-        unsubSec = null;
-      }
-
       currentAuthUid = fbUser?.uid ?? null;
       setFirebaseUser(fbUser);
       setAuthError(null);
@@ -672,6 +678,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         saveCachedUserProfile(fallbackProfile);
         setProfile((prev) => prev || fallbackProfile);
         if (isFirestoreQuotaError(err)) {
+          markQuotaExceeded();
           console.warn('[Heinfinity Auth] Firestore quota reached during profile read; using cached profile.');
           setAuthError(null);
         } else {
@@ -684,67 +691,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (currentAuthUid !== fbUser.uid) return;
 
-      // Live profile subscription
-      unsubProfile = onSnapshot(
-        userRef,
-        (docSnap) => {
-          if (currentAuthUid !== fbUser.uid) return;
-          if (docSnap.exists()) {
-            const raw = normalizeUserProfile(docSnap.data() as UserProfile);
-            const p: UserProfile =
-              isOwnerEmail && (raw.role !== 'owner' || raw.status !== 'Active')
-                ? { ...raw, role: 'owner', status: 'Active' }
-                : raw;
-            saveCachedUserProfile(p);
-            setProfile((prev) => {
-              if (
-                prev &&
-                prev.uid === p.uid &&
-                prev.role === p.role &&
-                prev.status === p.status &&
-                prev.displayName === p.displayName &&
-                prev.language === p.language &&
-                prev.timeZone === p.timeZone &&
-                prev.updatedAt === p.updatedAt
-              ) {
-                return prev;
-              }
-              return p;
-            });
-
-            // Load admin security settings ONLY if owner/admin
-            if ((p.role === 'owner' || p.role === 'admin') && !unsubSec) {
-              unsubSec = onSnapshot(
-                doc(db, 'settings', 'security'),
-                (secSnap) => {
-                  if (secSnap.exists()) {
-                    setSecuritySettings(secSnap.data() as SecuritySettings);
-                  }
-                },
-                (secErr) => {
-                  console.warn('[Heinfinity Auth] Security settings snapshot warning:', secErr);
-                }
-              );
+      // Load admin security settings ONCE (no live listener) ONLY if owner/admin
+      if (
+        resolvedInitialProfile &&
+        (resolvedInitialProfile.role === 'owner' || resolvedInitialProfile.role === 'admin') &&
+        !isQuotaPaused()
+      ) {
+        getDoc(doc(db, 'settings', 'security'))
+          .then((secSnap) => {
+            if (currentAuthUid !== fbUser.uid) return;
+            if (secSnap.exists()) {
+              setSecuritySettings(secSnap.data() as SecuritySettings);
             }
-          } else if (resolvedInitialProfile) {
-            setProfile((prev) => prev || resolvedInitialProfile);
-          }
-          setLoading(false);
-        },
-        (error) => {
-          console.warn(`[Heinfinity Auth] Live profile listener warning on users/${fbUser.uid}:`, error);
-          if (resolvedInitialProfile) {
-            setProfile((prev) => prev || resolvedInitialProfile);
-          }
-          setLoading(false);
-        }
-      );
+          })
+          .catch((secErr) => {
+            if (isFirestoreQuotaError(secErr)) markQuotaExceeded();
+            console.warn('[Heinfinity Auth] Security settings read warning:', secErr);
+          });
+      }
+
+      setLoading(false);
     });
 
     return () => {
       unsubAuth();
-      if (unsubProfile) unsubProfile();
-      if (unsubSec) unsubSec();
     };
   }, []);
 
@@ -846,6 +816,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (auth.currentUser) {
       await signOut(auth);
     }
+    // Clear Firestore persistent cache & on-device lesson/question caches on sign-out
+    clearQuestionBankDeviceCache();
+    await Promise.allSettled([
+      clearAssetDeviceCache(),
+      clearFirestoreLocalCacheOnSignOut(),
+    ]);
   }, []);
 
   const setPreviewRole = useCallback((role: PreviewRole) => {

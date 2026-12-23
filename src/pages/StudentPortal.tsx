@@ -47,7 +47,17 @@ import {
   ChevronDown,
   ChevronRight,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase/config';
+import { db, handleFirestoreError, isFirestoreQuotaError, OperationType } from '../firebase/config';
+import {
+  enqueueStudentWork,
+  flushPendingStudentWork,
+  getPendingStudentWork,
+  isQuotaPaused,
+  loadScopedQuestionBank,
+  markQuotaExceeded,
+  QUOTA_RETRY_INTERVAL_MS,
+  QUOTA_SAVED_ON_DEVICE_MSG,
+} from '../utils/firestoreQuotaGuard';
 import { useAuth } from '../context/AuthContext';
 import { DEFAULT_PUBLIC_SITE_CONFIG } from '../data/placementBank';
 import {
@@ -634,6 +644,66 @@ export const StudentPortal: React.FC = () => {
     `sub_work_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
   );
   const [workStatusMsg, setWorkStatusMsg] = useState<string | null>(null);
+  const [pendingWorkCount, setPendingWorkCount] = useState<number>(0);
+  const [quotaSavedNotice, setQuotaSavedNotice] = useState<boolean>(false);
+  const demoDataRef = useRef(demoData);
+  demoDataRef.current = demoData;
+  const loadedStudentGroupsRef = useRef<Set<string>>(new Set());
+
+  // Sync queued offline/quota-protected student work count & retry at most once every 15 minutes
+  useEffect(() => {
+    const uid = effectiveProfile?.uid;
+    if (!uid || useLocalDemo || isGuardian) {
+      setPendingWorkCount(0);
+      return;
+    }
+
+    const syncCount = () => {
+      const items = getPendingStudentWork(uid);
+      setPendingWorkCount(items.length);
+      if (items.length === 0) setQuotaSavedNotice(false);
+    };
+    syncCount();
+
+    const attemptFlush = async () => {
+      const result = await flushPendingStudentWork(uid, {
+        sendQuizAttempt: async (payload) => {
+          const res = await submitQuizAttempt(payload);
+          if (res?.attempt) {
+            setQuizAttempts((prev) => [
+              res.attempt,
+              ...prev.filter((a) => a.id !== res.attempt.id),
+            ]);
+          }
+        },
+        sendSubmission: async (payload) => {
+          const saved = await createSubmission(payload);
+          setSubmissions((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
+        },
+        sendMastery: async (payload) => {
+          await saveStudentMastery(payload);
+          setStudentMasteryDoc(payload);
+        },
+      });
+      setPendingWorkCount(result.remainingCount);
+      if (result.remainingCount === 0) {
+        setQuotaSavedNotice(false);
+      }
+    };
+
+    void attemptFlush();
+    const timer = window.setInterval(() => {
+      void attemptFlush();
+    }, QUOTA_RETRY_INTERVAL_MS);
+    const onOnline = () => {
+      void attemptFlush();
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [effectiveProfile?.uid, useLocalDemo, isGuardian]);
 
   useEffect(() => {
     if (effectiveProfile) {
@@ -642,302 +712,316 @@ export const StudentPortal: React.FC = () => {
       setEditCity(effectiveProfile.city || 'Yangon');
       setEditAgeGroup(effectiveProfile.ageGroup || 'Adult (18+)');
     }
-  }, [effectiveProfile]);
+  }, [effectiveProfile?.uid, effectiveProfile?.displayName, effectiveProfile?.phoneTelegram, effectiveProfile?.city, effectiveProfile?.ageGroup]);
 
-  // Load data from either Demo State OR live Firestore (strictly scoped to student/guardian!)
+  // Demo mode hydration (never triggers Firestore listener teardown!)
   useEffect(() => {
-    if (!effectiveProfile) return;
+    if (!effectiveProfile || !useLocalDemo) return;
+    const dd = demoDataRef.current;
+    const stu = dd.users.find((u) => u.uid === targetStudentId) || effectiveProfile;
+    setLinkedStudent(stu);
+    const stuEnr = dd.enrollments.filter((e) => e.studentId === targetStudentId);
+    setEnrollments(stuEnr);
+    const classIds = new Set(stuEnr.map((e) => e.classId));
+    setClasses(dd.classes.filter((c) => classIds.has(c.id) || c.studentIds.includes(targetStudentId)));
+    setSessions(dd.sessions.filter((s) => s.studentIds.includes(targetStudentId)));
+    setAttendance(dd.attendance.filter((a) => a.studentId === targetStudentId));
+    setUnits(dd.units);
+    setLevelLessonItems(dd.lessonItems.filter((li) => li.scope !== 'class'));
+    setClassLessonItems(
+      dd.lessonItems.filter(
+        (li) =>
+          li.scope === 'class' &&
+          ((li.classId && classIds.has(li.classId)) || (li.studentIds || []).includes(targetStudentId))
+      )
+    );
+    setUnitProgress(dd.unitProgress.filter((up) => up.studentId === targetStudentId));
+    setAllowedDomains(dd.generalSettings.allowedPracticeDomains);
+    setGeneralSettings(dd.generalSettings);
+    setQuizzes(dd.quizzes.filter((q) => q.published));
+    setQuizAttempts(dd.quizAttempts.filter((a) => a.studentId === targetStudentId));
+    setSubmissions(dd.submissions.filter((s) => s.studentId === targetStudentId));
+    setGrades(dd.grades.filter((g) => g.studentId === targetStudentId));
+    setRubrics(dd.rubrics);
+    setReportCards(dd.reportCards.filter((r) => r.studentId === targetStudentId));
+    setCertificates(dd.certificates.filter((c) => c.studentId === targetStudentId));
+    setFinanceSettings(dd.financeSettings);
+    setInvoices(dd.invoices.filter((i) => i.studentId === targetStudentId));
+    setPayments(dd.payments.filter((p) => p.studentId === targetStudentId));
+    setCredits(dd.credits.filter((c) => c.studentId === targetStudentId));
+    setRescheduleRequests(dd.rescheduleRequests.filter((r) => r.studentId === targetStudentId));
+    setAnnouncements(dd.announcements);
+    setMessages(dd.messages.filter((m) => m.studentId === targetStudentId));
+    setPublicSiteConfig(dd.publicSiteConfig);
+    setPublishedStudioLessons((dd.contentTree || []).filter((l) => l.status === 'published'));
+    setPublishedStudioAssessments((dd.assessments || []).filter((a) => a.status === 'published'));
+    setLevels(dd.levels || []);
+    setStudentMasteryDoc(
+      (dd.studentMastery || []).find((m) => m.studentId === targetStudentId) || null
+    );
+  }, [useLocalDemo, effectiveProfile?.uid, targetStudentId, demoData]);
 
-    if (useLocalDemo) {
-      const stu = demoData.users.find((u) => u.uid === targetStudentId) || effectiveProfile;
-      setLinkedStudent(stu);
-      const stuEnr = demoData.enrollments.filter((e) => e.studentId === targetStudentId);
-      setEnrollments(stuEnr);
-      const classIds = new Set(stuEnr.map((e) => e.classId));
-      setClasses(demoData.classes.filter((c) => classIds.has(c.id) || c.studentIds.includes(targetStudentId)));
-      setSessions(demoData.sessions.filter((s) => s.studentIds.includes(targetStudentId)));
-      setAttendance(demoData.attendance.filter((a) => a.studentId === targetStudentId));
-      setUnits(demoData.units);
-      setLevelLessonItems(demoData.lessonItems.filter((li) => li.scope !== 'class'));
-      setClassLessonItems(
-        demoData.lessonItems.filter(
-          (li) =>
-            li.scope === 'class' &&
-            ((li.classId && classIds.has(li.classId)) || (li.studentIds || []).includes(targetStudentId))
-        )
-      );
-      setUnitProgress(demoData.unitProgress.filter((up) => up.studentId === targetStudentId));
-      setAllowedDomains(demoData.generalSettings.allowedPracticeDomains);
-      setGeneralSettings(demoData.generalSettings);
-      setQuizzes(demoData.quizzes.filter((q) => q.published));
-      setQuizAttempts(demoData.quizAttempts.filter((a) => a.studentId === targetStudentId));
-      setSubmissions(demoData.submissions.filter((s) => s.studentId === targetStudentId));
-      setGrades(demoData.grades.filter((g) => g.studentId === targetStudentId));
-      setRubrics(demoData.rubrics);
-      setReportCards(demoData.reportCards.filter((r) => r.studentId === targetStudentId));
-      setCertificates(demoData.certificates.filter((c) => c.studentId === targetStudentId));
-      setFinanceSettings(demoData.financeSettings);
-      setInvoices(demoData.invoices.filter((i) => i.studentId === targetStudentId));
-      setPayments(demoData.payments.filter((p) => p.studentId === targetStudentId));
-      setCredits(demoData.credits.filter((c) => c.studentId === targetStudentId));
-      // Phase 4 student-scoped demo collections
-      setRescheduleRequests(
-        demoData.rescheduleRequests.filter((r) => r.studentId === targetStudentId)
-      );
-      setAnnouncements(demoData.announcements);
-      setMessages(demoData.messages.filter((m) => m.studentId === targetStudentId));
-      setPublicSiteConfig(demoData.publicSiteConfig);
-      // Part 6A: Published lessons & assessments only
-      setPublishedStudioLessons(
-        (demoData.contentTree || []).filter((l) => l.status === 'published')
-      );
-      setPublishedStudioAssessments(
-        (demoData.assessments || []).filter((a) => a.status === 'published')
-      );
-      // Part 7: Levels & studentMastery
-      setLevels(demoData.levels || []);
-      setStudentMasteryDoc(
-        (demoData.studentMastery || []).find((m) => m.studentId === targetStudentId) || null
-      );
-      return;
-    }
+  // Core live Firestore loader (stable deps: uid + role only — NEVER restarts on demoData/profile rerenders)
+  // Live onSnapshot is reserved ONLY for messages (+ sessions below). Everything else uses one-time getDocs/getDoc.
+  useEffect(() => {
+    if (!effectiveProfile?.uid || useLocalDemo) return;
+    loadedStudentGroupsRef.current = new Set();
 
+    let cancelled = false;
     const unsubs: (() => void)[] = [];
-
-    if (isGuardian && targetStudentId) {
-      getDoc(doc(db, 'users', targetStudentId))
-        .then((snap) => {
-          if (snap.exists()) setLinkedStudent(normalizeUserProfile(snap.data() as UserProfile));
-        })
-        .catch(() => undefined);
-    } else {
-      setLinkedStudent(effectiveProfile ? normalizeUserProfile(effectiveProfile) : null);
-    }
-
     const fieldFilter = isGuardian ? 'guardianUid' : 'studentId';
     const uidToMatch = effectiveProfile.uid;
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'enrollments'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setEnrollments(snap.docs.map((d) => normalizeEnrollment(d.data() as Enrollment))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(
-          collection(db, 'classes'),
-          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
-        ),
-        (snap) => setClasses(snap.docs.map((d) => normalizeClassCohort(d.data() as ClassCohort))),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'attendance'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setAttendance(snap.docs.map((d) => d.data() as AttendanceRecord)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'attendance')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'unitProgress'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setUnitProgress(snap.docs.map((d) => d.data() as UnitProgress)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'unitProgress')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'levels'), where('published', '==', true)),
-        (snap) => setLevels(snap.docs.map((d) => d.data() as Level).sort((a, b) => a.order - b.order)),
-        () => undefined
-      )
-    );
-    if (targetStudentId) {
-      unsubs.push(
-        onSnapshot(
-          doc(db, 'studentMastery', targetStudentId),
-          (snap) => {
-            setStudentMasteryDoc(snap.exists() ? (snap.data() as StudentMasteryDoc) : null);
-          },
-          () => undefined
-        )
-      );
-    }
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'quizAttempts'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setQuizAttempts(snap.docs.map((d) => d.data() as QuizAttempt)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'quizAttempts')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'submissions'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setSubmissions(snap.docs.map((d) => d.data() as Submission)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'submissions')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'grades'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setGrades(snap.docs.map((d) => d.data() as Grade)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'grades')
-      )
-    );
-
-    if (!isGuardian) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'rubrics'), where('passMarkPct', '>=', 0)),
-          (snap) => setRubrics(snap.docs.map((d) => d.data() as RubricConfig)),
-          () => undefined
-        )
-      );
-    }
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'reportCards'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setReportCards(snap.docs.map((d) => d.data() as ReportCard)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'reportCards')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'certificates'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setCertificates(snap.docs.map((d) => d.data() as Certificate)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'certificates')
-      )
-    );
-
-    // Phase 3: Own invoices, payments, credits (Guardian reads linked student's only via guardianUid)
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'invoices'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setInvoices(snap.docs.map((d) => d.data() as Invoice)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'invoices')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'payments'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setPayments(snap.docs.map((d) => d.data() as PaymentProof)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'credits'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setCredits(snap.docs.map((d) => d.data() as StoreCredit)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'credits')
-      )
-    );
-
-    // Phase 4: Student/Guardian-scoped Reschedule Requests, Announcements & Messages
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'rescheduleRequests'), where(fieldFilter, '==', uidToMatch)),
-        (snap) => setRescheduleRequests(snap.docs.map((d) => d.data() as RescheduleRequest)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'rescheduleRequests')
-      )
-    );
-
-    if (!isGuardian) {
-      let annAll: Announcement[] = [];
-      let annLevel: Announcement[] = [];
-      let annIndiv: Announcement[] = [];
-      const syncAnnouncements = () => {
-        const byId = new Map<string, Announcement>();
-        [...annAll, ...annLevel, ...annIndiv].forEach((a) => byId.set(a.id, a));
-        setAnnouncements(
-          Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        );
-      };
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'announcements'), where('targetScope', '==', 'all')),
-          (snap) => {
-            annAll = snap.docs.map((d) => d.data() as Announcement);
-            syncAnnouncements();
-          },
-          () => undefined
-        )
-      );
-      unsubs.push(
-        onSnapshot(
-          query(
-            collection(db, 'announcements'),
-            where('targetScope', '==', 'individual'),
-            where('targetStudentId', '==', uidToMatch)
-          ),
-          (snap) => {
-            annIndiv = snap.docs.map((d) => d.data() as Announcement);
-            syncAnnouncements();
-          },
-          () => undefined
-        )
-      );
-    }
-
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'messages'), where(fieldFilter, '==', uidToMatch)),
-        (snap) =>
-          setMessages(
-            snap.docs
-              .map((d) => d.data() as DirectMessage)
-              .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-          ),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
-      )
-    );
-
-    getDoc(doc(db, 'settings', 'public'))
-      .then((snap) => {
-        if (snap.exists()) {
-          setPublicSiteConfig({
-            ...DEFAULT_PUBLIC_SITE_CONFIG,
-            ...(snap.data() as Partial<PublicSiteConfig>),
+    if (isGuardian && targetStudentId) {
+      if (!isQuotaPaused()) {
+        getDoc(doc(db, 'users', targetStudentId))
+          .then((snap) => {
+            if (!cancelled && snap.exists()) {
+              setLinkedStudent(normalizeUserProfile(snap.data() as UserProfile));
+            }
+          })
+          .catch((err) => {
+            if (isFirestoreQuotaError(err)) markQuotaExceeded();
           });
-        }
-      })
-      .catch(() => undefined);
+      }
+    } else {
+      setLinkedStudent(normalizeUserProfile(effectiveProfile));
+    }
 
-    getDoc(doc(db, 'settings', 'finance'))
-      .then((snap) => {
-        if (snap.exists()) {
-          setFinanceSettings(snap.data() as FinanceSettings);
-        }
-      })
-      .catch(() => undefined);
-
-    getDoc(doc(db, 'settings', 'general'))
-      .then((snap) => {
-        if (snap.exists()) {
-          const gen = snap.data() as GeneralSettings;
-          setGeneralSettings(gen);
-          if (gen.allowedPracticeDomains?.length) {
-            setAllowedDomains(gen.allowedPracticeDomains);
+    // Live listener #1 (allowed): Direct messages (bounded to 50)
+    if (!isQuotaPaused()) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'messages'), where(fieldFilter, '==', uidToMatch), limit(50)),
+          (snap) =>
+            setMessages(
+              snap.docs
+                .map((d) => d.data() as DirectMessage)
+                .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+            ),
+          (err) => {
+            if (isFirestoreQuotaError(err)) markQuotaExceeded();
+            else handleFirestoreError(err, OperationType.LIST, 'messages');
           }
-        }
-      })
-      .catch(() => undefined);
+        )
+      );
+    }
 
-    return () => unsubs.forEach((u) => u());
-  }, [effectiveProfile, isGuardian, targetStudentId, useLocalDemo, demoData]);
+    // One-time core fetches (enrollments, classes, published levels, mastery, cached settings)
+    const loadCore = async () => {
+      if (isQuotaPaused()) return;
+      const safeList = async <T,>(q: ReturnType<typeof query>, mapFn: (d: unknown) => T): Promise<T[] | null> => {
+        try {
+          const snap = await getDocs(q);
+          return snap.docs.map((d) => mapFn(d.data()));
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) markQuotaExceeded();
+          return null;
+        }
+      };
+
+      const [enrList, clsList, lvlList, masterySnap, genSnap, pubSnap] = await Promise.all([
+        safeList(
+          query(collection(db, 'enrollments'), where(fieldFilter, '==', uidToMatch), limit(25)),
+          (d) => normalizeEnrollment(d as Enrollment)
+        ),
+        safeList(
+          query(
+            collection(db, 'classes'),
+            where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch),
+            limit(25)
+          ),
+          (d) => normalizeClassCohort(d as ClassCohort)
+        ),
+        safeList(
+          query(collection(db, 'levels'), where('published', '==', true), limit(25)),
+          (d) => d as Level
+        ),
+        targetStudentId
+          ? getDoc(doc(db, 'studentMastery', targetStudentId)).catch((err) => {
+              if (isFirestoreQuotaError(err)) markQuotaExceeded();
+              return null;
+            })
+          : Promise.resolve(null),
+        getDoc(doc(db, 'settings', 'general')).catch(() => null),
+        getDoc(doc(db, 'settings', 'public')).catch(() => null),
+      ]);
+
+      if (cancelled) return;
+      if (enrList) setEnrollments(enrList);
+      if (clsList) setClasses(clsList);
+      if (lvlList) setLevels(lvlList.sort((a, b) => a.order - b.order));
+      if (masterySnap && masterySnap.exists()) {
+        setStudentMasteryDoc(masterySnap.data() as StudentMasteryDoc);
+      }
+      if (genSnap && genSnap.exists()) {
+        const gen = genSnap.data() as GeneralSettings;
+        setGeneralSettings(gen);
+        if (gen.allowedPracticeDomains?.length) {
+          setAllowedDomains(gen.allowedPracticeDomains);
+        }
+      }
+      if (pubSnap && pubSnap.exists()) {
+        setPublicSiteConfig({
+          ...DEFAULT_PUBLIC_SITE_CONFIG,
+          ...(pubSnap.data() as Partial<PublicSiteConfig>),
+        });
+      }
+    };
+
+    void loadCore();
+
+    return () => {
+      cancelled = true;
+      unsubs.forEach((u) => u());
+    };
+  }, [effectiveProfile?.uid, isGuardian, targetStudentId, useLocalDemo]);
+
+  // Tab-gated one-time Firestore loader: loads each secondary collection ONLY when its tab is opened (limit 25/50)
+  useEffect(() => {
+    if (!effectiveProfile?.uid || useLocalDemo || isQuotaPaused()) return;
+    let cancelled = false;
+    const fieldFilter = isGuardian ? 'guardianUid' : 'studentId';
+    const uidToMatch = effectiveProfile.uid;
+    const loaded = loadedStudentGroupsRef.current;
+
+    const safeDocs = async <T,>(q: ReturnType<typeof query>): Promise<T[] | null> => {
+      try {
+        const snap = await getDocs(q);
+        return snap.docs.map((d) => d.data() as T);
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) markQuotaExceeded();
+        return null;
+      }
+    };
+
+    const run = async () => {
+      // Group A: Practice attempts, submissions & unit progress (needed for overview, practice, results, lessons, work, grades)
+      if (
+        ['overview', 'practice', 'results', 'lessons', 'work', 'grades'].includes(activeTab) &&
+        !loaded.has('practice_records')
+      ) {
+        loaded.add('practice_records');
+        const [attemptsData, subsData, upData] = await Promise.all([
+          safeDocs<QuizAttempt>(
+            query(collection(db, 'quizAttempts'), where(fieldFilter, '==', uidToMatch), limit(25))
+          ),
+          safeDocs<Submission>(
+            query(collection(db, 'submissions'), where(fieldFilter, '==', uidToMatch), limit(25))
+          ),
+          safeDocs<UnitProgress>(
+            query(collection(db, 'unitProgress'), where(fieldFilter, '==', uidToMatch), limit(50))
+          ),
+        ]);
+        if (!cancelled) {
+          if (attemptsData) setQuizAttempts(attemptsData);
+          if (subsData) setSubmissions(subsData);
+          if (upData) setUnitProgress(upData);
+        }
+      }
+
+      // Group B: Grades, rubrics, report cards & certificates (ONLY when Grades or Results tab opens)
+      if (['grades', 'results'].includes(activeTab) && !loaded.has('grades_records')) {
+        loaded.add('grades_records');
+        const [gradesData, rubricsData, rcData, certData] = await Promise.all([
+          safeDocs<Grade>(
+            query(collection(db, 'grades'), where(fieldFilter, '==', uidToMatch), limit(25))
+          ),
+          !isGuardian
+            ? safeDocs<RubricConfig>(
+                query(collection(db, 'rubrics'), where('passMarkPct', '>=', 0), limit(25))
+              )
+            : Promise.resolve(null),
+          safeDocs<ReportCard>(
+            query(collection(db, 'reportCards'), where(fieldFilter, '==', uidToMatch), limit(25))
+          ),
+          safeDocs<Certificate>(
+            query(collection(db, 'certificates'), where(fieldFilter, '==', uidToMatch), limit(25))
+          ),
+        ]);
+        if (!cancelled) {
+          if (gradesData) setGrades(gradesData);
+          if (rubricsData) setRubrics(rubricsData);
+          if (rcData) setReportCards(rcData);
+          if (certData) setCertificates(certData);
+        }
+      }
+
+      // Group C: Invoices, payments, credits & finance settings (ONLY when Fees / Invoices tab opens)
+      if (activeTab === 'invoices' && !loaded.has('invoices_records')) {
+        loaded.add('invoices_records');
+        const [invData, payData, credData, finSnap] = await Promise.all([
+          safeDocs<Invoice>(
+            query(collection(db, 'invoices'), where(fieldFilter, '==', uidToMatch), limit(25))
+          ),
+          safeDocs<PaymentProof>(
+            query(collection(db, 'payments'), where(fieldFilter, '==', uidToMatch), limit(25))
+          ),
+          safeDocs<StoreCredit>(
+            query(collection(db, 'credits'), where(fieldFilter, '==', uidToMatch), limit(25))
+          ),
+          getDoc(doc(db, 'settings', 'finance')).catch(() => null),
+        ]);
+        if (!cancelled) {
+          if (invData) setInvoices(invData);
+          if (payData) setPayments(payData);
+          if (credData) setCredits(credData);
+          if (finSnap && finSnap.exists()) setFinanceSettings(finSnap.data() as FinanceSettings);
+        }
+      }
+
+      // Group D: Attendance & reschedule requests (ONLY when Attendance or Schedule tab opens)
+      if (['attendance', 'schedule'].includes(activeTab) && !loaded.has('attendance_records')) {
+        loaded.add('attendance_records');
+        const [attData, reschedData] = await Promise.all([
+          safeDocs<AttendanceRecord>(
+            query(collection(db, 'attendance'), where(fieldFilter, '==', uidToMatch), limit(25))
+          ),
+          safeDocs<RescheduleRequest>(
+            query(
+              collection(db, 'rescheduleRequests'),
+              where(fieldFilter, '==', uidToMatch),
+              limit(25)
+            )
+          ),
+        ]);
+        if (!cancelled) {
+          if (attData) setAttendance(attData);
+          if (reschedData) setRescheduleRequests(reschedData);
+        }
+      }
+
+      // Group E: Announcements (ONLY when Messages/Comms or Overview opens)
+      if (['comms', 'overview'].includes(activeTab) && !isGuardian && !loaded.has('announcements_records')) {
+        loaded.add('announcements_records');
+        const [annAll, annIndiv] = await Promise.all([
+          safeDocs<Announcement>(
+            query(collection(db, 'announcements'), where('targetScope', '==', 'all'), limit(25))
+          ),
+          safeDocs<Announcement>(
+            query(
+              collection(db, 'announcements'),
+              where('targetScope', '==', 'individual'),
+              where('targetStudentId', '==', uidToMatch),
+              limit(25)
+            )
+          ),
+        ]);
+        if (!cancelled) {
+          const byId = new Map<string, Announcement>();
+          [...(annAll || []), ...(annIndiv || [])].forEach((a) => byId.set(a.id, a));
+          setAnnouncements(
+            Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          );
+        }
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, effectiveProfile?.uid, isGuardian, useLocalDemo]);
 
   // 1. THE CLASS LEVEL IS THE SOURCE OF TRUTH:
   // Determine activeClass first, then derive enrolledClassLevels from active enrolled classes.
@@ -1172,13 +1256,12 @@ export const StudentPortal: React.FC = () => {
     }
   }, [useLocalDemo, isGuardian, effectiveProfile, enrollments, classes, myLevelIds]);
 
-  // Subscribe to sessions, units, lessonItems, quizzes, contentTree, and assessments based on dynamic myLevelIds & enrolledClassIds
+  // Live listener #2 (allowed): Today's class & schedule (`sessions` collection, bounded to 50)
   useEffect(() => {
-    if (useLocalDemo || !effectiveProfile) return;
+    if (useLocalDemo || !effectiveProfile?.uid || isQuotaPaused()) return;
     const uidToMatch = effectiveProfile.uid;
     const unsubs: (() => void)[] = [];
 
-    // 1. Sessions: merge sessions matched by studentIds/guardianIds AND sessions matched by enrolledClassIds
     let sessionsByUser: ClassSession[] = [];
     let sessionsByClass: ClassSession[] = [];
     const syncSessions = () => {
@@ -1192,13 +1275,16 @@ export const StudentPortal: React.FC = () => {
       onSnapshot(
         query(
           collection(db, 'sessions'),
-          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
+          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch),
+          limit(50)
         ),
         (snap) => {
           sessionsByUser = snap.docs.map((d) => normalizeSession(d.data() as ClassSession));
           syncSessions();
         },
-        () => undefined
+        (err) => {
+          if (isFirestoreQuotaError(err)) markQuotaExceeded();
+        }
       )
     );
 
@@ -1206,136 +1292,28 @@ export const StudentPortal: React.FC = () => {
     if (classSlice.length > 0 && !isGuardian) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'sessions'), where('classId', 'in', classSlice)),
+          query(collection(db, 'sessions'), where('classId', 'in', classSlice), limit(50)),
           (snap) => {
             sessionsByClass = snap.docs.map((d) => normalizeSession(d.data() as ClassSession));
             syncSessions();
           },
-          () => undefined
-        )
-      );
-    }
-
-    const TEN_MINUTES_MS = 10 * 60 * 1000;
-    const notifyLiveLessonUpdate = (params: {
-      keys: string[];
-      lessonCode?: string;
-      title?: string;
-      classId?: string;
-      levelId?: string;
-      updatedAt?: string;
-    }) => {
-      const now = Date.now();
-      const updatedMs = params.updatedAt ? Date.parse(params.updatedAt) : NaN;
-      // Only treat as a live update if updatedAt is a real timestamp within the last 10 minutes
-      if (!Number.isFinite(updatedMs) || now - updatedMs > TEN_MINUTES_MS || now - updatedMs < -60000) {
-        return;
-      }
-      const codeOrId = params.lessonCode || params.keys[0] || '';
-      const updateKey = `${codeOrId}_${params.updatedAt}`;
-
-      const map: Record<string, number> = {};
-      params.keys.filter(Boolean).forEach((k) => {
-        map[k] = updatedMs;
-      });
-      if (Object.keys(map).length > 0) {
-        setRecentlyUpdatedLessonKeys((prev) => ({ ...prev, ...map }));
-      }
-
-      const displayCode = params.lessonCode || '';
-      const cleanTitle = formatCleanLessonTitle(params.title, displayCode);
-      setLiveLessonUpdateBannerItem({
-        updateKey,
-        lessonCode: displayCode,
-        title: displayCode && cleanTitle ? `${displayCode} · ${cleanTitle}` : params.title || displayCode,
-        classId: params.classId,
-        levelId: params.levelId || inferLevelFromLessonCode(displayCode) || '',
-        updatedAtMs: updatedMs,
-      });
-    };
-
-    // 2. Class lessonItems: equality queries matching strict firestore.rules (no composite index needed!)
-    if (!isGuardian) {
-      let liByUser: LessonItem[] = [];
-      const liByClassMap = new Map<string, LessonItem[]>();
-      const syncClassLessonItems = () => {
-        const byId = new Map<string, LessonItem>();
-        for (const li of [...liByUser, ...Array.from(liByClassMap.values()).flat()]) {
-          if (li.published !== false) {
-            byId.set(li.id, li);
+          (err) => {
+            if (isFirestoreQuotaError(err)) markQuotaExceeded();
           }
-        }
-        setClassLessonItems(Array.from(byId.values()));
-      };
-
-      let isInitialLiByUser = true;
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'lessonItems'), where('studentIds', 'array-contains', uidToMatch)),
-          (snap) => {
-            if (!isInitialLiByUser) {
-              snap.docChanges().forEach((chg) => {
-                if (chg.type === 'modified') {
-                  const data = chg.doc.data() as LessonItem;
-                  if (data.published !== false) {
-                    notifyLiveLessonUpdate({
-                      keys: [data.id, data.lessonCode || '', data.sessionId || ''],
-                      lessonCode: data.lessonCode,
-                      title: data.title,
-                      classId: data.classId,
-                      levelId: data.levelId,
-                      updatedAt: (data as { updatedAt?: string; createdAt?: string }).updatedAt || (data as { createdAt?: string }).createdAt,
-                    });
-                  }
-                }
-              });
-            }
-            isInitialLiByUser = false;
-            liByUser = snap.docs.map((d) => d.data() as LessonItem);
-            syncClassLessonItems();
-          },
-          () => undefined
         )
       );
-
-      for (const cid of classSlice) {
-        let isInitialLiClass = true;
-        unsubs.push(
-          onSnapshot(
-            query(
-              collection(db, 'lessonItems'),
-              where('classId', '==', cid),
-              where('published', '==', true)
-            ),
-            (snap) => {
-              if (!isInitialLiClass) {
-                snap.docChanges().forEach((chg) => {
-                  if (chg.type === 'modified') {
-                    const data = chg.doc.data() as LessonItem;
-                    notifyLiveLessonUpdate({
-                      keys: [data.id, data.lessonCode || '', data.sessionId || ''],
-                      lessonCode: data.lessonCode,
-                      title: data.title,
-                      classId: data.classId || cid,
-                      levelId: data.levelId,
-                      updatedAt: (data as { updatedAt?: string; createdAt?: string }).updatedAt || (data as { createdAt?: string }).createdAt,
-                    });
-                  }
-                });
-              }
-              isInitialLiClass = false;
-              liByClassMap.set(cid, snap.docs.map((d) => d.data() as LessonItem));
-              syncClassLessonItems();
-            },
-            () => undefined
-          )
-        );
-      }
     }
 
-    // 3. Level-scoped units, levelLessonItems, quizzes, contentTree, and assessments
-    // Use per-level equality filters + published/status filters so firestore.rules NEVER rejects list queries and NO composite index is required.
-    // Expand each level in myLevelIds to include both its short code (e.g. 'B1') and canonical L-code (e.g. 'L3').
+    return () => unsubs.forEach((u) => u());
+  }, [useLocalDemo, effectiveProfile?.uid, isGuardian, enrolledClassIds.join(',')]);
+
+  // Tab-gated one-time curriculum, classLessons, quizzes & homework loader
+  // Zero live listeners here and ZERO full questionBank fetch (questionBank loads per-lesson/unit on demand with device cache!)
+  useEffect(() => {
+    if (useLocalDemo || !effectiveProfile?.uid || isQuotaPaused()) return;
+    let cancelled = false;
+    const uidToMatch = effectiveProfile.uid;
+    const classSlice = enrolledClassIds.slice(0, 10);
     const LEVEL_QUERY_ALIASES: Record<string, string[]> = {
       A1: ['A1', 'L1'],
       L1: ['A1', 'L1'],
@@ -1352,327 +1330,224 @@ export const StudentPortal: React.FC = () => {
       L6: ['C1', 'L6'],
     };
     const levelSlice = Array.from(
-      new Set(
-        myLevelIds.flatMap((lvl) => LEVEL_QUERY_ALIASES[lvl.toUpperCase()] || [lvl])
-      )
+      new Set(myLevelIds.flatMap((lvl) => LEVEL_QUERY_ALIASES[lvl.toUpperCase()] || [lvl]))
     ).slice(0, 10);
-    if (levelSlice.length > 0 && !isGuardian) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'units'), where('levelId', 'in', levelSlice)),
-          (snap) =>
-            setUnits(
-              snap.docs
-                .map((d) => d.data() as Unit)
-                .filter((u) => u.published !== false)
-            ),
-          () => undefined
-        )
-      );
+    const scopeSig = `${myLevelIds.join(',')}|${enrolledClassIds.join(',')}`;
+    const loaded = loadedStudentGroupsRef.current;
 
-      const levelItemsMap = new Map<string, LessonItem[]>();
-      const syncLevelItems = () => {
-        const byId = new Map<string, LessonItem>();
-        Array.from(levelItemsMap.values())
-          .flat()
-          .forEach((li) => {
-            if (li.published !== false && li.scope !== 'class') byId.set(li.id, li);
-          });
-        setLevelLessonItems(Array.from(byId.values()));
-      };
-
-      const levelQuizzesMap = new Map<string, Quiz[]>();
-      const syncLevelQuizzes = () => {
-        const byId = new Map<string, Quiz>();
-        Array.from(levelQuizzesMap.values())
-          .flat()
-          .forEach((q) => {
-            if (q.published !== false && q.status !== 'Draft') byId.set(q.id, q);
-          });
-        setQuizzes(Array.from(byId.values()));
-      };
-
-      const levelStudioMap = new Map<string, ContentLessonDoc[]>();
-      const syncLevelStudio = () => {
-        const byId = new Map<string, ContentLessonDoc>();
-        Array.from(levelStudioMap.values())
-          .flat()
-          .forEach((l) => {
-            if (l.status === 'published') byId.set(l.id, l);
-          });
-        setPublishedStudioLessons(Array.from(byId.values()));
-      };
-
-      const levelAssessMap = new Map<string, StudioAssessment[]>();
-      const syncLevelAssess = () => {
-        const byId = new Map<string, StudioAssessment>();
-        Array.from(levelAssessMap.values())
-          .flat()
-          .forEach((a) => {
-            if (a.status === 'published') byId.set(a.id, a);
-          });
-        setPublishedStudioAssessments(Array.from(byId.values()));
-      };
-
-      const levelBankMap = new Map<string, QuestionBankItem[]>();
-      const syncLevelBank = () => {
-        const byId = new Map<string, QuestionBankItem>();
-        Array.from(levelBankMap.values())
-          .flat()
-          .forEach((item) => {
-            if (item && item.id && item.status === 'Approved') byId.set(item.id, item);
-          });
-        setFirestoreQuestionBank(Array.from(byId.values()));
-      };
-
-      for (const lvl of levelSlice) {
-        unsubs.push(
-          onSnapshot(
-            query(
-              collection(db, 'lessonItems'),
-              where('levelId', '==', lvl),
-              where('published', '==', true)
-            ),
-            (snap) => {
-              levelItemsMap.set(lvl, snap.docs.map((d) => d.data() as LessonItem));
-              syncLevelItems();
-            },
-            (err) => {
-              console.warn('[StudentPortal] lessonItems listener:', lvl, err.message);
-            }
-          )
-        );
-
-        unsubs.push(
-          onSnapshot(
-            query(
-              collection(db, 'quizzes'),
-              where('levelId', '==', lvl),
-              where('published', '==', true)
-            ),
-            (snap) => {
-              levelQuizzesMap.set(lvl, snap.docs.map((d) => d.data() as Quiz));
-              syncLevelQuizzes();
-            },
-            (err) => {
-              console.warn('[StudentPortal] quizzes listener:', lvl, err.message);
-            }
-          )
-        );
-
-        let isInitialStudioLvl = true;
-        unsubs.push(
-          onSnapshot(
-            query(
-              collection(db, 'contentTree'),
-              where('levelId', '==', lvl),
-              where('status', '==', 'published')
-            ),
-            (snap) => {
-              if (!isInitialStudioLvl) {
-                snap.docChanges().forEach((chg) => {
-                  if (chg.type === 'modified') {
-                    const data = chg.doc.data() as ContentLessonDoc;
-                    notifyLiveLessonUpdate({
-                      keys: [data.id, data.lessonCode || ''],
-                      lessonCode: data.lessonCode,
-                      title: data.title,
-                      levelId: data.levelId || lvl,
-                      updatedAt: data.updatedAt,
-                    });
-                  }
-                });
-              }
-              isInitialStudioLvl = false;
-              levelStudioMap.set(
-                lvl,
-                snap.docs.map((d) => normalizeLessonRecord(d.data() as ContentLessonDoc).item)
-              );
-              syncLevelStudio();
-            },
-            (err) => {
-              console.warn('[StudentPortal] contentTree listener:', lvl, err.message);
-            }
-          )
-        );
-
-        unsubs.push(
-          onSnapshot(
-            query(
-              collection(db, 'assessments'),
-              where('levelId', '==', lvl),
-              where('status', '==', 'published')
-            ),
-            (snap) => {
-              levelAssessMap.set(lvl, snap.docs.map((d) => d.data() as StudioAssessment));
-              syncLevelAssess();
-            },
-            () => undefined
-          )
-        );
-
-        unsubs.push(
-          onSnapshot(
-            query(
-              collection(db, 'questionBank'),
-              where('levelId', '==', lvl),
-              where('status', '==', 'Approved'),
-              limit(1500)
-            ),
-            (snap) => {
-              levelBankMap.set(lvl, snap.docs.map((d) => d.data() as QuestionBankItem));
-              syncLevelBank();
-            },
-            () => undefined
-          )
-        );
+    const safeDocs = async <T,>(q: ReturnType<typeof query>): Promise<T[]> => {
+      try {
+        const snap = await getDocs(q);
+        return snap.docs.map((d) => d.data() as T);
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) markQuotaExceeded();
+        return [];
       }
-    }
-
-    // 4. Live Class Lessons (`classLessons` collection): instant sync when Owner/Teacher prepares or edits a class lesson!
-    if (!isGuardian) {
-      let clByStudent: ClassLessonDoc[] = [];
-      const clByClassMap = new Map<string, ClassLessonDoc[]>();
-      const syncClassLessons = () => {
-        const byId = new Map<string, ClassLessonDoc>();
-        for (const cl of [...clByStudent, ...Array.from(clByClassMap.values()).flat()]) {
-          byId.set(cl.id, cl);
-        }
-        setClassLessonsDocs(Array.from(byId.values()));
-      };
-
-      let isInitialClStudent = true;
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'classLessons'), where('studentIds', 'array-contains', uidToMatch)),
-          (snap) => {
-            if (!isInitialClStudent) {
-              snap.docChanges().forEach((chg) => {
-                if (chg.type === 'modified') {
-                  const data = chg.doc.data() as ClassLessonDoc;
-                  notifyLiveLessonUpdate({
-                    keys: [data.id, data.sessionId || '', data.lessonCode || ''],
-                    lessonCode: data.lessonCode,
-                    title: data.title,
-                    classId: data.classId,
-                    levelId: data.levelId,
-                    updatedAt: data.updatedAt,
-                  });
-                }
-              });
-            }
-            isInitialClStudent = false;
-            clByStudent = snap.docs.map((d) => d.data() as ClassLessonDoc);
-            syncClassLessons();
-          },
-          (err) => {
-            console.warn('[StudentPortal] classLessons(student) listener:', err.message);
-          }
-        )
-      );
-
-      for (const cid of classSlice) {
-        let isInitialClClass = true;
-        unsubs.push(
-          onSnapshot(
-            query(collection(db, 'classLessons'), where('classId', '==', cid)),
-            (snap) => {
-              if (!isInitialClClass) {
-                snap.docChanges().forEach((chg) => {
-                  if (chg.type === 'modified') {
-                    const data = chg.doc.data() as ClassLessonDoc;
-                    notifyLiveLessonUpdate({
-                      keys: [data.id, data.sessionId || '', data.lessonCode || ''],
-                      lessonCode: data.lessonCode,
-                      title: data.title,
-                      classId: data.classId || cid,
-                      levelId: data.levelId,
-                      updatedAt: data.updatedAt,
-                    });
-                  }
-                });
-              }
-              isInitialClClass = false;
-              clByClassMap.set(cid, snap.docs.map((d) => d.data() as ClassLessonDoc));
-              syncClassLessons();
-            },
-            () => undefined
-          )
-        );
-      }
-    }
-
-    // 5. Live Homework (`homework` collection): merge studentIds/guardianIds, assignedStudentIds, AND enrolled classId queries!
-    let hwByUser: HomeworkAssignment[] = [];
-    let hwByAssigned: HomeworkAssignment[] = [];
-    const hwByClassMap = new Map<string, HomeworkAssignment[]>();
-    const syncHomework = () => {
-      const byId = new Map<string, HomeworkAssignment>();
-      for (const hw of [
-        ...hwByUser,
-        ...hwByAssigned,
-        ...Array.from(hwByClassMap.values()).flat(),
-      ]) {
-        if (hw && hw.id && hw.status === 'published') {
-          byId.set(hw.id, hw);
-        }
-      }
-      setHomeworkList(Array.from(byId.values()));
     };
 
-    unsubs.push(
-      onSnapshot(
-        query(
-          collection(db, 'homework'),
-          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch)
-        ),
-        (snap) => {
-          hwByUser = snap.docs.map((d) => d.data() as HomeworkAssignment);
-          syncHomework();
-        },
-        () => undefined
-      )
-    );
+    const run = async () => {
+      // 1. Lessons, classLessons, units & assessments (only on overview, lessons, schedule, work)
+      const lessonsKey = `lessons_content_${scopeSig}`;
+      if (
+        ['overview', 'lessons', 'schedule', 'work'].includes(activeTab) &&
+        !isGuardian &&
+        !loaded.has(lessonsKey)
+      ) {
+        loaded.add(lessonsKey);
 
-    if (!isGuardian) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'homework'), where('assignedStudentIds', 'array-contains', uidToMatch)),
-          (snap) => {
-            hwByAssigned = snap.docs.map((d) => d.data() as HomeworkAssignment);
-            syncHomework();
-          },
-          () => undefined
-        )
-      );
+        const classLiQueries = [
+          safeDocs<LessonItem>(
+            query(collection(db, 'lessonItems'), where('studentIds', 'array-contains', uidToMatch), limit(50))
+          ),
+          ...classSlice.map((cid) =>
+            safeDocs<LessonItem>(
+              query(
+                collection(db, 'lessonItems'),
+                where('classId', '==', cid),
+                where('published', '==', true),
+                limit(50)
+              )
+            )
+          ),
+        ];
 
-      for (const cid of classSlice) {
-        unsubs.push(
-          onSnapshot(
-            query(
-              collection(db, 'homework'),
-              where('classId', '==', cid),
-              where('status', '==', 'published')
+        const classLessonQueries = [
+          safeDocs<ClassLessonDoc>(
+            query(collection(db, 'classLessons'), where('studentIds', 'array-contains', uidToMatch), limit(50))
+          ),
+          ...classSlice.map((cid) =>
+            safeDocs<ClassLessonDoc>(
+              query(collection(db, 'classLessons'), where('classId', '==', cid), limit(50))
+            )
+          ),
+        ];
+
+        const [classLiBatches, classLessonBatches, unitsList, levelLiBatches, studioBatches, assessBatches] =
+          await Promise.all([
+            Promise.all(classLiQueries),
+            Promise.all(classLessonQueries),
+            levelSlice.length > 0
+              ? safeDocs<Unit>(
+                  query(collection(db, 'units'), where('levelId', 'in', levelSlice), limit(50))
+                )
+              : Promise.resolve([]),
+            Promise.all(
+              levelSlice.map((lvl) =>
+                safeDocs<LessonItem>(
+                  query(
+                    collection(db, 'lessonItems'),
+                    where('levelId', '==', lvl),
+                    where('published', '==', true),
+                    limit(50)
+                  )
+                )
+              )
             ),
-            (snap) => {
-              hwByClassMap.set(cid, snap.docs.map((d) => d.data() as HomeworkAssignment));
-              syncHomework();
-            },
-            () => undefined
+            Promise.all(
+              levelSlice.map((lvl) =>
+                safeDocs<ContentLessonDoc>(
+                  query(
+                    collection(db, 'contentTree'),
+                    where('levelId', '==', lvl),
+                    where('status', '==', 'published'),
+                    limit(50)
+                  )
+                )
+              )
+            ),
+            Promise.all(
+              levelSlice.map((lvl) =>
+                safeDocs<StudioAssessment>(
+                  query(
+                    collection(db, 'assessments'),
+                    where('levelId', '==', lvl),
+                    where('status', '==', 'published'),
+                    limit(25)
+                  )
+                )
+              )
+            ),
+          ]);
+
+        if (!cancelled) {
+          const cliById = new Map<string, LessonItem>();
+          classLiBatches.flat().forEach((li) => {
+            if (li.published !== false) cliById.set(li.id, li);
+          });
+          setClassLessonItems(Array.from(cliById.values()));
+
+          const clById = new Map<string, ClassLessonDoc>();
+          classLessonBatches.flat().forEach((cl) => clById.set(cl.id, cl));
+          setClassLessonsDocs(Array.from(clById.values()));
+
+          setUnits(unitsList.filter((u) => u.published !== false));
+
+          const lliById = new Map<string, LessonItem>();
+          levelLiBatches.flat().forEach((li) => {
+            if (li.published !== false && li.scope !== 'class') lliById.set(li.id, li);
+          });
+          setLevelLessonItems(Array.from(lliById.values()));
+
+          const studioById = new Map<string, ContentLessonDoc>();
+          studioBatches.flat().forEach((raw) => {
+            const norm = normalizeLessonRecord(raw).item;
+            if (norm.status === 'published') studioById.set(norm.id, norm);
+          });
+          setPublishedStudioLessons(Array.from(studioById.values()));
+
+          const assessById = new Map<string, StudioAssessment>();
+          assessBatches.flat().forEach((a) => {
+            if (a.status === 'published') assessById.set(a.id, a);
+          });
+          setPublishedStudioAssessments(Array.from(assessById.values()));
+        }
+      }
+
+      // 2. Quizzes (only on overview, practice, results, lessons, work)
+      const quizzesKey = `quizzes_${scopeSig}`;
+      if (
+        ['overview', 'practice', 'results', 'lessons', 'work'].includes(activeTab) &&
+        levelSlice.length > 0 &&
+        !isGuardian &&
+        !loaded.has(quizzesKey)
+      ) {
+        loaded.add(quizzesKey);
+        const quizBatches = await Promise.all(
+          levelSlice.map((lvl) =>
+            safeDocs<Quiz>(
+              query(
+                collection(db, 'quizzes'),
+                where('levelId', '==', lvl),
+                where('published', '==', true),
+                limit(50)
+              )
+            )
           )
         );
+        if (!cancelled) {
+          const qById = new Map<string, Quiz>();
+          quizBatches.flat().forEach((q) => {
+            if (q.published !== false && q.status !== 'Draft') qById.set(q.id, q);
+          });
+          setQuizzes(Array.from(qById.values()));
+        }
       }
-    }
 
-    return () => unsubs.forEach((u) => u());
+      // 3. Homework (only on overview, work, lessons)
+      const hwKey = `homework_${scopeSig}`;
+      if (['overview', 'work', 'lessons'].includes(activeTab) && !loaded.has(hwKey)) {
+        loaded.add(hwKey);
+        const hwBatches = await Promise.all([
+          safeDocs<HomeworkAssignment>(
+            query(
+              collection(db, 'homework'),
+              where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch),
+              limit(25)
+            )
+          ),
+          !isGuardian
+            ? safeDocs<HomeworkAssignment>(
+                query(
+                  collection(db, 'homework'),
+                  where('assignedStudentIds', 'array-contains', uidToMatch),
+                  limit(25)
+                )
+              )
+            : Promise.resolve([]),
+          ...(!isGuardian
+            ? classSlice.map((cid) =>
+                safeDocs<HomeworkAssignment>(
+                  query(
+                    collection(db, 'homework'),
+                    where('classId', '==', cid),
+                    where('status', '==', 'published'),
+                    limit(25)
+                  )
+                )
+              )
+            : []),
+        ]);
+        if (!cancelled) {
+          const hwById = new Map<string, HomeworkAssignment>();
+          hwBatches.flat().forEach((hw) => {
+            if (hw && hw.id && hw.status === 'published') hwById.set(hw.id, hw);
+          });
+          setHomeworkList(Array.from(hwById.values()));
+        }
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
   }, [
+    activeTab,
     useLocalDemo,
     effectiveProfile?.uid,
     isGuardian,
     myLevelIds.join(','),
     enrolledClassIds.join(','),
-    (effectiveProfile?.activeLevelIds || []).join(','),
-    (effectiveProfile?.levelHistory || []).join(','),
   ]);
 
   const allAvailableLevels = useMemo(() => {
@@ -1845,6 +1720,24 @@ export const StudentPortal: React.FC = () => {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
       return msg;
+    }
+    if (!useLocalDemo && !isGuardian && (qz.lessonCode || qz.levelId)) {
+      // Load only this lesson/unit's custom question bank items (cached on device, reloaded only when version changes)
+      void loadScopedQuestionBank({
+        levelId: qz.levelId,
+        unitNumber: qz.unitNumber,
+        lessonCode: qz.lessonCode,
+        versionKey: generalSettings?.updatedAt || 'v1',
+        pageSize: 25,
+      }).then((scopedItems) => {
+        if (scopedItems.length === 0) return;
+        setFirestoreQuestionBank((prev) => {
+          const byId = new Map<string, QuestionBankItem>();
+          prev.forEach((item) => byId.set(item.id, item));
+          scopedItems.forEach((item) => byId.set(item.id, item));
+          return Array.from(byId.values());
+        });
+      });
     }
     const isLessonSet = Boolean(qz.practiceKind === 'lesson_practice' || qz.lessonCode);
     const isUnitReviewSet = !isLessonSet && qz.practiceKind === 'unit_review';
@@ -2458,7 +2351,7 @@ export const StudentPortal: React.FC = () => {
     const webAttemptId = sanitizeId(
       `qa_wp_${effectiveProfile.uid.slice(0, 12)}_${levelId}_u${unitNum}_${payload.sentAt || payload.code || Date.now()}`
     ).slice(0, 120);
-    const newAttempt = await submitQuizAttempt({
+    const webPayload = {
       attemptId: webAttemptId,
       attempt: {
         quizId: attemptQuizId,
@@ -2469,20 +2362,68 @@ export const StudentPortal: React.FC = () => {
         classId: cls?.id || 'general',
         levelId,
         unitNumber: unitNum,
-        skill: 'Grammar',
-        mode: 'practice',
+        skill: 'Grammar' as const,
+        mode: 'practice' as const,
         teacherIds: cls?.teacherIds || [],
         answers: [],
         score: correctQs,
         maxScore: totalQs,
         scorePct,
         teacherReviewNeeded: false,
-        status: 'Graded',
+        status: 'Graded' as const,
         timeTakenSeconds: 60,
       },
       className: cls?.name || `Level ${levelId}`,
       countsTowardGrade: false,
-    }).catch(() => null);
+    };
+
+    let savedWebAttempt: QuizAttempt | null = null;
+    if (isQuotaPaused()) {
+      const queued = enqueueStudentWork(effectiveProfile.uid, {
+        kind: 'quiz_attempt',
+        id: webAttemptId,
+        createdAt: new Date().toISOString(),
+        payload: webPayload,
+      });
+      setPendingWorkCount(queued.length);
+      setQuotaSavedNotice(true);
+      savedWebAttempt = {
+        ...webPayload.attempt,
+        id: webAttemptId,
+        submittedAt: new Date().toISOString(),
+      };
+      setQuizAttempts((prev) => [
+        savedWebAttempt!,
+        ...prev.filter((a) => a.id !== savedWebAttempt!.id),
+      ]);
+    } else {
+      try {
+        const res = await submitQuizAttempt(webPayload);
+        savedWebAttempt = res.attempt;
+        setQuizAttempts((prev) => [res.attempt, ...prev.filter((a) => a.id !== res.attempt.id)]);
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          markQuotaExceeded();
+          const queued = enqueueStudentWork(effectiveProfile.uid, {
+            kind: 'quiz_attempt',
+            id: webAttemptId,
+            createdAt: new Date().toISOString(),
+            payload: webPayload,
+          });
+          setPendingWorkCount(queued.length);
+          setQuotaSavedNotice(true);
+          savedWebAttempt = {
+            ...webPayload.attempt,
+            id: webAttemptId,
+            submittedAt: new Date().toISOString(),
+          };
+          setQuizAttempts((prev) => [
+            savedWebAttempt!,
+            ...prev.filter((a) => a.id !== savedWebAttempt!.id),
+          ]);
+        }
+      }
+    }
 
     const nextMastery = computeStudentMasteryDoc({
       studentId: effectiveProfile.uid,
@@ -2492,12 +2433,37 @@ export const StudentPortal: React.FC = () => {
       levelId,
       classId: cls?.id || '',
       teacherIds: cls?.teacherIds || [],
-      attempts: newAttempt?.attempt ? [...quizAttempts, newAttempt.attempt] : quizAttempts,
+      attempts: savedWebAttempt
+        ? [savedWebAttempt, ...quizAttempts.filter((a) => a.id !== savedWebAttempt!.id)]
+        : quizAttempts,
       unitProgress,
       submissions,
       quizzes,
     });
-    saveStudentMastery(nextMastery).catch(() => undefined);
+    if (isQuotaPaused()) {
+      const queued = enqueueStudentWork(effectiveProfile.uid, {
+        kind: 'mastery',
+        id: nextMastery.studentId,
+        createdAt: new Date().toISOString(),
+        payload: nextMastery,
+      });
+      setPendingWorkCount(queued.length);
+      setStudentMasteryDoc(nextMastery);
+    } else {
+      saveStudentMastery(nextMastery).catch((err) => {
+        if (isFirestoreQuotaError(err)) {
+          markQuotaExceeded();
+          const queued = enqueueStudentWork(effectiveProfile.uid, {
+            kind: 'mastery',
+            id: nextMastery.studentId,
+            createdAt: new Date().toISOString(),
+            payload: nextMastery,
+          });
+          setPendingWorkCount(queued.length);
+          setQuotaSavedNotice(true);
+        }
+      });
+    }
     return saved;
   };
 
@@ -2783,7 +2749,7 @@ export const StudentPortal: React.FC = () => {
       return;
     }
 
-    const { attempt: savedAttempt } = await submitQuizAttempt({
+    const attemptPayload = {
       attemptId: clientAttemptId,
       attempt: {
         quizId: quiz.id,
@@ -2803,11 +2769,49 @@ export const StudentPortal: React.FC = () => {
       },
       className: cls?.name || `Level ${quiz.levelId}`,
       countsTowardGrade,
-    });
+    };
+
+    const nowIso = new Date().toISOString();
+    let savedAttempt: QuizAttempt;
+    let savedLocallyForQuota = isQuotaPaused();
+
+    if (savedLocallyForQuota) {
+      const queued = enqueueStudentWork(effectiveProfile.uid, {
+        kind: 'quiz_attempt',
+        id: clientAttemptId,
+        createdAt: nowIso,
+        payload: attemptPayload,
+      });
+      setPendingWorkCount(queued.length);
+      setQuotaSavedNotice(true);
+      savedAttempt = { ...attemptPayload.attempt, id: clientAttemptId, submittedAt: nowIso };
+    } else {
+      try {
+        const res = await submitQuizAttempt(attemptPayload);
+        savedAttempt = res.attempt;
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          markQuotaExceeded();
+          savedLocallyForQuota = true;
+          const queued = enqueueStudentWork(effectiveProfile.uid, {
+            kind: 'quiz_attempt',
+            id: clientAttemptId,
+            createdAt: nowIso,
+            payload: attemptPayload,
+          });
+          setPendingWorkCount(queued.length);
+          setQuotaSavedNotice(true);
+          savedAttempt = { ...attemptPayload.attempt, id: clientAttemptId, submittedAt: nowIso };
+        } else {
+          throw err;
+        }
+      }
+    }
+    setQuizAttempts((prev) => [savedAttempt, ...prev.filter((a) => a.id !== savedAttempt.id)]);
 
     const createdSubs: Submission[] = [];
     for (const openItem of openResponses) {
-      const sub = await createSubmission({
+      const subPayload = {
         id: openItem.submissionId,
         studentId: effectiveProfile.uid,
         studentName: effectiveProfile.displayName,
@@ -2816,25 +2820,62 @@ export const StudentPortal: React.FC = () => {
         className: cls?.name || `Level ${quiz.levelId}`,
         levelId: quiz.levelId,
         teacherIds: cls?.teacherIds || quiz.teacherIds || [],
-        assessmentType:
-          openItem.questionType === 'speaking'
-            ? 'Speaking'
-            : openItem.questionType === 'writing'
-              ? 'Writing'
-              : 'Short Answer',
+        assessmentType: (openItem.questionType === 'speaking'
+          ? 'Speaking'
+          : openItem.questionType === 'writing'
+            ? 'Writing'
+            : 'Short Answer') as SubmissionAssessmentType,
         title: `${quiz.title} — ${openItem.prompt.slice(0, 70)}`,
         contentText: openItem.responseText,
         linkUrl: openItem.linkUrl || '',
         wordCount: openItem.wordCount,
-        rubricType: openItem.questionType === 'speaking' ? 'speaking' : 'writing',
+        rubricType: (openItem.questionType === 'speaking' ? 'speaking' : 'writing') as 'speaking' | 'writing',
         maxScore: openItem.maxPoints || 20,
         quizId: quiz.id,
         questionId: openItem.questionId,
         unitNumber: quiz.unitNumber,
         lessonCode: quiz.lessonCode,
         ...(typeof openItem.isOptional === 'boolean' ? { isOptional: openItem.isOptional } : {}),
-      });
-      createdSubs.push(sub);
+      };
+
+      if (savedLocallyForQuota || isQuotaPaused()) {
+        const queued = enqueueStudentWork(effectiveProfile.uid, {
+          kind: 'submission',
+          id: subPayload.id,
+          createdAt: nowIso,
+          payload: subPayload,
+        });
+        setPendingWorkCount(queued.length);
+        setQuotaSavedNotice(true);
+        createdSubs.push({ ...subPayload, status: 'Submitted', submittedAt: nowIso });
+      } else {
+        try {
+          const sub = await createSubmission(subPayload);
+          createdSubs.push(sub);
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) {
+            markQuotaExceeded();
+            savedLocallyForQuota = true;
+            const queued = enqueueStudentWork(effectiveProfile.uid, {
+              kind: 'submission',
+              id: subPayload.id,
+              createdAt: nowIso,
+              payload: subPayload,
+            });
+            setPendingWorkCount(queued.length);
+            setQuotaSavedNotice(true);
+            createdSubs.push({ ...subPayload, status: 'Submitted', submittedAt: nowIso });
+          } else {
+            throw err;
+          }
+        }
+      }
+    }
+    if (createdSubs.length > 0) {
+      setSubmissions((prev) => [
+        ...createdSubs,
+        ...prev.filter((s) => !createdSubs.some((cs) => cs.id === s.id)),
+      ]);
     }
 
     // Automatically update studentMastery/{studentId}
@@ -2854,7 +2895,31 @@ export const StudentPortal: React.FC = () => {
       ],
       quizzes,
     });
-    saveStudentMastery(nextMastery).catch(() => undefined);
+    setStudentMasteryDoc(nextMastery);
+    if (savedLocallyForQuota || isQuotaPaused()) {
+      const queued = enqueueStudentWork(effectiveProfile.uid, {
+        kind: 'mastery',
+        id: nextMastery.studentId,
+        createdAt: nowIso,
+        payload: nextMastery,
+      });
+      setPendingWorkCount(queued.length);
+      setQuotaSavedNotice(true);
+    } else {
+      saveStudentMastery(nextMastery).catch((err) => {
+        if (isFirestoreQuotaError(err)) {
+          markQuotaExceeded();
+          const queued = enqueueStudentWork(effectiveProfile.uid, {
+            kind: 'mastery',
+            id: nextMastery.studentId,
+            createdAt: nowIso,
+            payload: nextMastery,
+          });
+          setPendingWorkCount(queued.length);
+          setQuotaSavedNotice(true);
+        }
+      });
+    }
   };
 
   // Phase 2: Homework / Writing / Speaking submission handler
@@ -2906,7 +2971,7 @@ export const StudentPortal: React.FC = () => {
           submissions: [newSub, ...prev.submissions.filter((s) => s.id !== newSub.id)],
         }));
       } else {
-        await createSubmission({
+        const subPayload = {
           id: draftSubmissionId,
           studentId: effectiveProfile.uid,
           studentName: effectiveProfile.displayName,
@@ -2920,9 +2985,32 @@ export const StudentPortal: React.FC = () => {
           contentText: subText.trim(),
           wordCount: wc,
           linkUrl: subLink.trim(),
-          rubricType,
+          rubricType: rubricType as 'speaking' | 'writing',
           maxScore,
-        });
+        };
+        if (isQuotaPaused()) {
+          const nowIso = new Date().toISOString();
+          const queued = enqueueStudentWork(effectiveProfile.uid, {
+            kind: 'submission',
+            id: draftSubmissionId,
+            createdAt: nowIso,
+            payload: subPayload,
+          });
+          setPendingWorkCount(queued.length);
+          setQuotaSavedNotice(true);
+          setSubmissions((prev) => [
+            { ...subPayload, status: 'Submitted', submittedAt: nowIso },
+            ...prev.filter((s) => s.id !== draftSubmissionId),
+          ]);
+          standaloneSubIdRef.current = `sub_work_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          setSubTitle('');
+          setSubText('');
+          setSubLink('');
+          setWorkStatusMsg(QUOTA_SAVED_ON_DEVICE_MSG);
+          return;
+        }
+        const savedSub = await createSubmission(subPayload);
+        setSubmissions((prev) => [savedSub, ...prev.filter((s) => s.id !== savedSub.id)]);
       }
       standaloneSubIdRef.current = `sub_work_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       setSubTitle('');
@@ -2930,6 +3018,45 @@ export const StudentPortal: React.FC = () => {
       setSubLink('');
       setWorkStatusMsg('Submitted to your teacher’s marking queue! You will see approved feedback once marked.');
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markQuotaExceeded();
+        const nowIso = new Date().toISOString();
+        const fallbackPayload = {
+          id: draftSubmissionId,
+          studentId: effectiveProfile.uid,
+          studentName: effectiveProfile.displayName,
+          guardianUid: effectiveProfile.guardianUid || '',
+          classId: targetCls.id,
+          className: targetCls.name,
+          levelId: targetCls.levelId,
+          teacherIds: targetCls.teacherIds,
+          assessmentType: subType,
+          title: subTitle.trim(),
+          contentText: subText.trim(),
+          wordCount: wc,
+          linkUrl: subLink.trim(),
+          rubricType: rubricType as 'speaking' | 'writing',
+          maxScore,
+        };
+        const queued = enqueueStudentWork(effectiveProfile.uid, {
+          kind: 'submission',
+          id: draftSubmissionId,
+          createdAt: nowIso,
+          payload: fallbackPayload,
+        });
+        setPendingWorkCount(queued.length);
+        setQuotaSavedNotice(true);
+        setSubmissions((prev) => [
+          { ...fallbackPayload, status: 'Submitted', submittedAt: nowIso },
+          ...prev.filter((s) => s.id !== draftSubmissionId),
+        ]);
+        standaloneSubIdRef.current = `sub_work_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        setSubTitle('');
+        setSubText('');
+        setSubLink('');
+        setWorkStatusMsg(QUOTA_SAVED_ON_DEVICE_MSG);
+        return;
+      }
       // Preserve student's inputs and draftSubmissionId so retry updates the same record
       const msg =
         err instanceof Error && err.message
@@ -3484,6 +3611,17 @@ export const StudentPortal: React.FC = () => {
           onDismiss={() => setActiveSpotlight(null)}
         />
         {!isGuardian && <StudentPrivacyNoticeBanner profile={effectiveProfile || null} />}
+        {!isGuardian && (pendingWorkCount > 0 || quotaSavedNotice) && (
+          <div className="rounded-2xl p-4 bg-[#FFF6E0] dark:bg-[#B7791F]/15 border border-[#B7791F]/30 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-sm text-[#6B460B] dark:text-[#F4C46A]">
+              <Clock className="w-4 h-4 shrink-0" />
+              <span className="font-medium">
+                {QUOTA_SAVED_ON_DEVICE_MSG}
+                {pendingWorkCount > 1 ? ` (${pendingWorkCount} items queued)` : ''}
+              </span>
+            </div>
+          </div>
+        )}
 
         <SectionErrorBoundary
           title={activeTab}
@@ -5103,46 +5241,79 @@ export const StudentPortal: React.FC = () => {
                 return;
               }
 
-              if (existingSubmission) {
-                await resubmitHomeworkSubmission({
-                  submissionId: existingSubmission.id,
-                  contentText,
-                  wordCount,
-                  linkUrl,
-                  attachmentUrl,
-                  attachmentName,
-                  attachmentMime,
-                  isLate,
+              const hwSubId =
+                existingSubmission?.id ||
+                draftSubmissionId ||
+                `sub_hw_${homework.id}_${effectiveProfile.uid}_${Date.now()}`;
+              const hwPayload = {
+                id: hwSubId,
+                homeworkId: homework.id,
+                studentId: effectiveProfile.uid,
+                studentName: effectiveProfile.displayName,
+                guardianUid: effectiveProfile.guardianUid || '',
+                classId: cohort.id,
+                className: cohort.name,
+                levelId: cohort.levelId,
+                teacherIds: cohort.teacherIds || [],
+                assessmentType: (homework.taskType === 'speaking'
+                  ? 'Speaking'
+                  : homework.taskType === 'writing'
+                    ? 'Writing'
+                    : 'Homework') as SubmissionAssessmentType,
+                title: homework.title,
+                lessonCode: homework.lessonCode,
+                contentText,
+                wordCount,
+                linkUrl,
+                attachmentUrl,
+                attachmentName,
+                attachmentMime,
+                isLate,
+                rubricType: homework.rubricType || 'none',
+                maxScore: homework.maxScore || 20,
+              };
+              const saveHwLocallyForQuota = () => {
+                const nowIso = new Date().toISOString();
+                const queued = enqueueStudentWork(effectiveProfile.uid, {
+                  kind: 'submission',
+                  id: hwSubId,
+                  createdAt: nowIso,
+                  payload: hwPayload,
                 });
-              } else {
-                await createSubmission({
-                  id: draftSubmissionId,
-                  homeworkId: homework.id,
-                  studentId: effectiveProfile.uid,
-                  studentName: effectiveProfile.displayName,
-                  guardianUid: effectiveProfile.guardianUid || '',
-                  classId: cohort.id,
-                  className: cohort.name,
-                  levelId: cohort.levelId,
-                  teacherIds: cohort.teacherIds || [],
-                  assessmentType:
-                    homework.taskType === 'speaking'
-                      ? 'Speaking'
-                      : homework.taskType === 'writing'
-                        ? 'Writing'
-                        : 'Homework',
-                  title: homework.title,
-                  lessonCode: homework.lessonCode,
-                  contentText,
-                  wordCount,
-                  linkUrl,
-                  attachmentUrl,
-                  attachmentName,
-                  attachmentMime,
-                  isLate,
-                  rubricType: homework.rubricType || 'none',
-                  maxScore: homework.maxScore || 20,
-                });
+                setPendingWorkCount(queued.length);
+                setQuotaSavedNotice(true);
+                setSubmissions((prev) => [
+                  { ...hwPayload, status: 'Submitted', submittedAt: nowIso },
+                  ...prev.filter((s) => s.id !== hwSubId),
+                ]);
+              };
+              if (isQuotaPaused()) {
+                saveHwLocallyForQuota();
+                return;
+              }
+              try {
+                if (existingSubmission) {
+                  await resubmitHomeworkSubmission({
+                    submissionId: existingSubmission.id,
+                    contentText,
+                    wordCount,
+                    linkUrl,
+                    attachmentUrl,
+                    attachmentName,
+                    attachmentMime,
+                    isLate,
+                  });
+                } else {
+                  const savedHw = await createSubmission(hwPayload);
+                  setSubmissions((prev) => [savedHw, ...prev.filter((s) => s.id !== savedHw.id)]);
+                }
+              } catch (err) {
+                if (isFirestoreQuotaError(err)) {
+                  markQuotaExceeded();
+                  saveHwLocallyForQuota();
+                } else {
+                  throw err;
+                }
               }
             }}
             onMarkFeedbackRead={async (submissionId) => {
@@ -6230,8 +6401,11 @@ export const StudentPortal: React.FC = () => {
                   !isGuardian && effectiveProfile
                     ? async (block, { content: responseText, attachmentUrl: linkUrl, draftSubmissionId }) => {
                         const targetCls = ctxClass || activeClass;
-                        await createSubmission({
-                          id: draftSubmissionId,
+                        const resolvedBlockSubId =
+                          draftSubmissionId ||
+                          `sub_blk_${ctxLesson.id}_${block.id}_${effectiveProfile.uid}_${Date.now()}`;
+                        const blockSubPayload = {
+                          id: resolvedBlockSubId,
                           studentId: effectiveProfile.uid,
                           studentName: effectiveProfile.displayName,
                           guardianUid: effectiveProfile.guardianUid || '',
@@ -6239,16 +6413,49 @@ export const StudentPortal: React.FC = () => {
                           className: targetCls?.name || `Level ${ctxLesson.levelId}`,
                           levelId: ctxLesson.levelId,
                           teacherIds: targetCls?.teacherIds || ctxLesson.teacherIds || [],
-                          assessmentType: 'Homework',
+                          assessmentType: 'Homework' as const,
                           title: `${ctxLesson.lessonCode ? `${ctxLesson.lessonCode} · ` : ''}${block.title || 'Lesson Homework'}`,
                           contentText: responseText,
                           linkUrl: linkUrl || '',
                           wordCount: countWords(responseText),
-                          rubricType: 'writing',
+                          rubricType: 'writing' as const,
                           maxScore: block.maxPoints || 20,
                           unitNumber: ctxLesson.unitNumber,
                           lessonCode: ctxLesson.lessonCode,
-                        });
+                        };
+                        const queueBlockSub = () => {
+                          const nowIso = new Date().toISOString();
+                          const queued = enqueueStudentWork(effectiveProfile.uid, {
+                            kind: 'submission',
+                            id: resolvedBlockSubId,
+                            createdAt: nowIso,
+                            payload: blockSubPayload,
+                          });
+                          setPendingWorkCount(queued.length);
+                          setQuotaSavedNotice(true);
+                          setSubmissions((prev) => [
+                            { ...blockSubPayload, status: 'Submitted', submittedAt: nowIso },
+                            ...prev.filter((s) => s.id !== resolvedBlockSubId),
+                          ]);
+                        };
+                        if (isQuotaPaused()) {
+                          queueBlockSub();
+                        } else {
+                          try {
+                            const savedBlockSub = await createSubmission(blockSubPayload);
+                            setSubmissions((prev) => [
+                              savedBlockSub,
+                              ...prev.filter((s) => s.id !== savedBlockSub.id),
+                            ]);
+                          } catch (err) {
+                            if (isFirestoreQuotaError(err)) {
+                              markQuotaExceeded();
+                              queueBlockSub();
+                            } else {
+                              throw err;
+                            }
+                          }
+                        }
                         void recordActivity(
                           'submitted_writing_speaking',
                           `Submitted homework for ${ctxLesson.lessonCode || ctxLesson.title}`,
@@ -6357,7 +6564,7 @@ export const StudentPortal: React.FC = () => {
               return;
             }
 
-            await submitQuizAttempt({
+            const assessAttemptPayload = {
               attemptId: payload.attemptId,
               attempt: {
                 quizId: activeStudioAssessment.id,
@@ -6376,16 +6583,97 @@ export const StudentPortal: React.FC = () => {
                 maxScore: payload.maxScore,
                 scorePct: payload.scorePct,
                 teacherReviewNeeded,
-                status: teacherReviewNeeded ? 'Waiting for teacher' : 'Graded',
+                status: (teacherReviewNeeded ? 'Waiting for teacher' : 'Graded') as QuizAttempt['status'],
                 timeTakenSeconds: payload.timeTakenSeconds,
               },
               className: cls?.name || `Level ${activeStudioAssessment.levelId}`,
               countsTowardGrade: activeStudioAssessment.countsTowardGrade,
-            });
+            };
+
+            let assessQueued = isQuotaPaused();
+            if (assessQueued) {
+              const queued = enqueueStudentWork(effectiveProfile.uid, {
+                kind: 'quiz_attempt',
+                id: payload.attemptId,
+                createdAt: now,
+                payload: assessAttemptPayload,
+              });
+              setPendingWorkCount(queued.length);
+              setQuotaSavedNotice(true);
+              setQuizAttempts((prev) => [
+                { ...assessAttemptPayload.attempt, id: payload.attemptId, submittedAt: now },
+                ...prev.filter((a) => a.id !== payload.attemptId),
+              ]);
+            } else {
+              try {
+                const res = await submitQuizAttempt(assessAttemptPayload);
+                setQuizAttempts((prev) => [res.attempt, ...prev.filter((a) => a.id !== res.attempt.id)]);
+              } catch (err) {
+                if (isFirestoreQuotaError(err)) {
+                  markQuotaExceeded();
+                  assessQueued = true;
+                  const queued = enqueueStudentWork(effectiveProfile.uid, {
+                    kind: 'quiz_attempt',
+                    id: payload.attemptId,
+                    createdAt: now,
+                    payload: assessAttemptPayload,
+                  });
+                  setPendingWorkCount(queued.length);
+                  setQuotaSavedNotice(true);
+                  setQuizAttempts((prev) => [
+                    { ...assessAttemptPayload.attempt, id: payload.attemptId, submittedAt: now },
+                    ...prev.filter((a) => a.id !== payload.attemptId),
+                  ]);
+                } else {
+                  throw err;
+                }
+              }
+            }
+
+            const sendOrQueueAssessSub = async (subPayload: Omit<Submission, 'id' | 'submittedAt' | 'status'> & { id: string }) => {
+              if (assessQueued || isQuotaPaused()) {
+                const queued = enqueueStudentWork(effectiveProfile.uid, {
+                  kind: 'submission',
+                  id: subPayload.id,
+                  createdAt: now,
+                  payload: subPayload,
+                });
+                setPendingWorkCount(queued.length);
+                setQuotaSavedNotice(true);
+                setSubmissions((prev) => [
+                  { ...subPayload, status: 'Submitted', submittedAt: now },
+                  ...prev.filter((s) => s.id !== subPayload.id),
+                ]);
+                return;
+              }
+              try {
+                const savedSub = await createSubmission(subPayload);
+                setSubmissions((prev) => [savedSub, ...prev.filter((s) => s.id !== savedSub.id)]);
+              } catch (err) {
+                if (isFirestoreQuotaError(err)) {
+                  markQuotaExceeded();
+                  assessQueued = true;
+                  const queued = enqueueStudentWork(effectiveProfile.uid, {
+                    kind: 'submission',
+                    id: subPayload.id,
+                    createdAt: now,
+                    payload: subPayload,
+                  });
+                  setPendingWorkCount(queued.length);
+                  setQuotaSavedNotice(true);
+                  setSubmissions((prev) => [
+                    { ...subPayload, status: 'Submitted', submittedAt: now },
+                    ...prev.filter((s) => s.id !== subPayload.id),
+                  ]);
+                } else {
+                  throw err;
+                }
+              }
+            };
 
             for (let idx = 0; idx < payload.writingResponses.length; idx++) {
               const w = payload.writingResponses[idx];
-              await createSubmission({
+              await sendOrQueueAssessSub({
                 id: `${baseSubPrefix}_w_${idx}`,
                 quizId: activeStudioAssessment.id,
                 title: `${activeStudioAssessment.title} — ${w.sectionTitle}`,
@@ -6405,7 +6693,7 @@ export const StudentPortal: React.FC = () => {
             }
             for (let idx = 0; idx < payload.speakingResponses.length; idx++) {
               const sp = payload.speakingResponses[idx];
-              await createSubmission({
+              await sendOrQueueAssessSub({
                 id: `${baseSubPrefix}_s_${idx}`,
                 quizId: activeStudioAssessment.id,
                 title: `${activeStudioAssessment.title} — ${sp.sectionTitle}`,

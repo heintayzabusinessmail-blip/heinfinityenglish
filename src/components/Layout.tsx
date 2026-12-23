@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
   Bell,
   BookOpen,
@@ -20,7 +20,8 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { db } from '../firebase/config';
+import { db, isFirestoreQuotaError } from '../firebase/config';
+import { isQuotaPaused, markQuotaExceeded } from '../utils/firestoreQuotaGuard';
 import { useAuth, PreviewRole } from '../context/AuthContext';
 import { markNotificationRead } from '../services/firestoreService';
 import { AppNotification } from '../types/hq';
@@ -374,15 +375,16 @@ export const Layout: React.FC<{
     );
   };
 
-  // Live Notification Centre listener (strictly scoped to recipientUid == effectiveProfile.uid)
+  // Live Notification Centre listener (strictly scoped to recipientUid == effectiveProfile.uid, bounded to 50)
   useEffect(() => {
-    if (!effectiveProfile || isDemoSandbox) {
+    if (!effectiveProfile?.uid || isDemoSandbox || isQuotaPaused()) {
       setLiveNotifications([]);
       return;
     }
     const q = query(
       collection(db, 'notifications'),
-      where('recipientUid', '==', effectiveProfile.uid)
+      where('recipientUid', '==', effectiveProfile.uid),
+      limit(50)
     );
     const unsub = onSnapshot(
       q,
@@ -392,7 +394,11 @@ export const Layout: React.FC<{
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
         setLiveNotifications(list);
       },
-      () => undefined
+      (err) => {
+        if (isFirestoreQuotaError(err)) {
+          markQuotaExceeded();
+        }
+      }
     );
     return () => unsub();
   }, [effectiveProfile?.uid, isDemoSandbox]);

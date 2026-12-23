@@ -4,7 +4,6 @@ import {
   DocumentData,
   getDocs,
   limit,
-  onSnapshot,
   orderBy,
   query,
   QueryConstraint,
@@ -20,7 +19,8 @@ import {
   StickyNote,
   X,
 } from 'lucide-react';
-import { db } from '../firebase/config';
+import { db, isFirestoreQuotaError } from '../firebase/config';
+import { isQuotaPaused, markQuotaExceeded } from '../utils/firestoreQuotaGuard';
 import {
   AttendanceRecord,
   AuditLogEntry,
@@ -42,7 +42,6 @@ import {
   UserProfile,
 } from '../types/hq';
 import {
-  cleanupExpiredActivityEvents,
   createDirectMessage,
   logStudentActivityEvent,
   saveQuiz,
@@ -272,6 +271,8 @@ interface UseStudentActivityTrackerOptions {
   liveQuizProgress: LiveQuizProgressInfo | null;
 }
 
+const PRESENCE_MIN_INTERVAL_MS = 2 * 60 * 1000; // Update online status at most once every 2 minutes, visible tab only
+
 export function useStudentActivityTracker({
   enabled,
   student,
@@ -282,6 +283,7 @@ export function useStudentActivityTracker({
   liveQuizProgress,
 }: UseStudentActivityTrackerOptions) {
   const lastInteractionRef = useRef<number>(Date.now());
+  const lastSentAtRef = useRef<number>(0);
   const statusRef = useRef<StudentPresenceStatus>('online');
   const signedInLoggedRef = useRef<boolean>(false);
 
@@ -296,60 +298,80 @@ export function useStudentActivityTracker({
     return Array.from(ids);
   }, [activeClass, allStudentClasses]);
 
+  // Keep latest page/quiz context in a ref so navigating or answering questions
+  // NEVER triggers extra Firestore presence writes or restarts the 2-minute interval.
+  const latestCtxRef = useRef({
+    student,
+    activeClass,
+    teacherIds,
+    currentPage,
+    currentActivity,
+    liveQuizProgress,
+  });
+  latestCtxRef.current = {
+    student,
+    activeClass,
+    teacherIds,
+    currentPage,
+    currentActivity,
+    liveQuizProgress,
+  };
+
   const sendPresenceHeartbeat = useCallback(
     async (overrideStatus?: StudentPresenceStatus) => {
-      if (!enabled || !student?.uid || student.uid.startsWith('demo_')) return;
+      const ctx = latestCtxRef.current;
+      if (!enabled || !ctx.student?.uid || ctx.student.uid.startsWith('demo_')) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (isQuotaPaused()) return;
+
       const now = Date.now();
+      if (lastSentAtRef.current > 0 && now - lastSentAtRef.current < PRESENCE_MIN_INTERVAL_MS) {
+        return;
+      }
+
       const idleMs = now - lastInteractionRef.current;
       let nextStatus: StudentPresenceStatus = overrideStatus || 'online';
       if (!overrideStatus) {
-        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-          nextStatus = 'offline';
-        } else if (idleMs >= 5 * 60 * 1000) {
-          nextStatus = 'idle';
-        } else {
-          nextStatus = 'online';
-        }
+        nextStatus = idleMs >= 5 * 60 * 1000 ? 'idle' : 'online';
       }
       statusRef.current = nextStatus;
+      lastSentAtRef.current = now;
 
-      const activityLabel = liveQuizProgress
-        ? `Practice ${liveQuizProgress.lessonCode || liveQuizProgress.title} · question ${
-            liveQuizProgress.questionIndex + 1
-          } of ${liveQuizProgress.totalQuestions}`
-        : currentActivity || `Viewing ${currentPage}`;
+      const activityLabel = ctx.liveQuizProgress
+        ? `Practice ${ctx.liveQuizProgress.lessonCode || ctx.liveQuizProgress.title} · question ${
+            ctx.liveQuizProgress.questionIndex + 1
+          } of ${ctx.liveQuizProgress.totalQuestions}`
+        : ctx.currentActivity || `Viewing ${ctx.currentPage}`;
 
-      await updateStudentPresence({
-        studentId: student.uid,
-        studentName: student.displayName || student.email || 'Student',
-        status: nextStatus,
-        currentPage,
-        currentActivity: activityLabel,
-        currentSetId: liveQuizProgress?.setId,
-        currentSetTitle: liveQuizProgress?.title,
-        currentLessonCode: liveQuizProgress?.lessonCode,
-        currentQuestionIndex: liveQuizProgress
-          ? liveQuizProgress.questionIndex + 1
-          : undefined,
-        currentTotalQuestions: liveQuizProgress?.totalQuestions,
-        currentScoreSoFar: liveQuizProgress?.scoreSoFar,
-        classId: activeClass?.id,
-        className: activeClass?.name,
-        levelId: activeClass?.levelId || student.activeLevelIds?.[0] || 'B2',
-        teacherIds,
-        country: student.country,
-        timeZone: student.timeZone,
-      });
+      try {
+        await updateStudentPresence({
+          studentId: ctx.student.uid,
+          studentName: ctx.student.displayName || ctx.student.email || 'Student',
+          status: nextStatus,
+          currentPage: ctx.currentPage,
+          currentActivity: activityLabel,
+          currentSetId: ctx.liveQuizProgress?.setId,
+          currentSetTitle: ctx.liveQuizProgress?.title,
+          currentLessonCode: ctx.liveQuizProgress?.lessonCode,
+          currentQuestionIndex: ctx.liveQuizProgress
+            ? ctx.liveQuizProgress.questionIndex + 1
+            : undefined,
+          currentTotalQuestions: ctx.liveQuizProgress?.totalQuestions,
+          currentScoreSoFar: ctx.liveQuizProgress?.scoreSoFar,
+          classId: ctx.activeClass?.id,
+          className: ctx.activeClass?.name,
+          levelId: ctx.activeClass?.levelId || ctx.student.activeLevelIds?.[0] || 'B2',
+          teacherIds: ctx.teacherIds,
+          country: ctx.student.country,
+          timeZone: ctx.student.timeZone,
+        });
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          markQuotaExceeded();
+        }
+      }
     },
-    [
-      enabled,
-      student,
-      activeClass,
-      teacherIds,
-      currentPage,
-      currentActivity,
-      liveQuizProgress,
-    ]
+    [enabled]
   );
 
   const recordActivity = useCallback(
@@ -367,68 +389,60 @@ export function useStudentActivityTracker({
         totalQuestions?: number;
       }
     ) => {
-      if (!enabled || !student?.uid || student.uid.startsWith('demo_')) return;
+      const ctx = latestCtxRef.current;
+      if (!enabled || !ctx.student?.uid || ctx.student.uid.startsWith('demo_')) return;
+      if (isQuotaPaused()) return;
       lastInteractionRef.current = Date.now();
-      await logStudentActivityEvent({
-        studentId: student.uid,
-        studentName: student.displayName || student.email || 'Student',
-        classId: activeClass?.id,
-        className: activeClass?.name,
-        levelId: activeClass?.levelId || student.activeLevelIds?.[0] || 'B2',
-        teacherIds,
-        type,
-        details,
-        ...extra,
-      });
+      try {
+        await logStudentActivityEvent({
+          studentId: ctx.student.uid,
+          studentName: ctx.student.displayName || ctx.student.email || 'Student',
+          classId: ctx.activeClass?.id,
+          className: ctx.activeClass?.name,
+          levelId: ctx.activeClass?.levelId || ctx.student.activeLevelIds?.[0] || 'B2',
+          teacherIds: ctx.teacherIds,
+          type,
+          details,
+          ...extra,
+        });
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          markQuotaExceeded();
+        }
+      }
     },
-    [enabled, student, activeClass, teacherIds]
+    [enabled]
   );
 
-  // Track user interactions & visibility changes
+  // Track user interactions & tab visibility (never writes while hidden; enforces 2-minute minimum gap)
   useEffect(() => {
     if (!enabled || !student?.uid || student.uid.startsWith('demo_')) return;
 
     const markActive = () => {
-      const wasIdle = statusRef.current === 'idle';
       lastInteractionRef.current = Date.now();
-      if (wasIdle && document.visibilityState === 'visible') {
-        void sendPresenceHeartbeat('online');
-      }
     };
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        void sendPresenceHeartbeat('offline');
-      } else {
+      if (document.visibilityState === 'visible') {
         lastInteractionRef.current = Date.now();
         void sendPresenceHeartbeat('online');
       }
     };
 
-    const handlePageHide = () => {
-      void sendPresenceHeartbeat('offline');
-    };
-
-    window.addEventListener('mousemove', markActive, { passive: true });
     window.addEventListener('keydown', markActive, { passive: true });
     window.addEventListener('click', markActive, { passive: true });
     window.addEventListener('touchstart', markActive, { passive: true });
-    window.addEventListener('scroll', markActive, { passive: true });
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('pagehide', handlePageHide);
 
     return () => {
-      window.removeEventListener('mousemove', markActive);
       window.removeEventListener('keydown', markActive);
       window.removeEventListener('click', markActive);
       window.removeEventListener('touchstart', markActive);
-      window.removeEventListener('scroll', markActive);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('pagehide', handlePageHide);
     };
   }, [enabled, student?.uid, sendPresenceHeartbeat]);
 
-  // Immediate heartbeat when page or live quiz question changes + 60-second interval while visible
+  // Single 2-minute interval while visible (stable deps — never restarts on page/question change)
   useEffect(() => {
     if (!enabled || !student?.uid || student.uid.startsWith('demo_')) return;
     if (document.visibilityState === 'visible') {
@@ -438,18 +452,9 @@ export function useStudentActivityTracker({
       if (document.visibilityState === 'visible') {
         void sendPresenceHeartbeat();
       }
-    }, 60000);
+    }, PRESENCE_MIN_INTERVAL_MS);
     return () => window.clearInterval(interval);
-  }, [
-    enabled,
-    student?.uid,
-    currentPage,
-    currentActivity,
-    liveQuizProgress?.setId,
-    liveQuizProgress?.questionIndex,
-    liveQuizProgress?.scoreSoFar,
-    sendPresenceHeartbeat,
-  ]);
+  }, [enabled, student?.uid, sendPresenceHeartbeat]);
 
   // Log signed_in once per browser session
   useEffect(() => {
@@ -937,36 +942,35 @@ export const StudentActivityMonitorWorkspace: React.FC<
     return () => window.removeEventListener('keydown', onKey);
   }, [messageModalOpen, noteModalOpen, assignModalOpen]);
 
-  // Owner-only retention cleanup (throttled once per session)
-  useEffect(() => {
-    if (!isOwnerOrAdmin || !viewerUid || viewerUid.startsWith('demo_')) return;
-    const key = 'heinfinity_activity_cleanup_ran';
-    if (sessionStorage.getItem(key)) return;
-    sessionStorage.setItem(key, '1');
-    void cleanupExpiredActivityEvents(retentionDays);
-  }, [isOwnerOrAdmin, viewerUid, retentionDays]);
-
-  // Real-time presence subscription (bounded; 0 activityEvents reads on list page)
+  // One-time bounded presence load (25 at a time, only mounted on My Students / Student Activity; no live onSnapshot)
   useEffect(() => {
     if (!viewerUid || viewerUid.startsWith('demo_')) {
       setPresenceLoading(false);
       return;
     }
+    if (isQuotaPaused()) {
+      setPresenceLoading(false);
+      setPresenceError(
+        'Could not load live student presence right now (daily Firestore quota reached).'
+      );
+      return;
+    }
 
+    let cancelled = false;
     setPresenceLoading(true);
     setPresenceError(null);
 
     const presenceQ = isOwnerOrAdmin
-      ? query(collection(db, 'presence'), limit(200))
+      ? query(collection(db, 'presence'), limit(25))
       : query(
           collection(db, 'presence'),
           where('teacherIds', 'array-contains', viewerUid),
-          limit(200)
+          limit(25)
         );
 
-    const unsub = onSnapshot(
-      presenceQ,
-      (snap) => {
+    void getDocs(presenceQ)
+      .then((snap) => {
+        if (cancelled) return;
         const next: Record<string, StudentPresenceDoc> = {};
         snap.docs.forEach((d) => {
           const data = d.data() as StudentPresenceDoc;
@@ -975,12 +979,18 @@ export const StudentActivityMonitorWorkspace: React.FC<
         setPresenceMap(next);
         setPresenceLoading(false);
         setPresenceError(null);
-      },
-      (err) => {
-        console.warn('[StudentActivity] presence listener:', err.code, err.message);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.warn('[StudentActivity] presence load:', err?.code, err?.message);
         setPresenceLoading(false);
         const code = (err as { code?: string })?.code || '';
-        if (code === 'failed-precondition') {
+        if (isFirestoreQuotaError(err) || code === 'resource-exhausted') {
+          markQuotaExceeded();
+          setPresenceError(
+            'Could not load live student presence right now (daily Firestore quota reached).'
+          );
+        } else if (code === 'failed-precondition') {
           setPresenceError(
             'Live student presence needs a Firestore index on presence (teacherIds, Array-contains). Check browser console for the direct link.'
           );
@@ -988,17 +998,14 @@ export const StudentActivityMonitorWorkspace: React.FC<
           setPresenceError(
             'Could not load live student presence (missing Firestore permission for presence).'
           );
-        } else if (code === 'resource-exhausted') {
-          setPresenceError(
-            'Could not load live student presence right now (daily Firestore quota reached).'
-          );
         } else {
           setPresenceError('Could not load live student presence right now.');
         }
-      }
-    );
+      });
 
-    return () => unsub();
+    return () => {
+      cancelled = true;
+    };
   }, [viewerUid, isOwnerOrAdmin, retryNonce]);
 
   // Visible classes & students scoped by role
@@ -1036,6 +1043,7 @@ export const StudentActivityMonitorWorkspace: React.FC<
     async (studentId: string, mode: 'initial' | 'more') => {
       if (!studentId || !viewerUid || viewerUid.startsWith('demo_')) return;
       if (!isOwnerOrAdmin && !visibleStudentIdSet.has(studentId)) return;
+      if (isQuotaPaused()) return;
 
       const current = activityPagesRef.current[studentId];
       if (mode === 'initial' && (current?.initialized || current?.loading)) return;
@@ -1108,11 +1116,14 @@ export const StudentActivityMonitorWorkspace: React.FC<
         });
       } catch (err) {
         console.warn('[StudentActivity] paginated activityEvents fetch:', err);
+        if (isFirestoreQuotaError(err)) markQuotaExceeded();
         const code = (err as { code?: string })?.code || '';
         const msg =
-          code === 'failed-precondition'
-            ? 'The Firestore index for per-student activity history is not deployed yet. Showing practice, submission, and attendance events.'
-            : 'Could not load activity events right now. Showing practice, submission, and attendance events.';
+          isFirestoreQuotaError(err) || code === 'resource-exhausted'
+            ? 'Could not load activity events right now (daily Firestore quota reached).'
+            : code === 'failed-precondition'
+              ? 'The Firestore index for per-student activity history is not deployed yet. Showing practice, submission, and attendance events.'
+              : 'Could not load activity events right now. Showing practice, submission, and attendance events.';
         setActivityPagesByStudentId((prev) => {
           const existing = prev[studentId];
           return {

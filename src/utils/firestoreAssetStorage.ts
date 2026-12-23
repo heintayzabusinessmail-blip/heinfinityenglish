@@ -7,12 +7,15 @@ import {
   getDocs,
   setDoc,
 } from 'firebase/firestore';
-import { auth, db } from '../firebase/config';
+import { auth, db, isFirestoreQuotaError } from '../firebase/config';
+import { isQuotaPaused, markQuotaExceeded } from './firestoreQuotaGuard';
 
 export const FIRESTORE_ASSET_URL_PREFIX = 'https://heinfinityenglish.app/firestore-asset/';
 
 // Maximum base64 characters per Firestore chunk document (~450 KB binary, well below Firestore's 1 MiB document limit)
 const CHUNK_BASE64_LENGTH = 600_000;
+const ASSET_IDB_NAME = 'heinfinity_asset_cache_v1';
+const ASSET_IDB_STORE = 'files';
 
 export interface UploadedAssetMetaDoc {
   id: string;
@@ -36,13 +39,124 @@ export interface UploadedAssetChunkDoc {
 }
 
 export interface ResolvedAssetState {
-  status: 'loading' | 'ready' | 'error';
+  status: 'idle' | 'loading' | 'ready' | 'error';
   url: string;
   error?: string;
 }
 
+interface CachedAssetRecord {
+  assetId: string;
+  mimeType: string;
+  fileName: string;
+  blob: Blob;
+  cachedAt: number;
+}
+
 const resolvedBlobUrlCache = new Map<string, string>();
 const inFlightResolutions = new Map<string, Promise<ResolvedAssetState>>();
+
+// ==========================================
+// On-device IndexedDB persistence for uploaded files
+// ==========================================
+
+function openAssetCacheDb(): Promise<IDBDatabase | null> {
+  if (typeof window === 'undefined' || typeof window.indexedDB === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = window.indexedDB.open(ASSET_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const idb = req.result;
+        if (!idb.objectStoreNames.contains(ASSET_IDB_STORE)) {
+          idb.createObjectStore(ASSET_IDB_STORE, { keyPath: 'assetId' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readAssetFromDeviceCache(assetId: string): Promise<string | null> {
+  const memCached = resolvedBlobUrlCache.get(assetId);
+  if (memCached) return memCached;
+
+  const idb = await openAssetCacheDb();
+  if (!idb) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(ASSET_IDB_STORE, 'readonly');
+      const store = tx.objectStore(ASSET_IDB_STORE);
+      const req = store.get(assetId);
+      req.onsuccess = () => {
+        const rec = req.result as CachedAssetRecord | undefined;
+        if (rec?.blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          const blobUrl = URL.createObjectURL(rec.blob);
+          resolvedBlobUrlCache.set(assetId, blobUrl);
+          resolve(blobUrl);
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeAssetToDeviceCache(
+  assetId: string,
+  blob: Blob,
+  mimeType: string,
+  fileName: string
+): Promise<void> {
+  const idb = await openAssetCacheDb();
+  if (!idb) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = idb.transaction(ASSET_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(ASSET_IDB_STORE);
+      const rec: CachedAssetRecord = {
+        assetId,
+        mimeType,
+        fileName,
+        blob,
+        cachedAt: Date.now(),
+      };
+      store.put(rec);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function clearAssetDeviceCache(): Promise<void> {
+  resolvedBlobUrlCache.forEach((blobUrl) => {
+    try {
+      URL.revokeObjectURL(blobUrl);
+    } catch {
+      // Ignore
+    }
+  });
+  resolvedBlobUrlCache.clear();
+  if (typeof window === 'undefined' || typeof window.indexedDB === 'undefined') return;
+  await new Promise<void>((resolve) => {
+    try {
+      const req = window.indexedDB.deleteDatabase(ASSET_IDB_NAME);
+      req.onsuccess = () => resolve();
+      req.onerror = () => resolve();
+      req.onblocked = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
 
 export function isFirestoreAssetUrl(url?: string | null): boolean {
   if (!url) return false;
@@ -190,7 +304,7 @@ export async function uploadFileToFirestoreChunks(params: {
     onProgress?.(Math.min(99, pct));
   }
 
-  // Cache local Object URL immediately for instant preview in the uploader's browser
+  // Cache local Object URL & IndexedDB copy immediately for instant 0-read preview
   if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
     try {
       const localBlobUrl = URL.createObjectURL(file);
@@ -199,6 +313,7 @@ export async function uploadFileToFirestoreChunks(params: {
       // Ignore if environment does not support createObjectURL
     }
   }
+  void writeAssetToDeviceCache(assetId, file, mimeType, file.name);
 
   const safeEncodedName = encodeURIComponent(file.name.replace(/[^a-zA-Z0-9._-]/g, '_'));
   const canonicalUrl = `${FIRESTORE_ASSET_URL_PREFIX}${assetId}/${safeEncodedName}`;
@@ -214,7 +329,9 @@ export async function uploadFileToFirestoreChunks(params: {
   };
 }
 
-async function resolveFirestoreAssetDetailed(rawUrl?: string | null): Promise<ResolvedAssetState> {
+export async function resolveFirestoreAssetDetailed(
+  rawUrl?: string | null
+): Promise<ResolvedAssetState> {
   if (!rawUrl) return { status: 'error', url: '', error: 'Missing file URL.' };
   if (!isFirestoreAssetUrl(rawUrl)) {
     return { status: 'ready', url: rawUrl };
@@ -225,9 +342,18 @@ async function resolveFirestoreAssetDetailed(rawUrl?: string | null): Promise<Re
     return { status: 'error', url: '', error: 'Invalid uploaded file reference.' };
   }
 
-  const cached = resolvedBlobUrlCache.get(assetId);
-  if (cached) {
-    return { status: 'ready', url: cached };
+  // 1. Check in-memory and IndexedDB device cache first (0 Firestore reads!)
+  const cachedOnDevice = await readAssetFromDeviceCache(assetId);
+  if (cachedOnDevice) {
+    return { status: 'ready', url: cachedOnDevice };
+  }
+
+  if (isQuotaPaused()) {
+    return {
+      status: 'error',
+      url: '',
+      error: 'Daily database quota is temporarily full. Please try opening this file again later.',
+    };
   }
 
   const existingPromise = inFlightResolutions.get(assetId);
@@ -257,15 +383,19 @@ async function resolveFirestoreAssetDetailed(rawUrl?: string | null): Promise<Re
       const blob = new Blob([bytes as unknown as BlobPart], { type: mimeType });
       const blobUrl = URL.createObjectURL(blob);
       resolvedBlobUrlCache.set(assetId, blobUrl);
+      void writeAssetToDeviceCache(assetId, blob, mimeType, meta?.fileName || assetId);
       return { status: 'ready', url: blobUrl };
     } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        markQuotaExceeded();
+      }
       const code = (err as { code?: string })?.code || '';
       console.warn('[FirestoreAssetStorage] Failed to resolve Firestore asset:', assetId, err);
       const friendly =
         code === 'permission-denied'
-          ? 'Sign in with a verified account to view this file (or check Firestore rules for uploadedAssets).'
-          : code === 'resource-exhausted'
-            ? 'Daily file storage limit reached. Please try again later.'
+          ? 'Sign in with a verified account to view this file.'
+          : code === 'resource-exhausted' || isFirestoreQuotaError(err)
+            ? 'Daily file storage quota reached. Please try again later.'
             : 'Could not load this uploaded file right now. Tap Try again.';
       return { status: 'error', url: '', error: friendly };
     } finally {
@@ -279,8 +409,8 @@ async function resolveFirestoreAssetDetailed(rawUrl?: string | null): Promise<Re
 
 /**
  * Resolves a `https://heinfinityenglish.app/firestore-asset/{assetId}/{fileName}` URL
- * into a browser `blob:...` Object URL by fetching and reassembling its Firestore chunks.
- * Returns `''` (never the non-resolvable virtual domain URL) if chunks cannot be loaded.
+ * into a browser `blob:...` Object URL (checks IndexedDB cache first, then Firestore chunks).
+ * Returns `''` if chunks cannot be loaded.
  */
 export async function resolveFirestoreAssetUrl(rawUrl?: string | null): Promise<string> {
   const res = await resolveFirestoreAssetDetailed(rawUrl);
@@ -288,13 +418,17 @@ export async function resolveFirestoreAssetUrl(rawUrl?: string | null): Promise<
 }
 
 /**
- * React hook that tracks loading / ready / error status for any Firestore-chunked asset URLs.
- * Automatically re-attempts once Firebase Auth finishes hydrating, and supports manual retries.
+ * React hook that tracks on-demand loading / ready / error status for Firestore-chunked assets.
+ * When `lazy` is true (default for lesson views), only files already cached on this device load
+ * automatically (0 Firestore reads); uncached files wait until the user taps to open them.
  */
 export function useResolvedAssetStates(
   urls: Array<string | undefined | null>,
-  retryNonce = 0
+  retryNonce = 0,
+  options?: { lazy?: boolean; requestedUrls?: Set<string> }
 ): Record<string, ResolvedAssetState> {
+  const lazy = options?.lazy ?? false;
+  const requestedUrls = options?.requestedUrls;
   const [stateMap, setStateMap] = useState<Record<string, ResolvedAssetState>>({});
   const [authUid, setAuthUid] = useState<string>(() => auth.currentUser?.uid || '');
 
@@ -308,6 +442,7 @@ export function useResolvedAssetStates(
   const keySignature = urls
     .filter((u): u is string => Boolean(u && isFirestoreAssetUrl(u)))
     .join('|');
+  const requestedSignature = requestedUrls ? Array.from(requestedUrls).sort().join('|') : '';
 
   useEffect(() => {
     let cancelled = false;
@@ -316,28 +451,40 @@ export function useResolvedAssetStates(
     );
     if (firestoreUrls.length === 0) return;
 
-    // Seed immediate cached hits and mark uncached entries as loading so UI never mounts the virtual domain URL
-    setStateMap((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const u of firestoreUrls) {
-        const aid = extractFirestoreAssetId(u);
-        const cached = aid ? resolvedBlobUrlCache.get(aid) : undefined;
-        if (cached) {
-          if (next[u]?.status !== 'ready' || next[u]?.url !== cached) {
-            next[u] = { status: 'ready', url: cached };
-            changed = true;
-          }
-        } else if (!next[u] || (retryNonce > 0 && next[u].status === 'error')) {
-          next[u] = { status: 'loading', url: '' };
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-
     firestoreUrls.forEach((u) => {
-      void resolveFirestoreAssetDetailed(u).then((res) => {
+      const aid = extractFirestoreAssetId(u);
+      const isExplicitlyRequested = !lazy || Boolean(requestedUrls?.has(u));
+
+      // Always check on-device IndexedDB cache first (0 Firestore reads!)
+      void (async () => {
+        if (aid) {
+          const cached = await readAssetFromDeviceCache(aid);
+          if (!cancelled && cached) {
+            setStateMap((prev) =>
+              prev[u]?.status === 'ready' && prev[u]?.url === cached
+                ? prev
+                : { ...prev, [u]: { status: 'ready', url: cached } }
+            );
+            return;
+          }
+        }
+
+        if (!isExplicitlyRequested) {
+          if (!cancelled) {
+            setStateMap((prev) =>
+              prev[u] ? prev : { ...prev, [u]: { status: 'idle', url: '' } }
+            );
+          }
+          return;
+        }
+
+        if (!cancelled) {
+          setStateMap((prev) =>
+            prev[u]?.status === 'loading' ? prev : { ...prev, [u]: { status: 'loading', url: '' } }
+          );
+        }
+
+        const res = await resolveFirestoreAssetDetailed(u);
         if (!cancelled) {
           setStateMap((prev) => {
             const cur = prev[u];
@@ -347,13 +494,13 @@ export function useResolvedAssetStates(
             return { ...prev, [u]: res };
           });
         }
-      });
+      })();
     });
 
     return () => {
       cancelled = true;
     };
-  }, [keySignature, authUid, retryNonce]);
+  }, [keySignature, requestedSignature, lazy, authUid, retryNonce]);
 
   return stateMap;
 }
@@ -363,9 +510,10 @@ export function useResolvedAssetStates(
  * into browser-renderable `blob:...` URLs. Never returns unresolved virtual marker URLs.
  */
 export function useResolvedAssetUrlMap(
-  urls: Array<string | undefined | null>
+  urls: Array<string | undefined | null>,
+  options?: { lazy?: boolean }
 ): Record<string, string> {
-  const states = useResolvedAssetStates(urls);
+  const states = useResolvedAssetStates(urls, 0, { lazy: options?.lazy ?? false });
   const out: Record<string, string> = {};
   for (const [raw, st] of Object.entries(states)) {
     if (st.status === 'ready' && st.url) {

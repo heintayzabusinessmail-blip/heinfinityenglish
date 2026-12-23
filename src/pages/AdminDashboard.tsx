@@ -1,7 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  DocumentData,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  QueryDocumentSnapshot,
+  startAfter,
+  where,
+} from 'firebase/firestore';
 import {
   LayoutDashboard,
   Layers,
@@ -51,7 +63,13 @@ import {
   Activity,
   FolderSync,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase/config';
+import { db, handleFirestoreError, isFirestoreQuotaError, OperationType } from '../firebase/config';
+import {
+  isQuotaPaused,
+  loadScopedQuestionBank,
+  markQuotaExceeded,
+  safeGetCollectionCount,
+} from '../utils/firestoreQuotaGuard';
 import { useAuth } from '../context/AuthContext';
 import { seedDemoDataToFirestore } from '../data/demoData';
 import { DEFAULT_PUBLIC_SITE_CONFIG } from '../data/placementBank';
@@ -735,9 +753,79 @@ export const AdminDashboard: React.FC = () => {
     setQuestionBank((prev) => mergeById(demoData.questionBank || [], prev));
   }, [effectiveProfile?.uid, useLocalDemo, demoData]);
 
-  // Subscribe to all live Firestore collections when authenticated
+  const loadedAdminGroupsRef = React.useRef<Set<string>>(new Set());
+  const usersLastDocRef = React.useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const auditLastDocRef = React.useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [usersHasMore, setUsersHasMore] = useState(false);
+  const [loadingMoreUsers, setLoadingMoreUsers] = useState(false);
+  const [auditHasMore, setAuditHasMore] = useState(false);
+  const [loadingMoreAudit, setLoadingMoreAudit] = useState(false);
+  const [collectionCounts, setCollectionCounts] = useState<{
+    users?: number;
+    classes?: number;
+    enrollments?: number;
+    submissions?: number;
+    leads?: number;
+  }>({});
+  const [runningManualMaintenance, setRunningManualMaintenance] = useState(false);
+
+  const loadMoreUsers = async () => {
+    if (loadingMoreUsers || !usersHasMore || !usersLastDocRef.current || isQuotaPaused()) return;
+    setLoadingMoreUsers(true);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'users'), startAfter(usersLastDocRef.current), limit(25))
+      );
+      const next = snap.docs.map((d) => normalizeUserProfile(d.data() as UserProfile));
+      usersLastDocRef.current = snap.docs[snap.docs.length - 1] ?? null;
+      setUsersHasMore(snap.docs.length === 25);
+      setUsers((prev) => {
+        const byId = new Map<string, UserProfile>();
+        prev.forEach((u) => byId.set(u.uid, u));
+        next.forEach((u) => byId.set(u.uid, u));
+        return Array.from(byId.values());
+      });
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) markQuotaExceeded();
+    } finally {
+      setLoadingMoreUsers(false);
+    }
+  };
+
+  const loadMoreAuditLogs = async () => {
+    if (loadingMoreAudit || !auditHasMore || !auditLastDocRef.current || isQuotaPaused()) return;
+    setLoadingMoreAudit(true);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'auditLog'), startAfter(auditLastDocRef.current), limit(25))
+      );
+      const next = snap.docs.map((d) => d.data() as AuditLogEntry);
+      auditLastDocRef.current = snap.docs[snap.docs.length - 1] ?? null;
+      setAuditHasMore(snap.docs.length === 25);
+      setAuditLog((prev) => {
+        const byId = new Map<string, AuditLogEntry>();
+        prev.forEach((l) => byId.set(l.id, l));
+        next.forEach((l) => byId.set(l.id, l));
+        return Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      });
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) markQuotaExceeded();
+    } finally {
+      setLoadingMoreAudit(false);
+    }
+  };
+
+  // Core live Firestore loader for Owner/Admin:
+  // Live onSnapshot is reserved ONLY for messages and today's classes (`sessions`).
+  // Everything else loads one-time when its tab is opened (25 docs at a time + Load more + server counts).
   useEffect(() => {
-    if (!effectiveProfile || useLocalDemo) return;
+    if (!effectiveProfile?.uid || useLocalDemo) return;
+    loadedAdminGroupsRef.current = new Set();
+    usersLastDocRef.current = null;
+    auditLastDocRef.current = null;
+
+    let cancelled = false;
+    const unsubs: (() => void)[] = [];
 
     const mergeById = <T extends { id: string }>(starterList: T[], liveList: T[]): T[] => {
       const merged = new Map<string, T>();
@@ -759,8 +847,7 @@ export const AdminDashboard: React.FC = () => {
           Boolean(q.lessonCode)
       );
 
-    // Immediately hydrate starter curriculum & 323 practice sets from local starter bundle
-    // so Content Studio never shows 0 sets / 0 questions while Firestore listeners connect or if quota is reached
+    // Immediately hydrate local starter curriculum (0 Firestore reads)
     setLevels((prev) =>
       ensureAllCanonicalLevels(mergeById(demoDataRef.current.levels || [], prev))
     );
@@ -768,184 +855,412 @@ export const AdminDashboard: React.FC = () => {
     setLessonItems((prev) => mergeById(demoDataRef.current.lessonItems || [], prev));
     setQuizzes((prev) => mergeById(getStarterQuizzesOnly(), prev));
     setContentLessons((prev) => mergeById(demoDataRef.current.contentTree || [], prev));
+    setQuestionBank((prev) => (prev.length > 0 ? prev : demoDataRef.current.questionBank || []));
 
-    const unsubs: (() => void)[] = [];
-    const bind = <T,>(col: string, setter: (items: T[]) => void, maxDocs?: number) => {
-      const ref = maxDocs ? query(collection(db, col), limit(maxDocs)) : collection(db, col);
+    if (!isQuotaPaused()) {
+      // Live listener #1 (allowed): Today's classes & schedule (`sessions`, bounded to 50)
       unsubs.push(
         onSnapshot(
-          ref,
-          (snap) => setter(snap.docs.map((d) => d.data() as T)),
-          (err) => handleFirestoreError(err, OperationType.LIST, col)
+          query(collection(db, 'sessions'), limit(50)),
+          (snap) => setSessions(snap.docs.map((d) => normalizeSession(d.data() as ClassSession))),
+          (err) => {
+            if (isFirestoreQuotaError(err)) markQuotaExceeded();
+            else handleFirestoreError(err, OperationType.LIST, 'sessions');
+          }
         )
       );
-    };
 
-    bind<UserProfile>('users', (items) => setUsers(items.map(normalizeUserProfile)), 500);
-    if (isOwner) bind<RoleInvite>('roles', setRoleInvites, 200);
-    bind<Level>('levels', (items) =>
-      setLevels(ensureAllCanonicalLevels(mergeById(demoDataRef.current.levels || [], items)))
-    );
-    bind<Course>('courses', setCourses, 100);
-    bind<ClassCohort>('classes', (items) => setClasses(items.map(normalizeClassCohort)), 200);
-    bind<Enrollment>('enrollments', (items) => setEnrollments(items.map(normalizeEnrollment)), 500);
-    bind<WaitlistEntry>('waitlist', setWaitlist, 200);
-    bind<Unit>('units', (items) => setUnits(mergeById(demoDataRef.current.units || [], items)));
-    bind<LessonItem>('lessonItems', (items) =>
-      setLessonItems(mergeById(demoDataRef.current.lessonItems || [], items))
-    );
-    bind<UnitProgress>('unitProgress', setUnitProgress, 500);
-    bind<ClassSession>('sessions', (items) => setSessions(items.map(normalizeSession)), 500);
-    bind<AttendanceRecord>('attendance', setAttendance, 500);
-    bind<AuditLogEntry>(
-      'auditLog',
-      (items) => setAuditLog(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
-      150
-    );
-    bind<DeletionRequest>('deletionRequests', setDeletionRequests, 100);
-    // Phase 2 collections
-    bind<RubricConfig>('rubrics', setRubrics, 100);
-    bind<Quiz>('quizzes', (items) =>
-      setQuizzes(mergeById(getStarterQuizzesOnly(), items))
-    );
-    bind<Submission>('submissions', setSubmissions, 300);
-    bind<Grade>('grades', setGrades, 500);
-    bind<ReportCard>('reportCards', setReportCards, 200);
-    bind<Certificate>('certificates', setCertificates, 200);
-    // Phase 3 collections
-    bind<PricePlan>('pricePlans', setPricePlans, 100);
-    bind<Coupon>('coupons', setCoupons, 100);
-    bind<Invoice>('invoices', setInvoices, 300);
-    bind<PaymentProof>('payments', setPayments, 300);
-    bind<RefundRecord>('refunds', setRefunds, 100);
-    bind<StoreCredit>('credits', setCredits, 200);
-    bind<ExpenseRecord>('expenses', setExpenses, 200);
-    if (isOwner) bind<PayrollRecord>('payroll', setPayroll, 200);
-    // Phase 4 collections
-    bind<Lead>(
-      'leads',
-      (items) => setLeads(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
-      250
-    );
-    bind<TrialSlot>('trialSlots', setTrialSlots, 200);
-    bind<RescheduleRequest>(
-      'rescheduleRequests',
-      (items) => setRescheduleRequests(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
-      150
-    );
-    bind<Announcement>(
-      'announcements',
-      (items) => setAnnouncements(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
-      100
-    );
-    bind<DirectMessage>(
-      'messages',
-      (items) => setMessages(items.sort((a, b) => a.createdAt.localeCompare(b.createdAt))),
-      250
-    );
-    bind<MessageTemplate>('templates', setTemplates, 100);
-    // Phase 5A collections
-    bind<TrashItem>(
-      'trash',
-      (items) => setTrash(items.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt))),
-      100
-    );
-    bind<VersionSnapshot>(
-      'versionHistory',
-      (items) => setVersionHistory(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
-      100
-    );
-    bind<CommentBankItem>('commentBank', setCommentBank, 200);
-    bind<ReusableRubric>('rubricLibrary', setRubricLibrary, 100);
-    // Phase 5B collections: hydrate starter Question Bank locally and stream all approved Firestore questions
-    setQuestionBank(demoDataRef.current.questionBank || []);
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'questionBank'), where('status', '==', 'Approved'), limit(2500)),
-        (snap) => {
-          const remote = snap.docs.map((d) => d.data() as QuestionBankItem);
-          const map = new Map<string, QuestionBankItem>();
-          (demoDataRef.current.questionBank || []).forEach((q) => map.set(q.id, q));
-          remote.forEach((q) => map.set(q.id, q));
-          setQuestionBank(Array.from(map.values()));
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'questionBank')
-      )
-    );
-    bind<QuestionBankItem>('questionDrafts', setQuestionDrafts, 150);
-    bind<QuizAttempt>(
-      'quizAttempts',
-      (items) => setQuizAttempts(items.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))),
-      250
-    );
-    // Part 6A/6B Content Studio collections
-    bind<ContentLessonDoc>('contentTree', (items) =>
-      setContentLessons(mergeById(demoDataRef.current.contentTree || [], items))
-    );
-    bind<LessonTemplateDoc>('lessonTemplates', setLessonTemplates, 100);
-    bind<StudioAssessment>('assessments', setStudioAssessments, 150);
-    bind<TestBlueprintDoc>('testBlueprints', setTestBlueprints, 100);
-    bind<ImportJobDoc>(
-      'importJobs',
-      (items) => setImportJobs(items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
-      50
-    );
-    bind<ContentApprovalDoc>(
-      'approvals',
-      (items) => setApprovals(items.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))),
-      100
-    );
-    // Part 7 Practice Hub & Results mastery collection
-    bind<StudentMasteryDoc>('studentMastery', setStudentMastery, 300);
-    bind<ClassLessonDoc>('classLessons', setClassLessonsDocs, 300);
-    bind<HomeworkAssignment>('homework', setHomeworkList, 300);
-    if (isOwner) {
-      bind<WebsiteCourse>('websiteCourses', (items) =>
-        setWebsiteCourses(
-          items
-            .filter((c) => !isLegacySeededWebsiteCourse(c))
-            .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999))
+      // Live listener #2 (allowed): Direct messages (`messages`, bounded to 50)
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'messages'), limit(50)),
+          (snap) =>
+            setMessages(
+              snap.docs
+                .map((d) => d.data() as DirectMessage)
+                .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+            ),
+          (err) => {
+            if (isFirestoreQuotaError(err)) markQuotaExceeded();
+            else handleFirestoreError(err, OperationType.LIST, 'messages');
+          }
         )
       );
     }
 
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'settings', 'general'),
-        (snap) => {
-          if (snap.exists()) setGeneralSettings(snap.data() as GeneralSettings);
-        },
-        () => undefined
-      )
-    );
+    const loadCore = async () => {
+      if (isQuotaPaused()) return;
+      const safeSnap = async (q: ReturnType<typeof query>) => {
+        try {
+          return await getDocs(q);
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) markQuotaExceeded();
+          return null;
+        }
+      };
 
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'settings', 'finance'),
-        (snap) => {
-          if (snap.exists()) setFinanceSettings(snap.data() as FinanceSettings);
-        },
-        () => undefined
-      )
-    );
+      const [
+        usersSnap,
+        classesSnap,
+        enrollmentsSnap,
+        levelsSnap,
+        genSnap,
+        finSnap,
+        pubSnap,
+        usersCount,
+        classesCount,
+        enrollmentsCount,
+        submissionsCount,
+        leadsCount,
+      ] = await Promise.all([
+        safeSnap(query(collection(db, 'users'), limit(25))),
+        safeSnap(query(collection(db, 'classes'), limit(25))),
+        safeSnap(query(collection(db, 'enrollments'), limit(25))),
+        safeSnap(query(collection(db, 'levels'), limit(25))),
+        getDoc(doc(db, 'settings', 'general')).catch(() => null),
+        getDoc(doc(db, 'settings', 'finance')).catch(() => null),
+        getDoc(doc(db, 'settings', 'public')).catch(() => null),
+        safeGetCollectionCount('users'),
+        safeGetCollectionCount('classes'),
+        safeGetCollectionCount('enrollments'),
+        safeGetCollectionCount('submissions'),
+        safeGetCollectionCount('leads'),
+      ]);
 
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'settings', 'public'),
-        (snap) => {
-          if (snap.exists()) {
-            setPublicSiteConfig({
-              ...DEFAULT_PUBLIC_SITE_CONFIG,
-              ...(snap.data() as Partial<PublicSiteConfig>),
-            });
-          }
-        },
-        () => undefined
-      )
-    );
+      if (cancelled) return;
+      if (usersSnap) {
+        setUsers(usersSnap.docs.map((d) => normalizeUserProfile(d.data() as UserProfile)));
+        usersLastDocRef.current =
+          (usersSnap.docs[usersSnap.docs.length - 1] as QueryDocumentSnapshot<DocumentData> | undefined) ??
+          null;
+        setUsersHasMore(usersSnap.docs.length === 25);
+      }
+      if (classesSnap) {
+        setClasses(classesSnap.docs.map((d) => normalizeClassCohort(d.data() as ClassCohort)));
+      }
+      if (enrollmentsSnap) {
+        setEnrollments(
+          enrollmentsSnap.docs.map((d) => normalizeEnrollment(d.data() as Enrollment))
+        );
+      }
+      if (levelsSnap) {
+        setLevels(
+          ensureAllCanonicalLevels(
+            mergeById(demoDataRef.current.levels || [], levelsSnap.docs.map((d) => d.data() as Level))
+          )
+        );
+      }
+      if (genSnap && genSnap.exists()) setGeneralSettings(genSnap.data() as GeneralSettings);
+      if (finSnap && finSnap.exists()) setFinanceSettings(finSnap.data() as FinanceSettings);
+      if (pubSnap && pubSnap.exists()) {
+        setPublicSiteConfig({
+          ...DEFAULT_PUBLIC_SITE_CONFIG,
+          ...(pubSnap.data() as Partial<PublicSiteConfig>),
+        });
+      }
+      setCollectionCounts({
+        users: usersCount ?? undefined,
+        classes: classesCount ?? undefined,
+        enrollments: enrollmentsCount ?? undefined,
+        submissions: submissionsCount ?? undefined,
+        leads: leadsCount ?? undefined,
+      });
+    };
 
-    return () => unsubs.forEach((u) => u());
+    void loadCore();
+
+    return () => {
+      cancelled = true;
+      unsubs.forEach((u) => u());
+    };
   }, [effectiveProfile?.uid, useLocalDemo, isOwner]);
+
+  // Tab-gated one-time Firestore loader for Owner/Admin (25 docs at a time per list; zero background listeners!)
+  useEffect(() => {
+    if (!effectiveProfile?.uid || useLocalDemo || isQuotaPaused()) return;
+    let cancelled = false;
+    const loaded = loadedAdminGroupsRef.current;
+
+    const mergeById = <T extends { id: string }>(starterList: T[], liveList: T[]): T[] => {
+      const merged = new Map<string, T>();
+      (starterList || []).forEach((item) => {
+        if (item?.id) merged.set(item.id, item);
+      });
+      (liveList || []).forEach((item) => {
+        if (item?.id) merged.set(item.id, item);
+      });
+      return Array.from(merged.values());
+    };
+
+    const getStarterQuizzesOnly = () =>
+      (demoDataRef.current.quizzes || []).filter(
+        (q) =>
+          q.starterBank ||
+          q.practiceKind === 'lesson_practice' ||
+          q.practiceKind === 'unit_review' ||
+          Boolean(q.lessonCode)
+      );
+
+    const safeDocs = async <T,>(col: string, maxDocs = 25): Promise<T[] | null> => {
+      try {
+        const snap = await getDocs(query(collection(db, col), limit(maxDocs)));
+        return snap.docs.map((d) => d.data() as T);
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) markQuotaExceeded();
+        return null;
+      }
+    };
+
+    const run = async () => {
+      // 1. Overview & Student Monitor / Results
+      if (
+        ['overview', 'student_monitor', 'results'].includes(activeTab) &&
+        !loaded.has('monitor_results')
+      ) {
+        loaded.add('monitor_results');
+        const [subsRaw, qaRaw, masteryRaw, attRaw, upRaw, quizzesRaw] = await Promise.all([
+          safeDocs<Submission>('submissions', 25),
+          safeDocs<QuizAttempt>('quizAttempts', 25),
+          safeDocs<StudentMasteryDoc>('studentMastery', 25),
+          safeDocs<AttendanceRecord>('attendance', 50),
+          safeDocs<UnitProgress>('unitProgress', 50),
+          safeDocs<Quiz>('quizzes', 50),
+        ]);
+        if (!cancelled) {
+          if (subsRaw) setSubmissions(subsRaw);
+          if (qaRaw) setQuizAttempts(qaRaw.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)));
+          if (masteryRaw) setStudentMastery(masteryRaw);
+          if (attRaw) setAttendance(attRaw);
+          if (upRaw) setUnitProgress(upRaw);
+          if (quizzesRaw) setQuizzes(mergeById(getStarterQuizzesOnly(), quizzesRaw));
+        }
+      }
+
+      // 2. Academics, Classes, Lessons & ClassLessons
+      if (
+        ['academics', 'classes', 'lessons', 'content', 'student_monitor', 'homework', 'calendar'].includes(
+          activeTab
+        ) &&
+        !loaded.has('curriculum_lessons')
+      ) {
+        loaded.add('curriculum_lessons');
+        const [coursesRaw, unitsRaw, liRaw, clRaw, contentRaw] = await Promise.all([
+          safeDocs<Course>('courses', 25),
+          safeDocs<Unit>('units', 50),
+          safeDocs<LessonItem>('lessonItems', 50),
+          safeDocs<ClassLessonDoc>('classLessons', 50),
+          safeDocs<ContentLessonDoc>('contentTree', 50),
+        ]);
+        if (!cancelled) {
+          if (coursesRaw) setCourses(coursesRaw);
+          if (unitsRaw) setUnits(mergeById(demoDataRef.current.units || [], unitsRaw));
+          if (liRaw) setLessonItems(mergeById(demoDataRef.current.lessonItems || [], liRaw));
+          if (clRaw) setClassLessonsDocs(clRaw);
+          if (contentRaw) {
+            setContentLessons(mergeById(demoDataRef.current.contentTree || [], contentRaw));
+          }
+        }
+      }
+
+      // 3. Content Studio & Scoped Question Bank (never loads 2500 docs!)
+      if (activeTab === 'content' && !loaded.has('content_studio')) {
+        loaded.add('content_studio');
+        const scopedLevel = levelFilter === 'ALL' ? 'B2' : levelFilter;
+        const [
+          ltRaw,
+          assessRaw,
+          bpRaw,
+          ijRaw,
+          appRaw,
+          qdRaw,
+          rlRaw,
+          vhRaw,
+          scopedBank,
+        ] = await Promise.all([
+          safeDocs<LessonTemplateDoc>('lessonTemplates', 25),
+          safeDocs<StudioAssessment>('assessments', 25),
+          safeDocs<TestBlueprintDoc>('testBlueprints', 25),
+          safeDocs<ImportJobDoc>('importJobs', 25),
+          safeDocs<ContentApprovalDoc>('approvals', 25),
+          safeDocs<QuestionBankItem>('questionDrafts', 25),
+          safeDocs<ReusableRubric>('rubricLibrary', 25),
+          safeDocs<VersionSnapshot>('versionHistory', 25),
+          loadScopedQuestionBank({ levelId: scopedLevel, pageSize: 25 }),
+        ]);
+        if (!cancelled) {
+          if (ltRaw) setLessonTemplates(ltRaw);
+          if (assessRaw) setStudioAssessments(assessRaw);
+          if (bpRaw) setTestBlueprints(bpRaw);
+          if (ijRaw) setImportJobs(ijRaw.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+          if (appRaw) setApprovals(appRaw.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)));
+          if (qdRaw) setQuestionDrafts(qdRaw);
+          if (rlRaw) setRubricLibrary(rlRaw);
+          if (vhRaw) setVersionHistory(vhRaw.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+          if (scopedBank.length > 0) {
+            const bm = new Map<string, QuestionBankItem>();
+            (demoDataRef.current.questionBank || []).forEach((q) => bm.set(q.id, q));
+            scopedBank.forEach((q) => bm.set(q.id, q));
+            setQuestionBank(Array.from(bm.values()));
+          }
+        }
+      }
+
+      // 4. Homework
+      if (['homework', 'student_monitor'].includes(activeTab) && !loaded.has('homework_records')) {
+        loaded.add('homework_records');
+        const [hwRaw, cbRaw, subsRaw] = await Promise.all([
+          safeDocs<HomeworkAssignment>('homework', 25),
+          safeDocs<CommentBankItem>('commentBank', 25),
+          safeDocs<Submission>('submissions', 25),
+        ]);
+        if (!cancelled) {
+          if (hwRaw) setHomeworkList(hwRaw);
+          if (cbRaw) setCommentBank(cbRaw);
+          if (subsRaw) setSubmissions(subsRaw);
+        }
+      }
+
+      // 5. Assessment (grades, rubrics, reportCards, certificates, commentBank)
+      if (activeTab === 'assessment' && !loaded.has('assessment_records')) {
+        loaded.add('assessment_records');
+        const [gRaw, rubRaw, rcRaw, certRaw, cbRaw, rlRaw, subsRaw, quizzesRaw] = await Promise.all([
+          safeDocs<Grade>('grades', 25),
+          safeDocs<RubricConfig>('rubrics', 25),
+          safeDocs<ReportCard>('reportCards', 25),
+          safeDocs<Certificate>('certificates', 25),
+          safeDocs<CommentBankItem>('commentBank', 25),
+          safeDocs<ReusableRubric>('rubricLibrary', 25),
+          safeDocs<Submission>('submissions', 25),
+          safeDocs<Quiz>('quizzes', 50),
+        ]);
+        if (!cancelled) {
+          if (gRaw) setGrades(gRaw);
+          if (rubRaw) setRubrics(rubRaw);
+          if (rcRaw) setReportCards(rcRaw);
+          if (certRaw) setCertificates(certRaw);
+          if (cbRaw) setCommentBank(cbRaw);
+          if (rlRaw) setRubricLibrary(rlRaw);
+          if (subsRaw) setSubmissions(subsRaw);
+          if (quizzesRaw) setQuizzes(mergeById(getStarterQuizzesOnly(), quizzesRaw));
+        }
+      }
+
+      // 6. Finance (ONLY when Finance or Overview setup checklist opens — bounded to 25 each)
+      if (activeTab === 'finance' && !loaded.has('finance_records')) {
+        loaded.add('finance_records');
+        const [ppRaw, cpRaw, invRaw, payRaw, refRaw, credRaw, expRaw, prRaw] = await Promise.all([
+          safeDocs<PricePlan>('pricePlans', 25),
+          safeDocs<Coupon>('coupons', 25),
+          safeDocs<Invoice>('invoices', 25),
+          safeDocs<PaymentProof>('payments', 25),
+          safeDocs<RefundRecord>('refunds', 25),
+          safeDocs<StoreCredit>('credits', 25),
+          safeDocs<ExpenseRecord>('expenses', 25),
+          isOwner ? safeDocs<PayrollRecord>('payroll', 25) : Promise.resolve(null),
+        ]);
+        if (!cancelled) {
+          if (ppRaw) setPricePlans(ppRaw);
+          if (cpRaw) setCoupons(cpRaw);
+          if (invRaw) setInvoices(invRaw);
+          if (payRaw) setPayments(payRaw);
+          if (refRaw) setRefunds(refRaw);
+          if (credRaw) setCredits(credRaw);
+          if (expRaw) setExpenses(expRaw);
+          if (prRaw) setPayroll(prRaw);
+        }
+      }
+
+      // 7. CRM, Enrollments & Calendar
+      if (['crm', 'enrollments', 'calendar'].includes(activeTab) && !loaded.has('crm_calendar')) {
+        loaded.add('crm_calendar');
+        const [leadsRaw, tsRaw, rrRaw, wlRaw] = await Promise.all([
+          safeDocs<Lead>('leads', 25),
+          safeDocs<TrialSlot>('trialSlots', 25),
+          safeDocs<RescheduleRequest>('rescheduleRequests', 25),
+          safeDocs<WaitlistEntry>('waitlist', 25),
+        ]);
+        if (!cancelled) {
+          if (leadsRaw) setLeads(leadsRaw.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+          if (tsRaw) setTrialSlots(tsRaw);
+          if (rrRaw) setRescheduleRequests(rrRaw.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+          if (wlRaw) setWaitlist(wlRaw);
+        }
+      }
+
+      // 8. Comms
+      if (activeTab === 'comms' && !loaded.has('comms_records')) {
+        loaded.add('comms_records');
+        const [annRaw, tplRaw] = await Promise.all([
+          safeDocs<Announcement>('announcements', 25),
+          safeDocs<MessageTemplate>('templates', 25),
+        ]);
+        if (!cancelled) {
+          if (annRaw) setAnnouncements(annRaw.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+          if (tplRaw) setTemplates(tplRaw);
+        }
+      }
+
+      // 9. Users & Roles
+      if (activeTab === 'users' && !loaded.has('users_roles')) {
+        loaded.add('users_roles');
+        const [rolesRaw, delRaw] = await Promise.all([
+          isOwner ? safeDocs<RoleInvite>('roles', 25) : Promise.resolve(null),
+          safeDocs<DeletionRequest>('deletionRequests', 25),
+        ]);
+        if (!cancelled) {
+          if (rolesRaw) setRoleInvites(rolesRaw);
+          if (delRaw) setDeletionRequests(delRaw);
+        }
+      }
+
+      // 10. Security, Audit Log & Trash (paginated 25 at a time)
+      if (['security', 'settings'].includes(activeTab) && !loaded.has('security_records')) {
+        loaded.add('security_records');
+        try {
+          const [auditSnap, trashRaw, delRaw, vhRaw] = await Promise.all([
+            getDocs(query(collection(db, 'auditLog'), limit(25))).catch(() => null),
+            safeDocs<TrashItem>('trash', 25),
+            safeDocs<DeletionRequest>('deletionRequests', 25),
+            safeDocs<VersionSnapshot>('versionHistory', 25),
+          ]);
+          if (!cancelled) {
+            if (auditSnap) {
+              auditLastDocRef.current = auditSnap.docs[auditSnap.docs.length - 1] ?? null;
+              setAuditHasMore(auditSnap.docs.length === 25);
+              setAuditLog(
+                auditSnap.docs
+                  .map((d) => d.data() as AuditLogEntry)
+                  .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+              );
+            }
+            if (trashRaw) setTrash(trashRaw.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt)));
+            if (delRaw) setDeletionRequests(delRaw);
+            if (vhRaw) setVersionHistory(vhRaw.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+          }
+        } catch (err) {
+          if (isFirestoreQuotaError(err)) markQuotaExceeded();
+        }
+      }
+
+      // 11. Website Courses (ONLY when Website Courses tab opens)
+      if (activeTab === 'website_courses' && isOwner && !loaded.has('website_courses')) {
+        loaded.add('website_courses');
+        const wcRaw = await safeDocs<WebsiteCourse>('websiteCourses', 25);
+        if (!cancelled && wcRaw) {
+          setWebsiteCourses(
+            wcRaw
+              .filter((c) => !isLegacySeededWebsiteCourse(c))
+              .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999))
+          );
+        }
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, effectiveProfile?.uid, useLocalDemo, isOwner, levelFilter]);
 
   const actor = useMemo(
     () => ({
@@ -963,94 +1278,31 @@ export const AdminDashboard: React.FC = () => {
   const [selectedAddStudentUid, setSelectedAddStudentUid] = useState<string>('');
   const [addingStudentToClass, setAddingStudentToClass] = useState(false);
 
-  // One-time cleanup of legacy auto-seeded sample Website Courses from Firestore (never touches Owner-created courses)
-  const websiteCoursesCleanedRef = React.useRef(false);
-  useEffect(() => {
-    if (useLocalDemo || !isOwner || !effectiveProfile?.uid || websiteCoursesCleanedRef.current) {
-      return;
-    }
-    const CLEANED_KEY = 'heinfinity_website_courses_legacy_cleaned_v1';
+  // Manual Owner-only maintenance runner (never runs automatically on page load!)
+  const handleRunManualOwnerMaintenance = async () => {
+    if (useLocalDemo || !isOwner || !effectiveProfile?.uid || runningManualMaintenance) return;
+    setRunningManualMaintenance(true);
     try {
-      if (localStorage.getItem(CLEANED_KEY) === '1') {
-        websiteCoursesCleanedRef.current = true;
-        return;
+      await cleanupLegacySeededWebsiteCourses({
+        uid: effectiveProfile.uid,
+        email: effectiveProfile.email || '',
+      });
+      await repairAllEnrollmentsAndRosters(actor);
+      const findings = await scanDataHealth();
+      const autoCleanTargets = findings.filter(
+        (f) => f.category === 'future_or_invalid_attendance'
+      );
+      if (autoCleanTargets.length > 0) {
+        await removeDataHealthFindings(autoCleanTargets, actor);
       }
-    } catch {
-      // ignore
+      setBanner('Manual roster repair & legacy cleanup completed.');
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) markQuotaExceeded();
+      setBanner('Could not run maintenance right now.');
+    } finally {
+      setRunningManualMaintenance(false);
     }
-    websiteCoursesCleanedRef.current = true;
-    void cleanupLegacySeededWebsiteCourses({
-      uid: effectiveProfile.uid,
-      email: effectiveProfile.email || '',
-    })
-      .then(() => {
-        try {
-          localStorage.setItem(CLEANED_KEY, '1');
-        } catch {
-          // ignore
-        }
-      })
-      .catch(() => undefined);
-  }, [useLocalDemo, isOwner, effectiveProfile?.uid, effectiveProfile?.email]);
-
-  // Automatic one-time repair of enrolments/rosters, future attendance cleanup, and 3-month schedule fix for Private class with Henary
-  const autoMaintenanceRanRef = React.useRef(false);
-  useEffect(() => {
-    if (
-      useLocalDemo ||
-      !isOwner ||
-      !effectiveProfile?.uid ||
-      classes.length === 0 ||
-      autoMaintenanceRanRef.current
-    ) {
-      return;
-    }
-    const MAINT_KEY = 'heinfinity_auto_maintenance_done_v2';
-    try {
-      if (localStorage.getItem(MAINT_KEY) === '1') {
-        autoMaintenanceRanRef.current = true;
-        return;
-      }
-    } catch {
-      // ignore
-    }
-    autoMaintenanceRanRef.current = true;
-    void (async () => {
-      try {
-        // 1. Repair enrolments, class studentIds/enrolledCount, future session studentIds, and restore any missing sessions in Empower order
-        await repairAllEnrollmentsAndRosters(actor);
-
-        // 2. Scan data health and move any impossible future-dated attendance records to Trash
-        const findings = await scanDataHealth();
-        const autoCleanTargets = findings.filter(
-          (f) => f.category === 'future_or_invalid_attendance'
-        );
-        if (autoCleanTargets.length > 0) {
-          await removeDataHealthFindings(autoCleanTargets, actor);
-          try {
-            const raw = localStorage.getItem('heinfinity_data_health_history_v1');
-            const prev = raw ? JSON.parse(raw) : [];
-            const combined = [...autoCleanTargets, ...prev].filter(
-              (item, idx, arr) => arr.findIndex((x) => x.id === item.id) === idx
-            );
-            localStorage.setItem(
-              'heinfinity_data_health_history_v1',
-              JSON.stringify(combined.slice(0, 50))
-            );
-          } catch {
-            // Ignore storage errors
-          }
-        }
-        try {
-          localStorage.setItem(MAINT_KEY, '1');
-        } catch {
-          // ignore
-        }
-      } catch {
-        // Silent maintenance
-      }
-    })();
-  }, [useLocalDemo, isOwner, effectiveProfile?.uid, classes.length]);
+  };
 
   // Filter helpers
   const filteredClasses = useMemo(
@@ -7303,6 +7555,25 @@ export const AdminDashboard: React.FC = () => {
                   );
                 })}
               </div>
+              {usersHasMore && (
+                <div className="pt-3 flex items-center justify-between gap-3">
+                  <span className="text-xs text-[#6E6468]">
+                    Showing {users.length}
+                    {typeof collectionCounts.users === 'number'
+                      ? ` of ${collectionCounts.users}`
+                      : ''}{' '}
+                    users
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void loadMoreUsers()}
+                    disabled={loadingMoreUsers}
+                    className="hq-btn-secondary text-xs cursor-pointer"
+                  >
+                    {loadingMoreUsers ? 'Loading…' : 'Load more (25)'}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -7459,7 +7730,38 @@ export const AdminDashboard: React.FC = () => {
                   </div>
                 ))}
               </div>
+              {auditHasMore && (
+                <div className="pt-3 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void loadMoreAuditLogs()}
+                    disabled={loadingMoreAudit}
+                    className="hq-btn-secondary text-xs cursor-pointer"
+                  >
+                    {loadingMoreAudit ? 'Loading…' : 'Load more (25)'}
+                  </button>
+                </div>
+              )}
             </div>
+
+            {isOwner && !useLocalDemo && (
+              <div className="hq-card p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold">Manual Database Maintenance (Owner Only)</h2>
+                  <p className="text-xs text-[#6E6468] mt-0.5">
+                    Roster repair, future-attendance cleanup, and legacy website course cleanup only run when you click this button.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleRunManualOwnerMaintenance()}
+                  disabled={runningManualMaintenance}
+                  className="hq-btn-secondary text-xs cursor-pointer"
+                >
+                  {runningManualMaintenance ? 'Running maintenance…' : 'Run repair & cleanup'}
+                </button>
+              </div>
+            )}
 
             {/* Student Data Deletion Requests */}
             {deletionRequests.length > 0 && (

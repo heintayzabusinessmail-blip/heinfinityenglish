@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { collection, doc, getDoc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -22,7 +22,8 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { db } from '../firebase/config';
+import { db, isFirestoreQuotaError } from '../firebase/config';
+import { isQuotaPaused, markQuotaExceeded } from '../utils/firestoreQuotaGuard';
 import {
   getDashboardPathForRole,
   POST_LOGIN_REDIRECT_KEY,
@@ -282,35 +283,48 @@ export const LandingPage: React.FC = () => {
     setHeroImgSrc(customUrl || TEACHER_HEIN_AVATAR);
   }, [landing.heroPhotoUrl]);
 
-  // Live subscription to public Owner-editable Website Courses (works signed-out; updates within seconds without refresh)
+  // One-time load of public Owner-editable Website Courses (uses local cache on quota pause or failure)
   useEffect(() => {
+    let active = true;
+    const cached = getCachedWebsiteCourses().filter(
+      (c) => c.visible && c.status === 'published' && !isLegacySeededWebsiteCourse(c)
+    );
+    if (cached.length > 0) {
+      setWebsiteCourses(cached);
+    }
+    if (isQuotaPaused()) {
+      return () => {
+        active = false;
+      };
+    }
+
     const q = query(
       collection(db, 'websiteCourses'),
       where('visible', '==', true),
-      where('status', '==', 'published')
+      where('status', '==', 'published'),
+      limit(25)
     );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
+    void getDocs(q)
+      .then((snap) => {
+        if (!active) return;
         const liveCourses = snap.docs
           .map((d) => d.data() as WebsiteCourse)
           .filter((c) => !isLegacySeededWebsiteCourse(c))
           .sort((a, b) => (a.displayOrder ?? 999) - (b.displayOrder ?? 999));
         setWebsiteCourses(liveCourses);
         setCachedWebsiteCourses(liveCourses);
-      },
-      (err) => {
+      })
+      .catch((err) => {
+        if (isFirestoreQuotaError(err)) markQuotaExceeded();
         console.warn('[LandingPage] Using cached websiteCourses (Firestore unavailable or quota reached):', err);
-        const cached = getCachedWebsiteCourses().filter(
-          (c) => c.visible && c.status === 'published' && !isLegacySeededWebsiteCourse(c)
-        );
-        setWebsiteCourses(cached);
-      }
-    );
-    return () => unsub();
+        if (active) setWebsiteCourses(cached);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Load published levels + Settings > Website config from Firestore
+  // Load published levels + Settings > Website config from Firestore (one-time load, respects quota pause)
   useEffect(() => {
     let active = true;
     async function loadPublicSite() {
@@ -324,9 +338,19 @@ export const LandingPage: React.FC = () => {
             .replace(/\bIELTS\b/gi, 'Empower'),
         }));
 
+      if (isQuotaPaused()) {
+        if (active) {
+          setLevels(sanitizePublicLevels(demo.levels));
+        }
+        return;
+      }
+
       try {
         const [lvlSnap, pubSnap, genSnap] = await Promise.all([
-          getDocs(query(collection(db, 'levels'), where('published', '==', true))).catch(() => null),
+          getDocs(query(collection(db, 'levels'), where('published', '==', true), limit(25))).catch((err) => {
+            if (isFirestoreQuotaError(err)) markQuotaExceeded();
+            return null;
+          }),
           getDoc(doc(db, 'settings', 'public')),
           getDoc(doc(db, 'settings', 'general')).catch(() => null),
         ]);
