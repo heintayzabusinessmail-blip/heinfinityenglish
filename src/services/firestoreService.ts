@@ -2379,11 +2379,14 @@ export async function deleteQuiz(
 
 export async function submitQuizAttempt(params: {
   attempt: Omit<QuizAttempt, 'id' | 'submittedAt'>;
+  attemptId?: string;
   className?: string;
   countsTowardGrade?: boolean;
 }): Promise<{ attempt: QuizAttempt; grade?: Grade }> {
   const now = new Date().toISOString();
-  const attemptId = makeId('qa');
+  const attemptId = params.attemptId
+    ? sanitizeId(params.attemptId).slice(0, 128)
+    : makeId('qa');
   const derivedQuestionIds =
     Array.isArray(params.attempt.questionIds) && params.attempt.questionIds.length > 0
       ? params.attempt.questionIds
@@ -2407,13 +2410,32 @@ export async function submitQuizAttempt(params: {
   };
 
   const cleanAttempt = stripUndefinedDeep(attempt);
+  const attemptRef = doc(db, 'quizAttempts', attemptId);
   const batch = writeBatch(db);
-  batch.set(doc(db, 'quizAttempts', attemptId), cleanAttempt);
+  batch.set(attemptRef, cleanAttempt);
 
   try {
     await batch.commit();
     return { attempt };
   } catch (error) {
+    // Idempotent retry safeguard: if the first attempt already committed before a network drop,
+    // a student retry on the same attemptId may hit allow-update denial; return the saved record cleanly.
+    if (params.attemptId) {
+      try {
+        const existingSnap = await getDoc(attemptRef);
+        if (existingSnap.exists()) {
+          const existingData = existingSnap.data() as QuizAttempt;
+          if (
+            existingData.studentId === attempt.studentId &&
+            existingData.quizId === attempt.quizId
+          ) {
+            return { attempt: { ...existingData, id: existingSnap.id } };
+          }
+        }
+      } catch {
+        // Fall through to standard error handler
+      }
+    }
     handleFirestoreError(error, OperationType.CREATE, `quizAttempts/${attemptId}`);
   }
 }
@@ -2421,14 +2443,15 @@ export async function submitQuizAttempt(params: {
 /**
  * Student homework/writing/speaking/short-answer submission.
  * Strictly omits score & approvedFeedback keys per Firestore rules.
+ * Accepts an optional caller-generated `id` so double-clicks or retries update the same document.
  */
 export async function createSubmission(
   sub: Omit<
     Submission,
     'id' | 'status' | 'score' | 'approvedFeedback' | 'markedBy' | 'gradedAt' | 'rubricScores' | 'submittedAt'
-  >
+  > & { id?: string }
 ): Promise<Submission> {
-  const id = makeId('sub');
+  const id = sub.id ? sanitizeId(sub.id).slice(0, 128) : makeId('sub');
   const now = new Date().toISOString();
   const payload: Submission = {
     id,

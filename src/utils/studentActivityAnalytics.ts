@@ -465,15 +465,25 @@ export interface DeduplicatedAttempt {
 
 export function classifyAttemptType(attempt: QuizAttempt, quizzesById?: Map<string, Quiz>): PracticeAttemptType {
   const q = quizzesById?.get(attempt.quizId);
-  if (q?.practiceKind === 'unit_review') return 'Review bank';
+  if (q?.practiceKind && q.practiceKind !== 'lesson_practice') {
+    return 'Review bank';
+  }
   const idLower = (attempt.quizId || '').toLowerCase();
   const titleLower = (attempt.quizTitle || '').toLowerCase();
   if (
     idLower.includes('review') ||
     idLower.includes('bank') ||
+    idLower.includes('mixed') ||
+    idLower.includes('unit_rev') ||
+    idLower.startsWith('web_practice_') ||
     titleLower.includes('review bank') ||
     titleLower.includes('unit review') ||
-    titleLower.includes('skill review')
+    titleLower.includes('mixed review') ||
+    titleLower.includes('skill review') ||
+    titleLower.includes('progress test') ||
+    titleLower.includes('unit test') ||
+    titleLower.includes('midterm') ||
+    titleLower.includes('final exam')
   ) {
     return 'Review bank';
   }
@@ -820,16 +830,25 @@ export function getCanonicalLessonsForLevel(
 function doesAttemptMatchLesson(
   attempt: DeduplicatedAttempt,
   lesson: EmpowerLessonStructureItem,
-  studentLevelId: string
+  studentLevelId: string,
+  lessonQuizId?: string
 ): boolean {
+  // Unit Review Bank and Mixed Review sets NEVER complete or match an individual lesson
+  if (attempt.attemptType !== 'Lesson practice') {
+    return false;
+  }
+
   const targetCode = lesson.lessonCode.toUpperCase();
   const targetShort = lesson.shortLessonCode.toUpperCase();
   const targetPracId = (lesson.practiceSetId || '').toLowerCase();
+  const qId = (attempt.primary.quizId || '').toLowerCase();
 
+  if (lessonQuizId && qId === lessonQuizId.toLowerCase()) {
+    return true;
+  }
   if (attempt.lessonCode && attempt.lessonCode.toUpperCase() === targetCode) {
     return true;
   }
-  const qId = (attempt.primary.quizId || '').toLowerCase();
   if (targetPracId && (qId === targetPracId || qId.includes(targetCode.toLowerCase()))) {
     return true;
   }
@@ -837,12 +856,8 @@ function doesAttemptMatchLesson(
   if (targetCode && titleUpper.includes(targetCode)) {
     return true;
   }
-  // Match short code (e.g. "1A") only when attempt is in the same level & same unit and NOT a review bank
-  if (
-    attempt.attemptType === 'Lesson practice' &&
-    targetShort &&
-    isSameLevel(attempt.primary.levelId, studentLevelId)
-  ) {
+  // Match short code (e.g. "1A") only when attempt is a Lesson practice in the same level
+  if (targetShort && isSameLevel(attempt.primary.levelId, studentLevelId)) {
     const shortRegex = new RegExp(`(^|[\\s\\-·:\\[(])${targetShort}([\\s\\-·:\\])]|$)`, 'i');
     if (shortRegex.test(attempt.primary.quizTitle || '') || shortRegex.test(attempt.primary.lessonCode || '')) {
       return true;
@@ -862,18 +877,29 @@ export function buildStudentLessonProgress(params: {
   lessons: StudentLessonRow[];
   units: StudentUnitGroup[];
   completedCount: number;
+  completedLessonCodes: string[];
   totalCount: number;
 } {
   const { levelId, lessonItems, studentClassIds, dedupedAttempts, writingSpeakingItems, quizzes } = params;
   const canonicalLessons = getCanonicalLessonsForLevel(levelId, lessonItems, studentClassIds);
 
   const lessons: StudentLessonRow[] = canonicalLessons.map((lesson) => {
+    // Check if this lesson has a dedicated practice set quiz (exclude Unit Review Bank & Mixed Review)
+    const lessonQuiz = quizzes.find(
+      (q) =>
+        isSameLevel(q.levelId, levelId) &&
+        (!q.practiceKind || q.practiceKind === 'lesson_practice') &&
+        ((q.lessonCode || '').toUpperCase() === lesson.lessonCode.toUpperCase() ||
+          q.id.toLowerCase() === (lesson.practiceSetId || '').toLowerCase())
+    );
+
     const matchingAttempts = dedupedAttempts.filter((att) =>
-      doesAttemptMatchLesson(att, lesson, levelId)
+      doesAttemptMatchLesson(att, lesson, levelId, lessonQuiz?.id)
     );
     const matchingWs = writingSpeakingItems.filter((item) => {
       const code = extractCanonicalLessonCode(item.lessonCode || item.title) || (item.lessonCode || '').toUpperCase();
       if (code && code === lesson.lessonCode.toUpperCase()) return true;
+      if (lesson.shortLessonCode && code && code === lesson.shortLessonCode.toUpperCase()) return true;
       if (item.title.toUpperCase().includes(lesson.lessonCode.toUpperCase())) return true;
       return false;
     });
@@ -881,13 +907,6 @@ export function buildStudentLessonProgress(params: {
     const hasPendingWs = matchingWs.some((i) => i.status === 'pending');
     const hasMarkedWs = matchingWs.some((i) => i.status === 'graded');
 
-    // Check if the lesson's quiz has a required writing/speaking prompt
-    const lessonQuiz = quizzes.find(
-      (q) =>
-        isSameLevel(q.levelId, levelId) &&
-        ((q.lessonCode || '').toUpperCase() === lesson.lessonCode.toUpperCase() ||
-          q.id.toLowerCase() === (lesson.practiceSetId || '').toLowerCase())
-    );
     const quizRequiresWs = Boolean(
       lessonQuiz?.questions?.some(
         (q) => (q.type === 'writing' || q.type === 'speaking') && !q.isOptional
@@ -910,11 +929,13 @@ export function buildStudentLessonProgress(params: {
     );
     const lastAttemptMs = matchingAttempts[0]?.submittedAtMs || 0;
 
+    // A lesson is Completed ONLY when the student has submitted that lesson's own practice set at least once.
+    // Unit Review Bank, Mixed Review, and standalone submissions do not complete a lesson.
     let status: LessonProgressStatus = 'Not started';
     if (matchingAttempts.length > 0) {
-      status = hasPendingWs && scoredPcts.length === 0 ? 'In progress' : 'Completed';
+      status = 'Completed';
     } else if (matchingWs.length > 0) {
-      status = hasMarkedWs ? 'Completed' : 'In progress';
+      status = 'In progress';
     }
 
     return {
@@ -964,11 +985,14 @@ export function buildStudentLessonProgress(params: {
       };
     });
 
-  const completedCount = lessons.filter((l) => l.status === 'Completed').length;
+  const completedLessons = lessons.filter((l) => l.status === 'Completed');
+  const completedCount = completedLessons.length;
+  const completedLessonCodes = completedLessons.map((l) => l.lessonCode);
   return {
     lessons,
     units,
     completedCount,
+    completedLessonCodes,
     totalCount: lessons.length,
   };
 }
@@ -1589,6 +1613,7 @@ export interface ComputedStudentRow {
     lessons: StudentLessonRow[];
     units: StudentUnitGroup[];
     completedCount: number;
+    completedLessonCodes: string[];
     totalCount: number;
   };
   averageScorePct: number | null;

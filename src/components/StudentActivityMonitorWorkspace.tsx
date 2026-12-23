@@ -1,10 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
+  DocumentData,
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
+  QueryConstraint,
+  QueryDocumentSnapshot,
+  startAfter,
   where,
 } from 'firebase/firestore';
 import {
@@ -745,12 +750,22 @@ export const StudentActivityMonitorWorkspace: React.FC<
   const [presenceError, setPresenceError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
 
-  // Lazy per-student activityEvents cache (fetched ONLY when a student report is opened)
-  const [eventsByStudentId, setEventsByStudentId] = useState<
-    Record<string, StudentActivityEvent[]>
+  // Per-student paginated activityEvents cache (fetched ONLY for the opened student, 50 at a time)
+  const ACTIVITY_LOG_PAGE_SIZE = 50;
+  interface StudentActivityPageState {
+    events: StudentActivityEvent[];
+    lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+    hasMore: boolean;
+    loading: boolean;
+    loadingMore: boolean;
+    error: string | null;
+    initialized: boolean;
+  }
+  const [activityPagesByStudentId, setActivityPagesByStudentId] = useState<
+    Record<string, StudentActivityPageState>
   >({});
-  const teacherEventsLoadedRef = useRef(false);
-  const [eventsLoading, setEventsLoading] = useState(false);
+  const activityPagesRef = useRef<Record<string, StudentActivityPageState>>({});
+  activityPagesRef.current = activityPagesByStudentId;
 
   // Clock tick every 30s for live status & student local time
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -971,70 +986,6 @@ export const StudentActivityMonitorWorkspace: React.FC<
     return () => unsub();
   }, [viewerUid, isOwnerOrAdmin, retryNonce]);
 
-  // Lazy-fetch activityEvents ONLY when a student report is opened
-  useEffect(() => {
-    if (!selectedStudentId || !viewerUid || viewerUid.startsWith('demo_')) return;
-
-    // Already cached for this student?
-    if (eventsByStudentId[selectedStudentId]) return;
-    if (!isOwnerOrAdmin && teacherEventsLoadedRef.current) return;
-
-    let cancelled = false;
-    setEventsLoading(true);
-
-    const loadEvents = async () => {
-      try {
-        if (isOwnerOrAdmin) {
-          const q = query(
-            collection(db, 'activityEvents'),
-            where('studentId', '==', selectedStudentId),
-            limit(150)
-          );
-          const snap = await getDocs(q);
-          if (cancelled) return;
-          const items = snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<StudentActivityEvent, 'id'>) }))
-            .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
-          setEventsByStudentId((prev) => ({ ...prev, [selectedStudentId]: items }));
-        } else {
-          // Teacher: single rule-compliant query scoped by teacherIds, partitioned by studentId
-          const q = query(
-            collection(db, 'activityEvents'),
-            where('teacherIds', 'array-contains', viewerUid),
-            limit(200)
-          );
-          const snap = await getDocs(q);
-          if (cancelled) return;
-          teacherEventsLoadedRef.current = true;
-          const grouped: Record<string, StudentActivityEvent[]> = {};
-          snap.docs.forEach((d) => {
-            const ev = { id: d.id, ...(d.data() as Omit<StudentActivityEvent, 'id'>) };
-            const sid = ev.studentId;
-            if (!grouped[sid]) grouped[sid] = [];
-            grouped[sid].push(ev);
-          });
-          Object.keys(grouped).forEach((sid) => {
-            grouped[sid].sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
-          });
-          if (!grouped[selectedStudentId]) grouped[selectedStudentId] = [];
-          setEventsByStudentId((prev) => ({ ...prev, ...grouped }));
-        }
-      } catch (err) {
-        console.warn('[StudentActivity] lazy activityEvents fetch:', err);
-        if (!cancelled) {
-          setEventsByStudentId((prev) => ({ ...prev, [selectedStudentId]: [] }));
-        }
-      } finally {
-        if (!cancelled) setEventsLoading(false);
-      }
-    };
-
-    void loadEvents();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedStudentId, viewerUid, isOwnerOrAdmin, eventsByStudentId]);
-
   // Visible classes & students scoped by role
   const visibleClasses = useMemo(() => {
     if (isOwnerOrAdmin) return classes.filter((c) => c.status !== 'Archived');
@@ -1059,6 +1010,120 @@ export const StudentActivityMonitorWorkspace: React.FC<
     });
     return allStudents.filter((s) => assignedIds.has(s.uid));
   }, [users, isOwnerOrAdmin, visibleClasses, enrollments]);
+
+  const visibleStudentIdSet = useMemo(
+    () => new Set(visibleStudents.map((s) => s.uid)),
+    [visibleStudents]
+  );
+
+  // Per-student paginated activityEvents fetcher (50 at a time, strictly scoped to teacher's own students)
+  const fetchStudentActivityPage = useCallback(
+    async (studentId: string, mode: 'initial' | 'more') => {
+      if (!studentId || !viewerUid || viewerUid.startsWith('demo_')) return;
+      if (!isOwnerOrAdmin && !visibleStudentIdSet.has(studentId)) return;
+
+      const current = activityPagesRef.current[studentId];
+      if (mode === 'initial' && (current?.initialized || current?.loading)) return;
+      if (mode === 'more' && (!current?.hasMore || current?.loadingMore || !current?.lastDoc)) {
+        return;
+      }
+
+      setActivityPagesByStudentId((prev) => {
+        const existing = prev[studentId] || {
+          events: [],
+          lastDoc: null,
+          hasMore: false,
+          loading: false,
+          loadingMore: false,
+          error: null,
+          initialized: false,
+        };
+        return {
+          ...prev,
+          [studentId]: {
+            ...existing,
+            loading: mode === 'initial',
+            loadingMore: mode === 'more',
+            error: null,
+          },
+        };
+      });
+
+      try {
+        const constraints: QueryConstraint[] = [where('studentId', '==', studentId)];
+        if (!isOwnerOrAdmin) {
+          constraints.push(where('teacherIds', 'array-contains', viewerUid));
+        }
+        constraints.push(orderBy('createdAt', 'desc'));
+        if (mode === 'more' && current?.lastDoc) {
+          constraints.push(startAfter(current.lastDoc));
+        }
+        constraints.push(limit(ACTIVITY_LOG_PAGE_SIZE));
+
+        const q = query(collection(db, 'activityEvents'), ...constraints);
+        const snap = await getDocs(q);
+        const pageItems: StudentActivityEvent[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<StudentActivityEvent, 'id'>),
+        }));
+        const nextLastDoc = snap.docs[snap.docs.length - 1] ?? null;
+        const nextHasMore = snap.docs.length === ACTIVITY_LOG_PAGE_SIZE;
+
+        setActivityPagesByStudentId((prev) => {
+          const existing = prev[studentId];
+          const existingEvents = mode === 'more' ? existing?.events || [] : [];
+          const byId = new Map<string, StudentActivityEvent>();
+          existingEvents.forEach((ev) => byId.set(ev.id, ev));
+          pageItems.forEach((ev) => byId.set(ev.id, ev));
+          const merged = Array.from(byId.values()).sort(
+            (a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt)
+          );
+          return {
+            ...prev,
+            [studentId]: {
+              events: merged,
+              lastDoc: nextLastDoc || existing?.lastDoc || null,
+              hasMore: nextHasMore,
+              loading: false,
+              loadingMore: false,
+              error: null,
+              initialized: true,
+            },
+          };
+        });
+      } catch (err) {
+        console.warn('[StudentActivity] paginated activityEvents fetch:', err);
+        const code = (err as { code?: string })?.code || '';
+        const msg =
+          code === 'failed-precondition'
+            ? 'The Firestore index for per-student activity history is not deployed yet. Showing practice, submission, and attendance events.'
+            : 'Could not load activity events right now. Showing practice, submission, and attendance events.';
+        setActivityPagesByStudentId((prev) => {
+          const existing = prev[studentId];
+          return {
+            ...prev,
+            [studentId]: {
+              events: existing?.events || [],
+              lastDoc: existing?.lastDoc || null,
+              hasMore: false,
+              loading: false,
+              loadingMore: false,
+              error: msg,
+              initialized: true,
+            },
+          };
+        });
+      }
+    },
+    [viewerUid, isOwnerOrAdmin, visibleStudentIdSet]
+  );
+
+  // Fetch page 1 (50 events) ONLY when a student report is opened
+  useEffect(() => {
+    if (!selectedStudentId) return;
+    if (!isOwnerOrAdmin && !visibleStudentIdSet.has(selectedStudentId)) return;
+    void fetchStudentActivityPage(selectedStudentId, 'initial');
+  }, [selectedStudentId, isOwnerOrAdmin, visibleStudentIdSet, fetchStudentActivityPage]);
 
   const usersById = useMemo(() => {
     const map = new Map<string, UserProfile>();
@@ -1090,7 +1155,7 @@ export const StudentActivityMonitorWorkspace: React.FC<
         localNotesByStudent[stu.uid] !== undefined
           ? { ...stu, privateNotes: localNotesByStudent[stu.uid] }
           : stu;
-      const stuEvents = eventsByStudentId[stu.uid] || [];
+      const stuEvents = activityPagesByStudentId[stu.uid]?.events || [];
       return computeStudentRow({
         student: effectiveStudent,
         visibleClasses,
@@ -1114,7 +1179,7 @@ export const StudentActivityMonitorWorkspace: React.FC<
     structureTick,
     visibleStudents,
     localNotesByStudent,
-    eventsByStudentId,
+    activityPagesByStudentId,
     visibleClasses,
     enrollments,
     presenceMap,
@@ -1469,8 +1534,12 @@ export const StudentActivityMonitorWorkspace: React.FC<
             setSelectedStudentId(null);
             setActiveTab('overview');
           }}
-          studentRawEvents={eventsByStudentId[selectedRow.student.uid] || []}
-          eventsLoading={eventsLoading && !eventsByStudentId[selectedRow.student.uid]}
+          studentRawEvents={activityPagesByStudentId[selectedRow.student.uid]?.events || []}
+          eventsLoading={Boolean(activityPagesByStudentId[selectedRow.student.uid]?.loading)}
+          hasMoreServerEvents={Boolean(activityPagesByStudentId[selectedRow.student.uid]?.hasMore)}
+          loadingMoreEvents={Boolean(activityPagesByStudentId[selectedRow.student.uid]?.loadingMore)}
+          eventsError={activityPagesByStudentId[selectedRow.student.uid]?.error || null}
+          onLoadMoreEvents={() => void fetchStudentActivityPage(selectedRow.student.uid, 'more')}
           classes={classes}
           enrollments={enrollments}
           quizzesById={quizzesById}

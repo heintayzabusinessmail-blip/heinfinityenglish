@@ -1330,6 +1330,7 @@ interface AssessmentStudentRunnerProps {
   fullScreenModal?: boolean;
   onClose?: () => void;
   onSubmitAttempt?: (payload: {
+    attemptId: string;
     answers: QuizAnswerRecord[];
     score: number;
     maxScore: number;
@@ -1367,6 +1368,12 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
     xp: number;
     hasTeacherItems: boolean;
   } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const submittingRef = useRef<boolean>(false);
+  const attemptIdRef = useRef<string>(
+    `qa_asm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  );
 
   // Timers
   const startTimeRef = useRef<number>(Date.now());
@@ -1540,84 +1547,102 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
   };
 
   const handleFinalSubmit = async () => {
-    if (submittedSummary) return;
-    const answerRecords: QuizAnswerRecord[] = [];
-    let totalScore = 0;
-    let totalMax = 0;
-    const writingResponses: Array<{
-      sectionTitle: string;
-      prompt: string;
-      text: string;
-      wordCount: number;
-      maxPoints: number;
-    }> = [];
-    const speakingResponses: Array<{
-      sectionTitle: string;
-      prompt: string;
-      linkUrl: string;
-      notes: string;
-      maxPoints: number;
-    }> = [];
-
-    for (const sec of assessment.sections) {
-      if (sec.skill === 'Writing') {
-        const text = (writingTexts[sec.id] || '').trim();
-        totalMax += sec.points || 20;
-        writingResponses.push({
-          sectionTitle: sec.title,
-          prompt: sec.writingPrompt || '',
-          text,
-          wordCount: countPassageWords(text),
-          maxPoints: sec.points || 20,
-        });
-      } else if (sec.skill === 'Speaking') {
-        totalMax += sec.points || 20;
-        speakingResponses.push({
-          sectionTitle: sec.title,
-          prompt: sec.speakingPromptCard || '',
-          linkUrl: speakingLinks[sec.id] || recordedAudioUrl[sec.id] || '',
-          notes: speakingNotes[sec.id] || '',
-          maxPoints: sec.points || 20,
-        });
-      }
-      for (const q of sec.questions || []) {
-        const res = gradeSingleQuestion(q, answers[q.id]);
-        answerRecords.push(res);
-        totalScore += res.pointsEarned;
-        totalMax += res.maxPoints ?? q.points ?? 1;
-      }
-    }
-
-    const pct = totalMax > 0 ? Math.round((totalScore / totalMax) * 100) : 0;
-    const stars = pct >= 90 ? 3 : pct >= 70 ? 2 : pct >= 40 ? 1 : 0;
-    const xp = Math.max(10, Math.round(totalScore * 10 + stars * 15));
-    const elapsed = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
-
-    setSubmittedSummary({
-      score: Math.round(totalScore * 10) / 10,
-      maxScore: totalMax,
-      pct,
-      stars,
-      xp,
-      hasTeacherItems: writingResponses.length > 0 || speakingResponses.length > 0,
-    });
+    if (submittedSummary || submittingRef.current || submitting) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setSubmitError(null);
+    const currentAttemptId = attemptIdRef.current;
 
     try {
-      localStorage.removeItem(storageKey);
-    } catch {
-      // ignore
-    }
+      const answerRecords: QuizAnswerRecord[] = [];
+      let totalScore = 0;
+      let totalMax = 0;
+      const writingResponses: Array<{
+        sectionTitle: string;
+        prompt: string;
+        text: string;
+        wordCount: number;
+        maxPoints: number;
+      }> = [];
+      const speakingResponses: Array<{
+        sectionTitle: string;
+        prompt: string;
+        linkUrl: string;
+        notes: string;
+        maxPoints: number;
+      }> = [];
 
-    if (!isPreview && onSubmitAttempt) {
-      await onSubmitAttempt({
-        answers: answerRecords,
+      for (const sec of assessment.sections) {
+        if (sec.skill === 'Writing') {
+          const text = (writingTexts[sec.id] || '').trim();
+          totalMax += sec.points || 20;
+          writingResponses.push({
+            sectionTitle: sec.title,
+            prompt: sec.writingPrompt || '',
+            text,
+            wordCount: countPassageWords(text),
+            maxPoints: sec.points || 20,
+          });
+        } else if (sec.skill === 'Speaking') {
+          totalMax += sec.points || 20;
+          speakingResponses.push({
+            sectionTitle: sec.title,
+            prompt: sec.speakingPromptCard || '',
+            linkUrl: speakingLinks[sec.id] || recordedAudioUrl[sec.id] || '',
+            notes: speakingNotes[sec.id] || '',
+            maxPoints: sec.points || 20,
+          });
+        }
+        for (const q of sec.questions || []) {
+          const res = gradeSingleQuestion(q, answers[q.id]);
+          answerRecords.push(res);
+          totalScore += res.pointsEarned;
+          totalMax += res.maxPoints ?? q.points ?? 1;
+        }
+      }
+
+      const pct = totalMax > 0 ? Math.round((totalScore / totalMax) * 100) : 0;
+      const stars = pct >= 90 ? 3 : pct >= 70 ? 2 : pct >= 40 ? 1 : 0;
+      const xp = Math.max(10, Math.round(totalScore * 10 + stars * 15));
+      const elapsed = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
+
+      if (!isPreview && onSubmitAttempt) {
+        await onSubmitAttempt({
+          attemptId: currentAttemptId,
+          answers: answerRecords,
+          score: Math.round(totalScore * 10) / 10,
+          maxScore: totalMax,
+          scorePct: pct,
+          timeTakenSeconds: elapsed,
+          writingResponses,
+          speakingResponses,
+        });
+      }
+
+      try {
+        localStorage.removeItem(storageKey);
+      } catch {
+        // ignore
+      }
+
+      setSubmittedSummary({
         score: Math.round(totalScore * 10) / 10,
         maxScore: totalMax,
-        scorePct: pct,
-        timeTakenSeconds: elapsed,
-        writingResponses,
-        speakingResponses,
+        pct,
+        stars,
+        xp,
+        hasTeacherItems: writingResponses.length > 0 || speakingResponses.length > 0,
       });
+    } catch (err) {
+      // Preserve student answers, writing, speaking, and attemptIdRef so retry updates the same record
+      setSubmitError(
+        err instanceof Error && err.message
+          ? `Could not save your assessment (${err.message}). Your answers are still here — please try again.`
+          : 'Could not save your assessment. Your answers are still here — please try again.'
+      );
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -2211,14 +2236,20 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
                 ) : (
                   <button
                     type="button"
+                    disabled={submitting}
                     onClick={handleFinalSubmit}
-                    className="hq-btn-primary text-xs"
+                    className="hq-btn-primary text-xs disabled:opacity-50"
                   >
-                    <FileCheck2 className="w-3.5 h-3.5" /> Submit assessment
+                    <FileCheck2 className="w-3.5 h-3.5" /> {submitting ? 'Submitting...' : 'Submit assessment'}
                   </button>
                 )}
               </div>
             </div>
+            {submitError && (
+              <div className="rounded-xl border border-[#C4342D]/35 bg-[#FCEBEA] dark:bg-[#C4342D]/15 px-3.5 py-2.5 text-xs text-[#9E241E] dark:text-[#FCA5A5]">
+                {submitError}
+              </div>
+            )}
           </div>
         )
       )}

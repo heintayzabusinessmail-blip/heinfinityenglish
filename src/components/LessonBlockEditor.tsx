@@ -2033,7 +2033,7 @@ interface LessonBlockStudentViewProps {
   onAddDiscussionReply?: (blockId: string, body: string) => Promise<void>;
   onSubmitHomework?: (
     block: LessonBlock,
-    submission: { content: string; attachmentUrl?: string }
+    submission: { content: string; attachmentUrl?: string; draftSubmissionId?: string }
   ) => Promise<void>;
 }
 
@@ -2067,7 +2067,10 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
   const [homeworkTextMap, setHomeworkTextMap] = useState<Record<string, string>>({});
   const [homeworkLinkMap, setHomeworkLinkMap] = useState<Record<string, string>>({});
   const [submittingHomeworkId, setSubmittingHomeworkId] = useState<string | null>(null);
+  const submittingHomeworkRef = useRef<string | null>(null);
+  const draftHomeworkSubIdMapRef = useRef<Record<string, string>>({});
   const [submittedHomeworkBannerMap, setSubmittedHomeworkBannerMap] = useState<Record<string, string>>({});
+  const [homeworkErrorMap, setHomeworkErrorMap] = useState<Record<string, string>>({});
   const [fullscreenEmbed, setFullscreenEmbed] = useState<{
     title: string;
     url: string;
@@ -2965,21 +2968,41 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                           type="button"
                           disabled={submittingHomeworkId === block.id || !(homeworkTextMap[block.id] || '').trim()}
                           onClick={async () => {
+                            if (submittingHomeworkRef.current === block.id) return;
                             const content = (homeworkTextMap[block.id] || '').trim();
                             if (!content) return;
+                            if (!draftHomeworkSubIdMapRef.current[block.id]) {
+                              draftHomeworkSubIdMapRef.current[block.id] = `sub_blk_${Date.now()}_${Math.random()
+                                .toString(36)
+                                .slice(2, 8)}`;
+                            }
+                            const draftSubId = draftHomeworkSubIdMapRef.current[block.id];
+                            submittingHomeworkRef.current = block.id;
                             setSubmittingHomeworkId(block.id);
+                            setHomeworkErrorMap((prev) => ({ ...prev, [block.id]: '' }));
                             try {
                               await onSubmitHomework(block, {
                                 content,
                                 attachmentUrl: (homeworkLinkMap[block.id] || '').trim() || undefined,
+                                draftSubmissionId: draftSubId,
                               });
+                              delete draftHomeworkSubIdMapRef.current[block.id];
                               setHomeworkTextMap((prev) => ({ ...prev, [block.id]: '' }));
                               setHomeworkLinkMap((prev) => ({ ...prev, [block.id]: '' }));
                               setSubmittedHomeworkBannerMap((prev) => ({
                                 ...prev,
                                 [block.id]: 'Submitted to Teacher Marking Queue!',
                               }));
+                            } catch (err) {
+                              setHomeworkErrorMap((prev) => ({
+                                ...prev,
+                                [block.id]:
+                                  err instanceof Error && err.message
+                                    ? `Could not submit (${err.message}). Your answer is still here — please try again.`
+                                    : 'Could not submit homework. Your answer is still here — please try again.',
+                              }));
                             } finally {
+                              submittingHomeworkRef.current = null;
                               setSubmittingHomeworkId(null);
                             }
                           }}
@@ -2987,10 +3010,15 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                         >
                           <Send className="w-3.5 h-3.5" />
                           <span>
-                            {submittingHomeworkId === block.id ? 'Submitting…' : 'Submit homework'}
+                            {submittingHomeworkId === block.id ? 'Submitting...' : 'Submit homework'}
                           </span>
                         </button>
                       </div>
+                      {homeworkErrorMap[block.id] && (
+                        <div className="text-xs font-medium text-[#C4342D]">
+                          {homeworkErrorMap[block.id]}
+                        </div>
+                      )}
                       {hwBanner && (
                         <div className="text-xs font-medium text-[#2E8B57] flex items-center gap-1.5">
                           <CheckCircle2 className="w-3.5 h-3.5" />

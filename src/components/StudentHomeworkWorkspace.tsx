@@ -66,6 +66,7 @@ interface StudentHomeworkWorkspaceProps {
   onGoToPractice: () => void;
   onOpenLinkedQuiz: (quizId: string) => void;
   onSubmitHomework: (params: {
+    draftSubmissionId?: string;
     homework: HomeworkAssignment;
     cohort: ClassCohort;
     existingSubmission?: Submission;
@@ -188,8 +189,16 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
   const [attachmentMime, setAttachmentMime] = useState('');
   const [uploadingFile, setUploadingFile] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const draftSubmissionIdRef = useRef<string>(
+    `sub_hw_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  );
   const [submitNotice, setSubmitNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [markingRead, setMarkingRead] = useState(false);
+
+  useEffect(() => {
+    draftSubmissionIdRef.current = `sub_hw_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  }, [selectedHomeworkId]);
 
   // Voice recorder state
   const [recording, setRecording] = useState(false);
@@ -484,7 +493,7 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
 
   const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedHomework || isGuardian) return;
+    if (!selectedHomework || isGuardian || submittingRef.current || submitting) return;
     const cohort: ClassCohort = classById.get(selectedHomework.classId) || {
       id: selectedHomework.classId,
       name: selectedHomework.className || 'Class',
@@ -524,10 +533,12 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
     const dueMs = getDueMs(selectedHomework.dueAt);
     const isLate = dueMs !== null && Date.now() > dueMs;
 
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitNotice(null);
     try {
       await onSubmitHomework({
+        draftSubmissionId: selectedSubmission ? selectedSubmission.id : draftSubmissionIdRef.current,
         homework: selectedHomework,
         cohort,
         existingSubmission: selectedSubmission,
@@ -539,6 +550,7 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
         attachmentMime: attachmentMime || undefined,
         isLate,
       });
+      draftSubmissionIdRef.current = `sub_hw_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       setSubmitNotice({
         type: 'ok',
         text: selectedSubmission
@@ -546,6 +558,7 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
           : t('homework.submittedSuccess', 'Homework submitted! Your teacher will review it soon.'),
       });
     } catch (err) {
+      // Keep form answers and draftSubmissionIdRef so retrying updates the same record
       setSubmitNotice({
         type: 'err',
         text:
@@ -554,6 +567,7 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
             : t('homework.submitFailed', 'Could not submit homework. Please try again.'),
       });
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

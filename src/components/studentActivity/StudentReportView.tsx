@@ -94,9 +94,13 @@ interface StudentReportViewProps {
   onChangeTab: (tab: StudentReportTab) => void;
   onBack: () => void;
 
-  // Data passed from parent (lazy-loaded events for this student)
+  // Data passed from parent (paginated 50-at-a-time events for this student only)
   studentRawEvents: StudentActivityEvent[];
   eventsLoading?: boolean;
+  hasMoreServerEvents?: boolean;
+  loadingMoreEvents?: boolean;
+  eventsError?: string | null;
+  onLoadMoreEvents?: () => void;
   classes: ClassCohort[];
   enrollments: Enrollment[];
   quizzesById: Map<string, Quiz>;
@@ -113,7 +117,7 @@ interface StudentReportViewProps {
   onNotify: (msg: string) => void;
 }
 
-const LOG_PAGE_SIZE = 30;
+const LOG_PAGE_SIZE = 50;
 
 export const StudentReportView: React.FC<StudentReportViewProps> = ({
   row,
@@ -127,6 +131,10 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
   onBack,
   studentRawEvents,
   eventsLoading = false,
+  hasMoreServerEvents = false,
+  loadingMoreEvents = false,
+  eventsError = null,
+  onLoadMoreEvents,
   classes,
   enrollments,
   quizzesById,
@@ -2259,6 +2267,11 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
           </div>
 
           <div className="rounded-[8px] bg-white dark:bg-[#1F1A1D] border border-[#E8DCDD] dark:border-[#2E272B] overflow-hidden">
+            {eventsError && (
+              <div className="px-4 py-2.5 bg-[#FEF6E7] dark:bg-amber-950/30 border-b border-[#F2D9A6] dark:border-amber-800 text-[12px] text-[#9A6314] dark:text-amber-200">
+                {eventsError}
+              </div>
+            )}
             {eventsLoading && groupedActivityDays.days.length === 0 ? (
               <div className="p-4 space-y-2.5">
                 {Array.from({ length: 6 }).map((_, i) => (
@@ -2307,14 +2320,28 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
                   </div>
                 ))}
 
-                {groupedActivityDays.totalCount > logVisibleCount && (
+                {(groupedActivityDays.totalCount > logVisibleCount || hasMoreServerEvents) && (
                   <div className="p-4 border-t border-[#E8DCDD] dark:border-[#2E272B] text-center">
                     <button
                       type="button"
-                      onClick={() => setLogVisibleCount((c) => c + LOG_PAGE_SIZE)}
-                      className="px-4 py-2 rounded-[8px] border border-[#E8DCDD] dark:border-[#2E272B] bg-white dark:bg-[#191518] text-[14px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] hover:bg-[#FCF8F7] cursor-pointer"
+                      disabled={loadingMoreEvents}
+                      onClick={() => {
+                        const nextVisible = logVisibleCount + LOG_PAGE_SIZE;
+                        setLogVisibleCount(nextVisible);
+                        if (
+                          hasMoreServerEvents &&
+                          groupedActivityDays.totalCount <= nextVisible
+                        ) {
+                          onLoadMoreEvents?.();
+                        }
+                      }}
+                      className="px-4 py-2 rounded-[8px] border border-[#E8DCDD] dark:border-[#2E272B] bg-white dark:bg-[#191518] text-[14px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] hover:bg-[#FCF8F7] disabled:opacity-50 cursor-pointer"
                     >
-                      Load more ({groupedActivityDays.totalCount - logVisibleCount} remaining)
+                      {loadingMoreEvents
+                        ? 'Loading...'
+                        : groupedActivityDays.totalCount > logVisibleCount && !hasMoreServerEvents
+                          ? `Load more (${groupedActivityDays.totalCount - logVisibleCount} remaining)`
+                          : 'Load more'}
                     </button>
                   </div>
                 )}

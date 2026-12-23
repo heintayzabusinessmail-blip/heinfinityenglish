@@ -47,6 +47,7 @@ import {
 import { StatusChip } from './StatusChip';
 
 export interface QuizRunnerOpenResponse {
+  submissionId: string;
   questionId: string;
   questionType: 'short_answer' | 'writing' | 'speaking';
   prompt: string;
@@ -58,6 +59,7 @@ export interface QuizRunnerOpenResponse {
 }
 
 export interface QuizRunnerSubmitPayload {
+  attemptId: string;
   answers: QuizAnswerRecord[];
   questionIds?: string[];
   score: number;
@@ -70,6 +72,17 @@ export interface QuizRunnerSubmitPayload {
   optionalSpeakingStatus?: 'none' | 'not_done' | 'waiting_teacher';
   optionalSpeakingMaxScore?: number;
   openResponses?: QuizRunnerOpenResponse[];
+}
+
+function makeClientDocId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_\-+]/g, '_').slice(0, 128);
+}
+
+function makeDeterministicSubId(attemptId: string, questionId: string): string {
+  const base = attemptId.replace(/^qa_/, 'sub_');
+  const cleanQ = questionId.replace(/[^a-zA-Z0-9_\-+]/g, '_');
+  return `${base}_${cleanQ}`.slice(0, 128);
 }
 
 interface QuizRunnerModalProps {
@@ -490,7 +503,10 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   const [revealedHints, setRevealedHints] = useState<Record<string, boolean>>({});
   const [practiceChecked, setPracticeChecked] = useState<Record<string, QuizAnswerRecord>>({});
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [result, setResult] = useState<QuizRunnerSubmitPayload | null>(null);
+  const attemptIdRef = useRef<string>(makeClientDocId('qa'));
+  const submittingRef = useRef<boolean>(false);
   const autoSubmittedRef = useRef(false);
   const questionStartMsRef = useRef<Record<string, number>>({});
   const questionTimeSpentSecRef = useRef<Record<string, number>>({});
@@ -693,8 +709,11 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   };
 
   const handleSubmitFinal = async () => {
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+    submittingRef.current = true;
     setSubmitting(true);
+    setSubmitError(null);
+    const currentAttemptId = attemptIdRef.current;
     try {
       const effectiveQuiz: Quiz = mistakeIds
         ? { ...quiz, questions: orderedTopQuestions }
@@ -747,6 +766,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
           if (text) {
             const isUrlOrAudio = /^https?:\/\//i.test(text) || text.startsWith('data:audio/');
             openResponses.push({
+              submissionId: makeDeterministicSubId(currentAttemptId, q.id),
               questionId: q.id,
               questionType: norm,
               prompt: q.prompt,
@@ -777,6 +797,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
       });
 
       const payload: QuizRunnerSubmitPayload = {
+        attemptId: currentAttemptId,
         answers: enrichedAnswers,
         questionIds: flatGradable.map((q) => q.id),
         score: graded.score,
@@ -804,7 +825,15 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
       }
       setShowReviewScreen(false);
       setResult(payload);
+    } catch (err) {
+      // Keep answers, localStorage, and attemptIdRef intact so retrying updates the same record
+      setSubmitError(
+        err instanceof Error && err.message
+          ? `Could not save your answers (${err.message}). Your answers are still here — please try again.`
+          : 'Could not save your answers. Your answers are still here — please try again.'
+      );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -842,6 +871,8 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
       .filter((a) => !a.isCorrect && !a.needsTeacherReview && !a.skipped)
       .map((a) => a.questionId);
     if (missed.length === 0) return;
+    attemptIdRef.current = makeClientDocId('qa');
+    setSubmitError(null);
     setMistakeIds(missed);
     setAnswers({});
     setSkippedIds({});
@@ -863,6 +894,8 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
       const rebuilt = onRebuildForTryAgain(result);
       if (rebuilt) return;
     }
+    attemptIdRef.current = makeClientDocId('qa');
+    setSubmitError(null);
     setMistakeIds(null);
     setAnswers({});
     setSkippedIds({});
@@ -1739,6 +1772,12 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                     );
                   })}
                 </div>
+                {submitError && (
+                  <div className="rounded-xl border border-[#C4342D]/35 bg-[#FCEBEA] dark:bg-[#C4342D]/15 px-3.5 py-2.5 text-xs text-[#9E241E] dark:text-[#FCA5A5] flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{submitError}</span>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1984,7 +2023,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                 className="hq-btn-primary text-xs disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
-                {submitting ? t('quiz.submitting') : t('quiz.submit')}
+                {submitting ? 'Submitting...' : t('quiz.submit')}
               </button>
             </>
           )}

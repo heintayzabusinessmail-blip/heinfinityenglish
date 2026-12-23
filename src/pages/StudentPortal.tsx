@@ -625,6 +625,10 @@ export const StudentPortal: React.FC = () => {
   const [subText, setSubText] = useState('');
   const [subLink, setSubLink] = useState('');
   const [submittingWork, setSubmittingWork] = useState(false);
+  const submittingWorkRef = useRef(false);
+  const standaloneSubIdRef = useRef<string>(
+    `sub_work_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  );
   const [workStatusMsg, setWorkStatusMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -2439,7 +2443,11 @@ export const StudentPortal: React.FC = () => {
     const totalQs = Math.max(1, Number(payload.total) || 10);
     const correctQs = Math.max(0, Math.min(totalQs, Number(payload.correct) || 0));
     const attemptQuizId = sanitizeId(`web_practice_${levelId}_u${unitNum}`);
+    const webAttemptId = sanitizeId(
+      `qa_wp_${effectiveProfile.uid.slice(0, 12)}_${levelId}_u${unitNum}_${payload.sentAt || payload.code || Date.now()}`
+    ).slice(0, 120);
     const newAttempt = await submitQuizAttempt({
+      attemptId: webAttemptId,
       attempt: {
         quizId: attemptQuizId,
         quizTitle: payload.unitTitle || `${levelId} Unit ${unitNum} Practice`,
@@ -2648,13 +2656,13 @@ export const StudentPortal: React.FC = () => {
     if (isGuardian || !effectiveProfile) return;
     const cls = classes.find((c) => c.id === quiz.classId || c.levelId === quiz.levelId) || activeClass;
     const now = new Date().toISOString();
-    const { openResponses = [], ...attemptCore } = result;
+    const { openResponses = [], attemptId: clientAttemptId, ...attemptCore } = result;
     // Part 7 rule: Practice defaults to countsTowardGrade: false; Timed Tests always count.
     const countsTowardGrade = quiz.mode === 'test' || Boolean(quiz.countsTowardGrade);
     const priorForQuiz = quizAttempts.filter((a) => a.quizId === quiz.id).length;
 
     if (useLocalDemo) {
-      const attemptId = `qa_demo_${Date.now()}`;
+      const attemptId = clientAttemptId || `qa_demo_${Date.now()}`;
       const newAttempt: QuizAttempt = {
         id: attemptId,
         quizId: quiz.id,
@@ -2676,7 +2684,7 @@ export const StudentPortal: React.FC = () => {
       const newGrades: Grade[] = countsTowardGrade
         ? [
             {
-              id: `grd_demo_${Date.now()}`,
+              id: `grd_${attemptId}`,
               studentId: targetStudentId,
               studentName: linkedStudent?.displayName || effectiveProfile.displayName,
               guardianUid: linkedStudent?.guardianUid || '',
@@ -2697,7 +2705,7 @@ export const StudentPortal: React.FC = () => {
           ]
         : [];
       const newSubs: Submission[] = openResponses.map((openItem, idx) => ({
-        id: `sub_demo_${Date.now()}_${idx}`,
+        id: openItem.submissionId || `sub_demo_${Date.now()}_${idx}`,
         studentId: targetStudentId,
         studentName: linkedStudent?.displayName || effectiveProfile.displayName,
         guardianUid: linkedStudent?.guardianUid || '',
@@ -2725,9 +2733,17 @@ export const StudentPortal: React.FC = () => {
         ...(typeof openItem.isOptional === 'boolean' ? { isOptional: openItem.isOptional } : {}),
         submittedAt: now,
       }));
+      const newSubIds = new Set(newSubs.map((s) => s.id));
+      const newGradeIds = new Set(newGrades.map((g) => g.id));
       setDemoData((prev) => {
-        const nextAttempts = [newAttempt, ...prev.quizAttempts];
-        const nextSubmissions = [...newSubs, ...prev.submissions];
+        const nextAttempts = [
+          newAttempt,
+          ...prev.quizAttempts.filter((a) => a.id !== newAttempt.id),
+        ];
+        const nextSubmissions = [
+          ...newSubs,
+          ...prev.submissions.filter((s) => !newSubIds.has(s.id)),
+        ];
         const nextMastery = computeStudentMasteryDoc({
           studentId: targetStudentId,
           studentName: linkedStudent?.displayName || effectiveProfile.displayName,
@@ -2744,7 +2760,7 @@ export const StudentPortal: React.FC = () => {
         return {
           ...prev,
           quizAttempts: nextAttempts,
-          grades: [...newGrades, ...prev.grades],
+          grades: [...newGrades, ...prev.grades.filter((g) => !newGradeIds.has(g.id))],
           submissions: nextSubmissions,
           studentMastery: [
             ...(prev.studentMastery || []).filter((m) => m.studentId !== targetStudentId),
@@ -2756,6 +2772,7 @@ export const StudentPortal: React.FC = () => {
     }
 
     const { attempt: savedAttempt } = await submitQuizAttempt({
+      attemptId: clientAttemptId,
       attempt: {
         quizId: quiz.id,
         quizTitle: quiz.title,
@@ -2779,6 +2796,7 @@ export const StudentPortal: React.FC = () => {
     const createdSubs: Submission[] = [];
     for (const openItem of openResponses) {
       const sub = await createSubmission({
+        id: openItem.submissionId,
         studentId: effectiveProfile.uid,
         studentName: effectiveProfile.displayName,
         guardianUid: effectiveProfile.guardianUid || '',
@@ -2816,9 +2834,12 @@ export const StudentPortal: React.FC = () => {
       levelId: quiz.levelId || activeLevelId,
       classId: cls?.id || 'general',
       teacherIds: cls?.teacherIds || quiz.teacherIds || [],
-      attempts: [savedAttempt, ...quizAttempts],
+      attempts: [savedAttempt, ...quizAttempts.filter((a) => a.id !== savedAttempt.id)],
       unitProgress,
-      submissions: [...createdSubs, ...submissions],
+      submissions: [
+        ...createdSubs,
+        ...submissions.filter((s) => !createdSubs.some((cs) => cs.id === s.id)),
+      ],
       quizzes,
     });
     saveStudentMastery(nextMastery).catch(() => undefined);
@@ -2827,6 +2848,7 @@ export const StudentPortal: React.FC = () => {
   // Phase 2: Homework / Writing / Speaking submission handler
   const handleCreateSubmission = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingWorkRef.current || submittingWork) return;
     if (isGuardian || !effectiveProfile || !subTitle.trim()) return;
     if (!subText.trim() && !subLink.trim()) {
       setWorkStatusMsg('Please write your response or paste a Google Doc / voice note link.');
@@ -2838,16 +2860,18 @@ export const StudentPortal: React.FC = () => {
       return;
     }
 
+    submittingWorkRef.current = true;
     setSubmittingWork(true);
     setWorkStatusMsg(null);
     const wc = countWords(subText);
     const rubricType = subType === 'Speaking' ? 'speaking' : 'writing';
     const maxScore = subType === 'Speaking' || subType === 'Writing' ? 20 : 10;
+    const draftSubmissionId = standaloneSubIdRef.current;
 
     try {
       if (useLocalDemo) {
         const newSub: Submission = {
-          id: `sub_demo_${Date.now()}`,
+          id: draftSubmissionId,
           studentId: targetStudentId,
           studentName: linkedStudent?.displayName || effectiveProfile.displayName,
           guardianUid: linkedStudent?.guardianUid || '',
@@ -2865,9 +2889,13 @@ export const StudentPortal: React.FC = () => {
           maxScore,
           submittedAt: new Date().toISOString(),
         };
-        setDemoData((prev) => ({ ...prev, submissions: [newSub, ...prev.submissions] }));
+        setDemoData((prev) => ({
+          ...prev,
+          submissions: [newSub, ...prev.submissions.filter((s) => s.id !== newSub.id)],
+        }));
       } else {
         await createSubmission({
+          id: draftSubmissionId,
           studentId: effectiveProfile.uid,
           studentName: effectiveProfile.displayName,
           guardianUid: effectiveProfile.guardianUid || '',
@@ -2884,11 +2912,20 @@ export const StudentPortal: React.FC = () => {
           maxScore,
         });
       }
+      standaloneSubIdRef.current = `sub_work_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       setSubTitle('');
       setSubText('');
       setSubLink('');
       setWorkStatusMsg('Submitted to your teacher’s marking queue! You will see approved feedback once marked.');
+    } catch (err) {
+      // Preserve student's inputs and draftSubmissionId so retry updates the same record
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not save your work right now.';
+      setWorkStatusMsg(`${msg} Your answers are saved here — please click Submit again.`);
     } finally {
+      submittingWorkRef.current = false;
       setSubmittingWork(false);
     }
   };
@@ -4961,6 +4998,7 @@ export const StudentPortal: React.FC = () => {
               homework,
               cohort,
               existingSubmission,
+              draftSubmissionId,
               contentText,
               wordCount,
               linkUrl,
@@ -4994,7 +5032,7 @@ export const StudentPortal: React.FC = () => {
                   }));
                 } else {
                   const newSub: Submission = {
-                    id: `sub_hw_${Date.now()}`,
+                    id: draftSubmissionId || `sub_hw_${Date.now()}`,
                     homeworkId: homework.id,
                     studentId: targetStudentId,
                     studentName: displayName,
@@ -5025,7 +5063,7 @@ export const StudentPortal: React.FC = () => {
                   };
                   setDemoData((prev) => ({
                     ...prev,
-                    submissions: [newSub, ...prev.submissions],
+                    submissions: [newSub, ...prev.submissions.filter((s) => s.id !== newSub.id)],
                   }));
                 }
                 return;
@@ -5044,6 +5082,7 @@ export const StudentPortal: React.FC = () => {
                 });
               } else {
                 await createSubmission({
+                  id: draftSubmissionId,
                   homeworkId: homework.id,
                   studentId: effectiveProfile.uid,
                   studentName: effectiveProfile.displayName,
@@ -6155,9 +6194,10 @@ export const StudentPortal: React.FC = () => {
                 onPracticeProgress={handleSavePracticeProgress}
                 onSubmitHomework={
                   !isGuardian && effectiveProfile
-                    ? async (block, { content: responseText, attachmentUrl: linkUrl }) => {
+                    ? async (block, { content: responseText, attachmentUrl: linkUrl, draftSubmissionId }) => {
                         const targetCls = ctxClass || activeClass;
                         await createSubmission({
+                          id: draftSubmissionId,
                           studentId: effectiveProfile.uid,
                           studentName: effectiveProfile.displayName,
                           guardianUid: effectiveProfile.guardianUid || '',
@@ -6203,10 +6243,11 @@ export const StudentPortal: React.FC = () => {
             const now = new Date().toISOString();
             const teacherReviewNeeded =
               payload.writingResponses.length > 0 || payload.speakingResponses.length > 0;
+            const baseSubPrefix = payload.attemptId.replace(/^qa_/, 'sub_');
 
             if (useLocalDemo) {
               const newAttempt: QuizAttempt = {
-                id: `qa_asm_${Date.now()}`,
+                id: payload.attemptId,
                 quizId: activeStudioAssessment.id,
                 quizTitle: activeStudioAssessment.title,
                 studentId: targetStudentId,
@@ -6226,7 +6267,7 @@ export const StudentPortal: React.FC = () => {
                 submittedAt: now,
               };
               const writingSubs: Submission[] = payload.writingResponses.map((w, idx) => ({
-                id: `sub_w_${Date.now()}_${idx}`,
+                id: `${baseSubPrefix}_w_${idx}`,
                 quizId: activeStudioAssessment.id,
                 title: `${activeStudioAssessment.title} — ${w.sectionTitle}`,
                 studentId: targetStudentId,
@@ -6245,7 +6286,7 @@ export const StudentPortal: React.FC = () => {
                 submittedAt: now,
               }));
               const speakingSubs: Submission[] = payload.speakingResponses.map((sp, idx) => ({
-                id: `sub_s_${Date.now()}_${idx}`,
+                id: `${baseSubPrefix}_s_${idx}`,
                 quizId: activeStudioAssessment.id,
                 title: `${activeStudioAssessment.title} — ${sp.sectionTitle}`,
                 studentId: targetStudentId,
@@ -6263,15 +6304,27 @@ export const StudentPortal: React.FC = () => {
                 status: 'Submitted',
                 submittedAt: now,
               }));
+              const createdSubIds = new Set([
+                ...writingSubs.map((s) => s.id),
+                ...speakingSubs.map((s) => s.id),
+              ]);
               setDemoData((prev) => ({
                 ...prev,
-                quizAttempts: [newAttempt, ...(prev.quizAttempts || [])],
-                submissions: [...writingSubs, ...speakingSubs, ...(prev.submissions || [])],
+                quizAttempts: [
+                  newAttempt,
+                  ...(prev.quizAttempts || []).filter((a) => a.id !== newAttempt.id),
+                ],
+                submissions: [
+                  ...writingSubs,
+                  ...speakingSubs,
+                  ...(prev.submissions || []).filter((s) => !createdSubIds.has(s.id)),
+                ],
               }));
               return;
             }
 
             await submitQuizAttempt({
+              attemptId: payload.attemptId,
               attempt: {
                 quizId: activeStudioAssessment.id,
                 quizTitle: activeStudioAssessment.title,
@@ -6296,8 +6349,10 @@ export const StudentPortal: React.FC = () => {
               countsTowardGrade: activeStudioAssessment.countsTowardGrade,
             });
 
-            for (const w of payload.writingResponses) {
+            for (let idx = 0; idx < payload.writingResponses.length; idx++) {
+              const w = payload.writingResponses[idx];
               await createSubmission({
+                id: `${baseSubPrefix}_w_${idx}`,
                 quizId: activeStudioAssessment.id,
                 title: `${activeStudioAssessment.title} — ${w.sectionTitle}`,
                 studentId: targetStudentId,
@@ -6314,8 +6369,10 @@ export const StudentPortal: React.FC = () => {
                 maxScore: w.maxPoints,
               });
             }
-            for (const sp of payload.speakingResponses) {
+            for (let idx = 0; idx < payload.speakingResponses.length; idx++) {
+              const sp = payload.speakingResponses[idx];
               await createSubmission({
+                id: `${baseSubPrefix}_s_${idx}`,
                 quizId: activeStudioAssessment.id,
                 title: `${activeStudioAssessment.title} — ${sp.sectionTitle}`,
                 studentId: targetStudentId,
