@@ -2129,7 +2129,7 @@ export const TeacherPortal: React.FC = () => {
           onProgressUpdated={(next) => setLocalGuideProgress(next)}
         />
 
-        {activeSpotlight && (
+        {activeSpotlight && activeTab === 'guide' && (
           <SpotlightTooltipBanner
             spotlight={activeSpotlight}
             onBackToGuide={() => {
@@ -2171,6 +2171,7 @@ export const TeacherPortal: React.FC = () => {
             submissions={submissions}
             lessonItems={lessonItems}
             studentMastery={studentMastery}
+            messages={messages}
             initialClassFilter={monitorClassFilter}
             onOpenMarkingQueue={(studentId, itemId) => {
               setMarkingStudentFilter(studentId || null);

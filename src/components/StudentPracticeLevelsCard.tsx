@@ -91,18 +91,6 @@ export const StudentPracticeLevelsCard: React.FC<StudentPracticeLevelsCardProps>
     setSelectedLevels(currentStoredLevels);
   }, [student.uid, currentStoredLevels.join(',')]);
 
-  const previousAuditNote = useMemo(() => {
-    if (student.customFields?.previousActiveLevelIds) {
-      return student.customFields.previousActiveLevelIds;
-    }
-    const extraNonEnrolled = (student.activeLevelIds || []).filter(
-      (lvl) => !enrolledClassLevelIds.some((cLvl) => isSameLevel(lvl, cLvl))
-    );
-    if (extraNonEnrolled.length > 0 && student.customFields?.practiceLevelsCleanedV2 !== 'true') {
-      return (student.activeLevelIds || []).join(', ');
-    }
-    return null;
-  }, [student.customFields, student.activeLevelIds, enrolledClassLevelIds]);
 
   const handleSaveLevels = async (levelsToSave: string[], actionLabel?: string) => {
     const finalLevels =
@@ -126,7 +114,7 @@ export const StudentPracticeLevelsCard: React.FC<StudentPracticeLevelsCardProps>
         actionLabel ||
         `${t('practiceLevels.savedToast', 'Updated Practice & Quizzes levels')}: ${saved
           .map((l) => formatLevelDisplayCode(l))
-          .join(', ')} ✓`;
+          .join(', ')}`;
       setStatusMessage(msg);
       onUpdated?.(saved);
       onNotify?.(msg);
@@ -180,9 +168,9 @@ export const StudentPracticeLevelsCard: React.FC<StudentPracticeLevelsCardProps>
             onClick={() =>
               void handleSaveLevels(
                 enrolledClassLevelIds,
-                `Reset ${student.displayName} to enrolled class level(s) only: [${enrolledClassLevelIds
+                `Reset ${student.displayName} to enrolled class levels: ${enrolledClassLevelIds
                   .map((l) => formatLevelDisplayCode(l))
-                  .join(', ')}] (had [${(student.activeLevelIds || []).join(', ')}]) ✓`
+                  .join(', ')}.`
               )
             }
             className="inline-flex items-center gap-1 rounded-xl border border-[#8A1F31]/30 bg-[#FFF2EC] dark:bg-[#2A1D21] px-3 py-1.5 text-xs font-bold text-[#8A1F31] dark:text-[#FF8FA3] hover:bg-[#8A1F31] hover:text-white transition cursor-pointer"
@@ -193,44 +181,46 @@ export const StudentPracticeLevelsCard: React.FC<StudentPracticeLevelsCardProps>
         )}
       </div>
 
-      {/* Note showing which levels come from enrolled classes */}
-      <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] px-3.5 py-2.5 text-xs space-y-1">
+      <div className="rounded-[8px] border border-[#E8DCDD] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] px-3.5 py-2.5 text-[12px] space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-bold text-[#1F1A1C] dark:text-neutral-200">
-            {t('practiceLevels.fromEnrolledClasses', 'Levels from enrolled classes:')}
+          <span className="font-semibold text-[#1F1A1C] dark:text-neutral-200">
+            {t('practiceLevels.fromEnrolledClasses', 'Enrolled classes:')}
           </span>
           {studentEnrolledClasses.length > 0 ? (
             studentEnrolledClasses.map((cls) => (
               <span
                 key={cls.id}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#8A1F31]/10 border border-[#8A1F31]/25 px-2.5 py-0.5 font-bold text-[#8A1F31] dark:text-[#FF8FA3]"
+                className="inline-flex items-center gap-1 rounded-[6px] bg-white dark:bg-[#1F1A1D] border border-[#E8DCDD] dark:border-[#3A3136] px-2 py-0.5 font-semibold text-[#1F1A1C] dark:text-neutral-200"
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                {formatLevelDisplayCode(cls.levelId)} · {cls.name}
+                <ShieldCheck className="w-3.5 h-3.5 text-[#8A1F31]" aria-hidden="true" />
+                {ALL_PRACTICE_LEVELS.find((l) => isSameLevel(l.id, cls.levelId))?.label.replace(
+                  /^Level \d · /,
+                  ''
+                ) || formatLevelDisplayCode(cls.levelId)}{' '}
+                · {cls.name}
               </span>
             ))
           ) : (
-            <span className="text-[#6E6468] italic">
-              {t('practiceLevels.noEnrolledClasses', 'No active class enrollment found')}
+            <span className="text-[#6E6468]">
+              {t('practiceLevels.noEnrolledClasses', 'No active class enrollment')}
             </span>
           )}
         </div>
-
-        <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#6E6468] dark:text-neutral-400">
-          <span>
-            <strong>Current activeLevelIds:</strong>{' '}
-            <code className="font-mono font-bold text-[#1F1A1C] dark:text-white">
-              [{(student.activeLevelIds || []).map((l) => formatLevelDisplayCode(l)).join(', ') || '—'}]
-            </code>
+        <div className="text-[12px] text-[#6E6468] dark:text-neutral-400">
+          Active practice levels:{' '}
+          <span className="font-semibold text-[#1F1A1C] dark:text-white">
+            {currentStoredLevels.length > 0
+              ? currentStoredLevels
+                  .map(
+                    (l) =>
+                      ALL_PRACTICE_LEVELS.find((item) => isSameLevel(item.id, l))?.label.replace(
+                        /^Level \d · /,
+                        ''
+                      ) || formatLevelDisplayCode(l)
+                  )
+                  .join(', ')
+              : 'None selected'}
           </span>
-          {previousAuditNote && (
-            <span>
-              <strong>Previously had:</strong>{' '}
-              <code className="font-mono text-amber-800 dark:text-amber-300">
-                [{previousAuditNote}]
-              </code>
-            </span>
-          )}
         </div>
       </div>
 
@@ -292,10 +282,10 @@ export const StudentPracticeLevelsCard: React.FC<StudentPracticeLevelsCardProps>
                       const next = currentStoredLevels.filter((s) => !isSameLevel(s, lvl.id));
                       void handleSaveLevels(
                         next,
-                        `Removed Level ${lvl.code} from ${student.displayName}'s Practice Hub (past results preserved) ✓`
+                        `Removed ${lvl.code} from ${student.displayName}'s Practice Hub (past results preserved).`
                       );
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900/50 bg-white dark:bg-[#1F1A1D] px-2 py-1 text-[10px] font-bold text-red-700 dark:text-red-300 hover:bg-red-50 disabled:opacity-40 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-[8px] border border-[#F5C6C3] dark:border-red-900/50 bg-white dark:bg-[#1F1A1D] px-2 py-1 text-[12px] font-semibold text-[#B42318] dark:text-red-300 hover:bg-[#FDF2F2] disabled:opacity-40 cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
                     {t('practiceLevels.removeLevelBtn', 'Remove level')}
@@ -308,10 +298,10 @@ export const StudentPracticeLevelsCard: React.FC<StudentPracticeLevelsCardProps>
                       const next = Array.from(new Set([...currentStoredLevels, lvl.id]));
                       void handleSaveLevels(
                         next,
-                        `Added Level ${lvl.code} to ${student.displayName}'s Practice Hub ✓`
+                        `Added ${lvl.code} to ${student.displayName}'s Practice Hub.`
                       );
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#8A1F31]/30 bg-white dark:bg-[#1F1A1D] px-2 py-1 text-[10px] font-bold text-[#8A1F31] dark:text-[#FF8FA3] hover:bg-[#FFF2EC] disabled:opacity-40 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-[8px] border border-[#8A1F31]/30 bg-white dark:bg-[#1F1A1D] px-2 py-1 text-[12px] font-semibold text-[#8A1F31] dark:text-[#FF8FA3] hover:bg-[#FCF8F7] disabled:opacity-40 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                     {t('practiceLevels.addLevelBtn', 'Add level')}

@@ -1,48 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
+  getDocs,
   limit,
   onSnapshot,
   query,
   where,
 } from 'firebase/firestore';
 import {
-  Activity,
-  AlertTriangle,
-  ArrowDown,
-  ArrowLeft,
-  ArrowUp,
-  Bell,
-  BookOpen,
-  Calendar,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  Download,
-  ExternalLink,
-  FileCheck,
-  FileText,
-  Filter,
-  Flame,
-  Globe,
-  MessageSquare,
-  Mic,
   PlusCircle,
-  Search,
   Send,
   ShieldCheck,
-  Sparkles,
   StickyNote,
-  Users,
   X,
-  XCircle,
 } from 'lucide-react';
 import { db } from '../firebase/config';
 import {
   AttendanceRecord,
+  AuditLogEntry,
   ClassCohort,
   ClassSession,
+  DirectMessage,
   Enrollment,
   LessonItem,
   Level,
@@ -67,15 +46,35 @@ import {
   saveTeacherAlertSettings,
   updateStudentPresence,
 } from '../services/firestoreService';
-import { getCountryFlag, getShortTimeZoneLabel } from '../utils/worldTime';
 import { useTranslation } from '../i18n';
-import { StudentPracticeLevelsCard } from './StudentPracticeLevelsCard';
 import { isSameLevel } from '../utils/sessionLessonResolver';
-import { buildUnifiedMarkingItems } from '../utils/markingQueue';
-import { isFirestoreAssetUrl, useResolvedAssetUrlMap } from '../utils/firestoreAssetStorage';
+import { ensureEmpowerStructureLoaded } from '../utils/levelTemplateEngine';
+import {
+  ComputedStudentRow,
+  computeStudentRow,
+  DEFAULT_TEACHER_TIMEZONE,
+  formatDateTimeInTz,
+  parsePrivateNotes,
+  serializePrivateNotes,
+  TeacherNoteEntry,
+} from '../utils/studentActivityAnalytics';
+import {
+  ListDensity,
+  ListSortKey,
+  ListStatusFilter,
+  ListViewMode,
+  StudentListView,
+  TeacherAlertItem,
+} from './studentActivity/StudentListView';
+import {
+  STUDENT_REPORT_TABS,
+  StudentReportTab,
+  StudentReportView,
+} from './studentActivity/StudentReportView';
 
 // ==========================================
 // Helper: Parse Timestamp or ISO to Epoch MS
+// (Preserved export for existing callers)
 // ==========================================
 
 export function toEpochMs(val: unknown): number {
@@ -113,10 +112,10 @@ export function getEffectivePresenceState(
   if (!presence) {
     return {
       effectiveStatus: 'offline',
-      badgeText: isMy ? '⚪ လှုပ်ရှားမှု မရှိသေးပါ' : '⚪ No activity yet',
+      badgeText: isMy ? 'လှုပ်ရှားမှု မရှိသေးပါ' : 'No activity yet',
       dotColorClass: 'bg-slate-300 dark:bg-slate-600',
       pillClass:
-        'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 border-slate-200 dark:border-slate-700',
+        'bg-[#F6F1F1] text-[#6E6468] dark:bg-[#2A2327] dark:text-[#AFA6AA] border-[#E8DCDD] dark:border-[#3A3136]',
       lastActiveMs: 0,
       idleMinutes: 0,
     };
@@ -126,35 +125,35 @@ export function getEffectivePresenceState(
   const elapsedMs = Math.max(0, nowMs - lastMs);
   const elapsedMin = Math.floor(elapsedMs / 60000);
 
-  // Offline if tab closed/hidden OR no heartbeat for > 3 minutes
-  const isHeartbeatStale = lastMs === 0 || elapsedMs > 3 * 60 * 1000;
+  // Offline if tab closed/hidden OR no heartbeat for > 5 minutes
+  const isHeartbeatStale = lastMs === 0 || elapsedMs > 5 * 60 * 1000;
   const effectiveStatus: StudentPresenceStatus =
     presence.status === 'offline' || isHeartbeatStale
       ? 'offline'
       : presence.status === 'idle'
-      ? 'idle'
-      : 'online';
+        ? 'idle'
+        : 'online';
 
   if (effectiveStatus === 'online') {
     return {
       effectiveStatus: 'online',
-      badgeText: isMy ? '🟢 Online ရှိနေသည်' : '🟢 Online now',
-      dotColorClass: 'bg-emerald-500 animate-pulse',
+      badgeText: isMy ? 'Online ရှိနေသည်' : 'Online now',
+      dotColorClass: 'bg-[#1E6B43]',
       pillClass:
-        'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+        'bg-[#ECF7F1] text-[#1E6B43] dark:bg-emerald-950/60 dark:text-emerald-300 border-[#C6E6D4] dark:border-emerald-800',
       lastActiveMs: lastMs,
       idleMinutes: 0,
     };
   }
 
   if (effectiveStatus === 'idle') {
-    const mins = Math.max(1, elapsedMin || 3);
+    const mins = Math.max(1, elapsedMin || 1);
     return {
       effectiveStatus: 'idle',
-      badgeText: isMy ? `🟡 ငြိမ်နေသည် ${mins} မိနစ်` : `🟡 Idle ${mins} min`,
-      dotColorClass: 'bg-amber-400',
+      badgeText: isMy ? `ငြိမ်နေသည် ${mins} မိနစ်` : `Idle ${mins} min`,
+      dotColorClass: 'bg-[#9A6314]',
       pillClass:
-        'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+        'bg-[#FEF6E7] text-[#9A6314] dark:bg-amber-950/60 dark:text-amber-300 border-[#F2D9A6] dark:border-amber-800',
       lastActiveMs: lastMs,
       idleMinutes: mins,
     };
@@ -163,10 +162,10 @@ export function getEffectivePresenceState(
   const formattedLastSeen = formatLastSeenInTimeZone(lastMs, nowMs, viewerTimeZone, isMy);
   return {
     effectiveStatus: 'offline',
-    badgeText: `⚪ ${formattedLastSeen}`,
-    dotColorClass: 'bg-slate-400',
+    badgeText: formattedLastSeen,
+    dotColorClass: 'bg-[#9A8F93]',
     pillClass:
-      'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border-slate-200 dark:border-slate-700',
+      'bg-[#F6F1F1] text-[#6E6468] dark:bg-[#2A2327] dark:text-[#CFC6C9] border-[#E8DCDD] dark:border-[#3A3136]',
     lastActiveMs: lastMs,
     idleMinutes: elapsedMin,
   };
@@ -185,24 +184,22 @@ export function formatLastSeenInTimeZone(
   const diffDays = Math.floor(diffHours / 24);
 
   if (diffMin < 1) {
-    return isMy ? 'ယခုလေးတင် ဝင်ရောက်ခဲ့သည်' : 'Last seen just now';
+    return isMy ? 'ယခုလေးတင် ဝင်ရောက်ခဲ့သည်' : 'Active just now';
   }
   if (diffMin < 60) {
     return isMy
       ? `${diffMin} မိနစ်ခန့်က ဝင်ရောက်ခဲ့သည်`
-      : `Last seen ${diffMin} min ago`;
+      : `Active ${diffMin} min ago`;
   }
 
-  const tz = timeZone || 'Asia/Yangon';
+  const tz = timeZone || DEFAULT_TEACHER_TIMEZONE;
   try {
-    const timeStr = new Intl.DateTimeFormat('en-US', {
+    const timeStr = new Intl.DateTimeFormat('en-GB', {
       timeZone: tz,
-      hour: 'numeric',
+      hour: '2-digit',
       minute: '2-digit',
-      hour12: true,
-    })
-      .format(new Date(lastMs))
-      .toLowerCase();
+      hour12: false,
+    }).format(new Date(lastMs));
 
     const dayFmt = new Intl.DateTimeFormat('en-CA', {
       timeZone: tz,
@@ -217,35 +214,37 @@ export function formatLastSeenInTimeZone(
     if (targetIso === todayIso) {
       return isMy
         ? `ယနေ့ ${timeStr} တွင် ဝင်ရောက်ခဲ့သည်`
-        : `Last seen today ${timeStr}`;
+        : `Today, ${timeStr}`;
     }
     if (targetIso === yesterdayIso) {
       return isMy
         ? `မနေ့က ${timeStr} တွင် ဝင်ရောက်ခဲ့သည်`
-        : `Last seen yesterday ${timeStr}`;
+        : `Yesterday, ${timeStr}`;
     }
     if (diffDays < 14) {
       return isMy
         ? `${diffDays} ရက်ခန့်က ဝင်ရောက်ခဲ့သည်`
-        : `Last seen ${diffDays} days ago`;
+        : `${diffDays} days ago`;
     }
     const dateStr = new Intl.DateTimeFormat('en-GB', {
       timeZone: tz,
       day: 'numeric',
       month: 'short',
+      year: 'numeric',
     }).format(new Date(lastMs));
     return isMy
       ? `${dateStr} (${timeStr}) တွင် ဝင်ရောက်ခဲ့သည်`
-      : `Last seen ${dateStr} · ${timeStr}`;
+      : `${dateStr}, ${timeStr}`;
   } catch {
     return isMy
       ? `${diffDays || 1} ရက်ခန့်က ဝင်ရောက်ခဲ့သည်`
-      : `Last seen ${diffDays || 1}d ago`;
+      : `${diffDays || 1} days ago`;
   }
 }
 
 // ==========================================
 // Hook: Student Live Presence & Activity Logger
+// (Preserved export for StudentPortal.tsx)
 // ==========================================
 
 export interface LiveQuizProgressInfo {
@@ -465,7 +464,8 @@ export function useStudentActivityTracker({
 }
 
 // ==========================================
-// Student First Sign-In Privacy Notice Banner / Modal
+// Student First Sign-In Privacy Notice Banner
+// (Preserved export for StudentPortal.tsx)
 // ==========================================
 
 export const STUDENT_ACTIVITY_PRIVACY_NOTICE_EN =
@@ -526,17 +526,161 @@ export const StudentPrivacyNoticeBanner: React.FC<StudentPrivacyNoticeBannerProp
         onClick={handleAccept}
         className="px-4 py-2.5 rounded-xl bg-[#8A1F31] hover:bg-[#701827] text-white text-xs font-extrabold shrink-0 transition"
       >
-        {isMy ? 'နားလည်ပါပြီ ✓' : 'Got it, I understand ✓'}
+        {isMy ? 'နားလည်ပါပြီ' : 'Got it, I understand'}
       </button>
     </div>
   );
 };
 
 // ==========================================
-// Main Teacher & Owner Student Activity Monitor Workspace
+// URL & Per-Teacher Filter Persistence Helpers
 // ==========================================
 
-interface StudentActivityMonitorWorkspaceProps {
+interface SavedListFilters {
+  q: string;
+  classId: string;
+  levelId: string;
+  status: ListStatusFilter;
+  view: ListViewMode;
+  density: ListDensity;
+  sortKey: ListSortKey;
+  sortDir: 'asc' | 'desc';
+}
+
+const VALID_STATUS_FILTERS: ListStatusFilter[] = [
+  'ALL',
+  'ONLINE',
+  'ACTIVE_WEEK',
+  'INACTIVE_7D',
+  'LOW_AVG_60',
+  'MISSED_2',
+  'PENDING_MARKING',
+];
+
+const VALID_SORT_KEYS: ListSortKey[] = [
+  'attention',
+  'name',
+  'level',
+  'status',
+  'lastActivity',
+  'progress',
+  'averageScore',
+  'weekMinutes',
+];
+
+const VALID_TABS: StudentReportTab[] = STUDENT_REPORT_TABS.map((t) => t.id);
+
+function readInitialFilters(
+  viewerUid: string,
+  initialClassFilter: string
+): SavedListFilters {
+  const defaults: SavedListFilters = {
+    q: '',
+    classId: initialClassFilter || 'ALL',
+    levelId: 'ALL',
+    status: 'ALL',
+    view: 'table',
+    density: 'comfortable',
+    sortKey: 'attention',
+    sortDir: 'desc',
+  };
+
+  if (typeof window === 'undefined') return defaults;
+
+  // 1. Load per-teacher saved filters from localStorage
+  let stored: Partial<SavedListFilters> = {};
+  if (viewerUid) {
+    try {
+      const raw = window.localStorage.getItem(`heinfinity_sa_filters_v2_${viewerUid}`);
+      if (raw) {
+        stored = JSON.parse(raw) as Partial<SavedListFilters>;
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  // 2. URL query parameters override stored defaults so bookmarks always work
+  const params = new URLSearchParams(window.location.search);
+  const urlQ = params.get('sa_q');
+  const urlClass = params.get('sa_class');
+  const urlLevel = params.get('sa_level');
+  const urlStatus = params.get('sa_status') as ListStatusFilter | null;
+  const urlView = params.get('sa_view') as ListViewMode | null;
+  const urlDensity = params.get('sa_density') as ListDensity | null;
+  const urlSort = params.get('sa_sort') as ListSortKey | null;
+  const urlDir = params.get('sa_dir') as 'asc' | 'desc' | null;
+
+  const pickedStatus =
+    urlStatus && VALID_STATUS_FILTERS.includes(urlStatus)
+      ? urlStatus
+      : stored.status && VALID_STATUS_FILTERS.includes(stored.status)
+        ? stored.status
+        : defaults.status;
+
+  const pickedSort =
+    urlSort && VALID_SORT_KEYS.includes(urlSort)
+      ? urlSort
+      : stored.sortKey && VALID_SORT_KEYS.includes(stored.sortKey)
+        ? stored.sortKey
+        : defaults.sortKey;
+
+  return {
+    q: urlQ !== null ? urlQ : stored.q || defaults.q,
+    classId:
+      initialClassFilter && initialClassFilter !== 'ALL'
+        ? initialClassFilter
+        : urlClass || stored.classId || defaults.classId,
+    levelId: urlLevel || stored.levelId || defaults.levelId,
+    status: pickedStatus,
+    view:
+      urlView === 'table' || urlView === 'by_class'
+        ? urlView
+        : stored.view === 'by_class'
+          ? 'by_class'
+          : 'table',
+    density:
+      urlDensity === 'compact' || urlDensity === 'comfortable'
+        ? urlDensity
+        : stored.density === 'compact'
+          ? 'compact'
+          : 'comfortable',
+    sortKey: pickedSort,
+    sortDir:
+      urlDir === 'asc' || urlDir === 'desc'
+        ? urlDir
+        : stored.sortDir === 'asc' || stored.sortDir === 'desc'
+          ? stored.sortDir
+          : defaults.sortDir,
+  };
+}
+
+function readInitialStudentAndTab(initialStudentId?: string | null): {
+  studentId: string | null;
+  tab: StudentReportTab;
+} {
+  if (typeof window === 'undefined') {
+    return { studentId: initialStudentId || null, tab: 'overview' };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const urlStudent = params.get('sa_student');
+  const urlTab = params.get('sa_tab') as StudentReportTab | null;
+  return {
+    studentId: initialStudentId || urlStudent || null,
+    tab: urlTab && VALID_TABS.includes(urlTab) ? urlTab : 'overview',
+  };
+}
+
+function csvCell(val: string | number | null | undefined): string {
+  const str = val === null || val === undefined ? '' : String(val);
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+// ==========================================
+// Main Staff Student Activity Workspace
+// ==========================================
+
+export interface StudentActivityMonitorWorkspaceProps {
   viewerProfile: UserProfile | null;
   isOwnerOrAdmin: boolean;
   users: UserProfile[];
@@ -550,24 +694,13 @@ interface StudentActivityMonitorWorkspaceProps {
   submissions: Submission[];
   lessonItems: LessonItem[];
   studentMastery?: StudentMasteryDoc[];
+  messages?: DirectMessage[];
+  auditLogs?: AuditLogEntry[];
   initialClassFilter?: string;
   initialStudentId?: string | null;
   retentionDays?: number;
   onOpenMarkingQueue?: (studentId?: string, itemId?: string) => void;
 }
-
-type SortKey =
-  | 'name'
-  | 'status'
-  | 'weekMinutes'
-  | 'weekSets'
-  | 'weekAvg'
-  | 'overallLessons'
-  | 'overallAvg'
-  | 'attendancePct'
-  | 'streak'
-  | 'pendingCount'
-  | 'flagsCount';
 
 export const StudentActivityMonitorWorkspace: React.FC<
   StudentActivityMonitorWorkspaceProps
@@ -577,7 +710,6 @@ export const StudentActivityMonitorWorkspace: React.FC<
   users,
   classes,
   enrollments,
-  levels,
   sessions,
   attendance,
   quizzes,
@@ -585,641 +717,432 @@ export const StudentActivityMonitorWorkspace: React.FC<
   submissions,
   lessonItems,
   studentMastery = [],
+  messages = [],
+  auditLogs = [],
   initialClassFilter = 'ALL',
   initialStudentId = null,
   retentionDays = 180,
   onOpenMarkingQueue,
 }) => {
-  const { lang } = useTranslation();
-  const isMy = lang === 'my';
-  const viewerTimeZone = viewerProfile?.timeZone || 'Asia/Yangon';
   const viewerUid = viewerProfile?.uid || '';
+  const teacherTimeZone = viewerProfile?.timeZone || DEFAULT_TEACHER_TIMEZONE;
 
+  // Ensure Empower curriculum CSV structure is loaded (e.g. 48 B1 lessons)
+  const [structureTick, setStructureTick] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void ensureEmpowerStructureLoaded().then(() => {
+      if (active) setStructureTick((t) => t + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Presence snapshot (bounded; 0 activityEvents reads on list page)
   const [presenceMap, setPresenceMap] = useState<Record<string, StudentPresenceDoc>>({});
-  const [activityEvents, setActivityEvents] = useState<StudentActivityEvent[]>([]);
+  const [presenceLoading, setPresenceLoading] = useState(true);
+  const [presenceError, setPresenceError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+
+  // Lazy per-student activityEvents cache (fetched ONLY when a student report is opened)
+  const [eventsByStudentId, setEventsByStudentId] = useState<
+    Record<string, StudentActivityEvent[]>
+  >({});
+  const teacherEventsLoadedRef = useRef(false);
+  const [eventsLoading, setEventsLoading] = useState(false);
+
+  // Clock tick every 30s for live status & student local time
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
-  const [classFilter, setClassFilter] = useState<string>(initialClassFilter);
-  const [levelFilter, setLevelFilter] = useState<string>('ALL');
-  const [flagFilter, setFlagFilter] = useState<
-    'ALL' | 'ONLINE' | 'INACTIVE_7D' | 'LOW_AVG_60' | 'MISSED_2' | 'PENDING_MARKING'
-  >('ALL');
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [sortKey, setSortKey] = useState<SortKey>('status');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
-
-  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(
-    initialStudentId
+  // URL + per-teacher localStorage synced state
+  const initFilters = useMemo(
+    () => readInitialFilters(viewerUid, initialClassFilter),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [viewerUid]
+  );
+  const initRoute = useMemo(
+    () => readInitialStudentAndTab(initialStudentId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
   );
 
-  // Detail sub-filters & modals
-  const [eventTypeFilter, setEventTypeFilter] = useState<string>('ALL');
-  const [eventDateFilter, setEventDateFilter] = useState<string>('');
-  const [expandedAttemptId, setExpandedAttemptId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState<string>(initFilters.q);
+  const [classFilter, setClassFilter] = useState<string>(initFilters.classId);
+  const [levelFilter, setLevelFilter] = useState<string>(initFilters.levelId);
+  const [statusFilter, setStatusFilter] = useState<ListStatusFilter>(initFilters.status);
+  const [viewMode, setViewMode] = useState<ListViewMode>(initFilters.view);
+  const [density, setDensity] = useState<ListDensity>(initFilters.density);
+  const [sortKey, setSortKey] = useState<ListSortKey>(initFilters.sortKey);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>(initFilters.sortDir);
 
-  // Modals for Student Detail Actions
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(
+    initRoute.studentId
+  );
+  const [activeTab, setActiveTab] = useState<StudentReportTab>(initRoute.tab);
+
+  // Apply external prop updates (e.g. clicking a class shortcut in TeacherPortal)
+  useEffect(() => {
+    if (initialClassFilter && initialClassFilter !== 'ALL') {
+      setClassFilter(initialClassFilter);
+    }
+  }, [initialClassFilter]);
+
+  useEffect(() => {
+    if (initialStudentId) {
+      setSelectedStudentId(initialStudentId);
+    }
+  }, [initialStudentId]);
+
+  // Sync filters + student/tab to URL and save list filters per teacher
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+
+    const setOrDel = (k: string, val: string, defaultVal: string) => {
+      if (!val || val === defaultVal) params.delete(k);
+      else params.set(k, val);
+    };
+
+    setOrDel('sa_q', searchQuery.trim(), '');
+    setOrDel('sa_class', classFilter, 'ALL');
+    setOrDel('sa_level', levelFilter, 'ALL');
+    setOrDel('sa_status', statusFilter, 'ALL');
+    setOrDel('sa_view', viewMode, 'table');
+    setOrDel('sa_density', density, 'comfortable');
+    setOrDel('sa_sort', sortKey, 'attention');
+    setOrDel('sa_dir', sortDir, 'desc');
+
+    if (selectedStudentId) {
+      params.set('sa_student', selectedStudentId);
+      setOrDel('sa_tab', activeTab, 'overview');
+    } else {
+      params.delete('sa_student');
+      params.delete('sa_tab');
+    }
+
+    const qs = params.toString();
+    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
+    window.history.replaceState(null, '', nextUrl);
+
+    if (viewerUid) {
+      try {
+        const toStore: SavedListFilters = {
+          q: searchQuery,
+          classId: classFilter,
+          levelId: levelFilter,
+          status: statusFilter,
+          view: viewMode,
+          density,
+          sortKey,
+          sortDir,
+        };
+        window.localStorage.setItem(
+          `heinfinity_sa_filters_v2_${viewerUid}`,
+          JSON.stringify(toStore)
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+  }, [
+    searchQuery,
+    classFilter,
+    levelFilter,
+    statusFilter,
+    viewMode,
+    density,
+    sortKey,
+    sortDir,
+    selectedStudentId,
+    activeTab,
+    viewerUid,
+  ]);
+
+  // Alert preferences
+  const [alertSettings, setAlertSettings] = useState<TeacherAlertSettings>({
+    inactive7d: viewerProfile?.teacherAlertSettings?.inactive7d ?? true,
+    missed2Classes: viewerProfile?.teacherAlertSettings?.missed2Classes ?? true,
+    lowScore60: viewerProfile?.teacherAlertSettings?.lowScore60 ?? true,
+    newMarking: viewerProfile?.teacherAlertSettings?.newMarking ?? true,
+  });
+
+  useEffect(() => {
+    if (viewerProfile?.teacherAlertSettings) {
+      setAlertSettings({
+        inactive7d: viewerProfile.teacherAlertSettings.inactive7d ?? true,
+        missed2Classes: viewerProfile.teacherAlertSettings.missed2Classes ?? true,
+        lowScore60: viewerProfile.teacherAlertSettings.lowScore60 ?? true,
+        newMarking: viewerProfile.teacherAlertSettings.newMarking ?? true,
+      });
+    }
+  }, [viewerProfile?.teacherAlertSettings]);
+
+  // Shared modals (work from both List row menu & Student Report header)
+  const [modalTargetRow, setModalTargetRow] = useState<ComputedStudentRow | null>(null);
   const [messageModalOpen, setMessageModalOpen] = useState(false);
   const [messageText, setMessageText] = useState('');
   const [sendingMessage, setSendingMessage] = useState(false);
+
+  const [noteModalOpen, setNoteModalOpen] = useState(false);
+  const [newNoteDraft, setNewNoteDraft] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
 
   const [assignModalOpen, setAssignModalOpen] = useState(false);
   const [selectedQuizIdsToAssign, setSelectedQuizIdsToAssign] = useState<string[]>([]);
   const [assignDueDate, setAssignDueDate] = useState('');
   const [assigningPractice, setAssigningPractice] = useState(false);
 
-  const [noteModalOpen, setNoteModalOpen] = useState(false);
-  const [privateNoteDraft, setPrivateNoteDraft] = useState('');
-  const [savingNote, setSavingNote] = useState(false);
+  // Optimistic local overrides for notes & messages so UI updates immediately
+  const [localNotesByStudent, setLocalNotesByStudent] = useState<Record<string, string>>({});
+  const [localSentMessages, setLocalSentMessages] = useState<DirectMessage[]>([]);
 
-  const [alertPopoverOpen, setAlertPopoverOpen] = useState(false);
-  const [alertSettings, setAlertSettings] = useState<TeacherAlertSettings>(
-    viewerProfile?.teacherAlertSettings || {
-      inactive7d: true,
-      lowScore60: true,
-      missed2Classes: true,
-      newMarking: true,
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  useEffect(() => {
+    if (!statusBanner) return;
+    const t = window.setTimeout(() => setStatusBanner(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [statusBanner]);
+
+  // Close active modal on Escape
+  useEffect(() => {
+    if (!messageModalOpen && !noteModalOpen && !assignModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMessageModalOpen(false);
+        setNoteModalOpen(false);
+        setAssignModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [messageModalOpen, noteModalOpen, assignModalOpen]);
+
+  // Owner-only retention cleanup (throttled once per session)
+  useEffect(() => {
+    if (!isOwnerOrAdmin || !viewerUid || viewerUid.startsWith('demo_')) return;
+    const key = 'heinfinity_activity_cleanup_ran';
+    if (sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, '1');
+    void cleanupExpiredActivityEvents(retentionDays);
+  }, [isOwnerOrAdmin, viewerUid, retentionDays]);
+
+  // Real-time presence subscription (bounded; 0 activityEvents reads on list page)
+  useEffect(() => {
+    if (!viewerUid || viewerUid.startsWith('demo_')) {
+      setPresenceLoading(false);
+      return;
     }
-  );
-  const [statusBanner, setStatusBanner] = useState('');
 
-  useEffect(() => {
-    setClassFilter(initialClassFilter);
-  }, [initialClassFilter]);
+    setPresenceLoading(true);
+    setPresenceError(null);
 
-  useEffect(() => {
-    if (initialStudentId) setSelectedStudentId(initialStudentId);
-  }, [initialStudentId]);
-
-  // Refresh clock every 30s so "Idle 3 min" / "Last seen X min ago" stays accurate
-  useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  // Subscribe live to presence & activityEvents (strictly scoped by role)
-  useEffect(() => {
-    if (!viewerUid || viewerUid.startsWith('demo_')) return;
-
-    const presenceQuery = isOwnerOrAdmin
+    const presenceQ = isOwnerOrAdmin
       ? query(collection(db, 'presence'), limit(200))
-      : query(collection(db, 'presence'), where('teacherIds', 'array-contains', viewerUid), limit(200));
-
-    const eventsQuery = isOwnerOrAdmin
-      ? query(collection(db, 'activityEvents'), limit(250))
       : query(
-          collection(db, 'activityEvents'),
+          collection(db, 'presence'),
           where('teacherIds', 'array-contains', viewerUid),
-          limit(250)
+          limit(200)
         );
 
-    const unsubPresence = onSnapshot(
-      presenceQuery,
+    const unsub = onSnapshot(
+      presenceQ,
       (snap) => {
         const next: Record<string, StudentPresenceDoc> = {};
         snap.docs.forEach((d) => {
-          const docData = d.data() as StudentPresenceDoc;
-          next[docData.studentId || d.id] = docData;
+          const data = d.data() as StudentPresenceDoc;
+          next[data.studentId || d.id] = { ...data, studentId: data.studentId || d.id };
         });
         setPresenceMap(next);
+        setPresenceLoading(false);
+        setPresenceError(null);
       },
-      () => {}
+      (err) => {
+        console.warn('[StudentActivity] presence listener:', err.message);
+        setPresenceLoading(false);
+        setPresenceError('Could not load live student presence right now.');
+      }
     );
 
-    const unsubEvents = onSnapshot(
-      eventsQuery,
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as StudentActivityEvent);
-        list.sort(
-          (a, b) =>
-            (toEpochMs(b.createdAt) || toEpochMs(b.createdAtIso)) -
-            (toEpochMs(a.createdAt) || toEpochMs(a.createdAtIso))
-        );
-        setActivityEvents(list);
-      },
-      () => {}
-    );
+    return () => unsub();
+  }, [viewerUid, isOwnerOrAdmin, retryNonce]);
 
-    return () => {
-      unsubPresence();
-      unsubEvents();
-    };
-  }, [viewerUid, isOwnerOrAdmin]);
-
-  // Automatic 180-day cleanup trigger for Owner once per session
+  // Lazy-fetch activityEvents ONLY when a student report is opened
   useEffect(() => {
-    if (!isOwnerOrAdmin || viewerProfile?.role !== 'owner' || !viewerUid) return;
-    if (viewerUid.startsWith('demo_')) return;
-    const key = `heinfinity_activity_cleanup_${viewerUid}`;
-    if (sessionStorage.getItem(key)) return;
-    sessionStorage.setItem(key, '1');
-    void cleanupExpiredActivityEvents(retentionDays, {
-      uid: viewerProfile.uid,
-      email: viewerProfile.email,
-      role: viewerProfile.role,
-    });
-  }, [isOwnerOrAdmin, viewerProfile, viewerUid, retentionDays]);
+    if (!selectedStudentId || !viewerUid || viewerUid.startsWith('demo_')) return;
 
-  // Visible classes for this teacher or owner
+    // Already cached for this student?
+    if (eventsByStudentId[selectedStudentId]) return;
+    if (!isOwnerOrAdmin && teacherEventsLoadedRef.current) return;
+
+    let cancelled = false;
+    setEventsLoading(true);
+
+    const loadEvents = async () => {
+      try {
+        if (isOwnerOrAdmin) {
+          const q = query(
+            collection(db, 'activityEvents'),
+            where('studentId', '==', selectedStudentId),
+            limit(150)
+          );
+          const snap = await getDocs(q);
+          if (cancelled) return;
+          const items = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<StudentActivityEvent, 'id'>) }))
+            .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
+          setEventsByStudentId((prev) => ({ ...prev, [selectedStudentId]: items }));
+        } else {
+          // Teacher: single rule-compliant query scoped by teacherIds, partitioned by studentId
+          const q = query(
+            collection(db, 'activityEvents'),
+            where('teacherIds', 'array-contains', viewerUid),
+            limit(200)
+          );
+          const snap = await getDocs(q);
+          if (cancelled) return;
+          teacherEventsLoadedRef.current = true;
+          const grouped: Record<string, StudentActivityEvent[]> = {};
+          snap.docs.forEach((d) => {
+            const ev = { id: d.id, ...(d.data() as Omit<StudentActivityEvent, 'id'>) };
+            const sid = ev.studentId;
+            if (!grouped[sid]) grouped[sid] = [];
+            grouped[sid].push(ev);
+          });
+          Object.keys(grouped).forEach((sid) => {
+            grouped[sid].sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
+          });
+          if (!grouped[selectedStudentId]) grouped[selectedStudentId] = [];
+          setEventsByStudentId((prev) => ({ ...prev, ...grouped }));
+        }
+      } catch (err) {
+        console.warn('[StudentActivity] lazy activityEvents fetch:', err);
+        if (!cancelled) {
+          setEventsByStudentId((prev) => ({ ...prev, [selectedStudentId]: [] }));
+        }
+      } finally {
+        if (!cancelled) setEventsLoading(false);
+      }
+    };
+
+    void loadEvents();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedStudentId, viewerUid, isOwnerOrAdmin, eventsByStudentId]);
+
+  // Visible classes & students scoped by role
   const visibleClasses = useMemo(() => {
-    if (isOwnerOrAdmin) return classes;
-    return classes.filter((c) => (c.teacherIds || []).includes(viewerUid));
+    if (isOwnerOrAdmin) return classes.filter((c) => c.status !== 'Archived');
+    return classes.filter(
+      (c) => c.status !== 'Archived' && (c.teacherIds || []).includes(viewerUid)
+    );
   }, [classes, isOwnerOrAdmin, viewerUid]);
 
-  // Assigned students (Teachers ONLY see students in classes where they are in teacherIds)
-  const assignedStudents = useMemo(() => {
-    const visibleClassIds = new Set(visibleClasses.map((c) => c.id));
-    const allowedStudentIds = new Set<string>();
+  const visibleStudents = useMemo(() => {
+    const allStudents = users.filter((u) => u.role === 'student' && !u.uid.startsWith('demo_'));
+    if (isOwnerOrAdmin) return allStudents;
 
+    const assignedIds = new Set<string>();
     visibleClasses.forEach((c) => {
-      (c.studentIds || []).forEach((sid) => allowedStudentIds.add(sid));
+      (c.studentIds || []).forEach((id) => assignedIds.add(id));
     });
-    enrollments.forEach((enr) => {
-      if (visibleClassIds.has(enr.classId) && enr.status !== 'Dropped') {
-        allowedStudentIds.add(enr.studentId);
+    const visibleClassIdSet = new Set(visibleClasses.map((c) => c.id));
+    enrollments.forEach((e) => {
+      if (visibleClassIdSet.has(e.classId) && e.status !== 'Dropped') {
+        assignedIds.add(e.studentId);
       }
     });
+    return allStudents.filter((s) => assignedIds.has(s.uid));
+  }, [users, isOwnerOrAdmin, visibleClasses, enrollments]);
 
-    if (isOwnerOrAdmin) {
-      return users.filter(
-        (u) => u.role === 'student' || allowedStudentIds.has(u.uid)
-      );
-    }
-    return users.filter((u) => allowedStudentIds.has(u.uid));
-  }, [users, visibleClasses, enrollments, isOwnerOrAdmin]);
+  const usersById = useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    users.forEach((u) => map.set(u.uid, u));
+    if (viewerProfile) map.set(viewerProfile.uid, viewerProfile);
+    return map;
+  }, [users, viewerProfile]);
 
-  // Compute rich row metrics per student
-  const studentRows = useMemo(() => {
-    const sevenDaysAgoMs = nowMs - 7 * 86400000;
-    const startOfTodayMs = new Date(nowMs).setHours(0, 0, 0, 0);
-    const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+  const quizzesById = useMemo(() => {
+    const map = new Map<string, Quiz>();
+    quizzes.forEach((q) => map.set(q.id, q));
+    return map;
+  }, [quizzes]);
 
-    return assignedStudents.map((stu) => {
-      const stuClasses = visibleClasses.filter(
-        (c) =>
-          (c.studentIds || []).includes(stu.uid) ||
-          enrollments.some(
-            (e) =>
-              e.studentId === stu.uid &&
-              e.classId === c.id &&
-              e.status !== 'Dropped'
-          )
-      );
-      const primaryClass = stuClasses[0] || null;
-      const levelId =
-        primaryClass?.levelId || stu.activeLevelIds?.[0] || 'B2';
+  const mergedMessages = useMemo(() => {
+    if (localSentMessages.length === 0) return messages;
+    const existingIds = new Set(messages.map((m) => m.id));
+    const extras = localSentMessages.filter((m) => !existingIds.has(m.id));
+    return [...messages, ...extras];
+  }, [messages, localSentMessages]);
 
-      const presence = presenceMap[stu.uid];
-      const presenceInfo = getEffectivePresenceState(
-        presence,
+  // Compute unified rows for every visible student
+  const studentRows = useMemo<ComputedStudentRow[]>(() => {
+    // Depend on structureTick so once Empower CSV finishes loading, lesson totals (e.g. 48 for B1) recompute
+    void structureTick;
+
+    return visibleStudents.map((stu) => {
+      const effectiveStudent =
+        localNotesByStudent[stu.uid] !== undefined
+          ? { ...stu, privateNotes: localNotesByStudent[stu.uid] }
+          : stu;
+      const stuEvents = eventsByStudentId[stu.uid] || [];
+      return computeStudentRow({
+        student: effectiveStudent,
+        visibleClasses,
+        enrollments,
+        presence: presenceMap[stu.uid],
+        allAttempts: quizAttempts,
+        allSubmissions: submissions,
+        allEvents: stuEvents,
+        allAttendance: attendance,
+        allMessages: mergedMessages,
+        quizzes,
+        quizzesById,
+        lessonItems,
+        sessions,
+        studentMastery,
         nowMs,
-        viewerTimeZone,
-        isMy
-      );
-
-      const stuAttempts = quizAttempts
-        .filter((a) => a.studentId === stu.uid && !a.isDemoPart7)
-        .sort(
-          (a, b) =>
-            Date.parse(b.submittedAt || '') - Date.parse(a.submittedAt || '')
-        );
-
-      const stuSubmissions = submissions.filter(
-        (s) => s.studentId === stu.uid && !s.isDemoPart7
-      );
-
-      const stuEvents = activityEvents.filter((e) => e.studentId === stu.uid);
-
-      // Last active time across presence, events, attempts, submissions
-      const latestAttemptMs = stuAttempts[0]
-        ? Date.parse(stuAttempts[0].submittedAt || '') || 0
-        : 0;
-      const latestEventMs = stuEvents[0]
-        ? toEpochMs(stuEvents[0].createdAt) || toEpochMs(stuEvents[0].createdAtIso)
-        : 0;
-      const lastSeenMs = Math.max(
-        presenceInfo.lastActiveMs,
-        latestAttemptMs,
-        latestEventMs
-      );
-
-      // If presence document doesn't exist yet, derive badge from latest event/attempt
-      const displayBadgeText =
-        presenceInfo.lastActiveMs > 0
-          ? presenceInfo.badgeText
-          : lastSeenMs > 0
-          ? `⚪ ${formatLastSeenInTimeZone(lastSeenMs, nowMs, viewerTimeZone, isMy)}`
-          : isMy
-          ? '⚪ လှုပ်ရှားမှု မရှိသေးပါ'
-          : '⚪ No activity yet';
-
-      // What they're doing now
-      const currentActivityText =
-        presenceInfo.effectiveStatus === 'online' ||
-        presenceInfo.effectiveStatus === 'idle'
-          ? presence?.currentActivity ||
-            (presence?.currentPage
-              ? `Viewing ${presence.currentPage}`
-              : 'Online on Student Portal')
-          : stuEvents[0]
-          ? stuEvents[0].details
-          : stuAttempts[0]
-          ? `Completed ${stuAttempts[0].quizTitle} (${stuAttempts[0].scorePct}%)`
-          : isMy
-          ? 'လှုပ်ရှားမှု မရှိသေးပါ'
-          : 'No activity yet';
-
-      // This week stats (last 7 days)
-      const weekAttempts = stuAttempts.filter(
-        (a) => (Date.parse(a.submittedAt || '') || 0) >= sevenDaysAgoMs
-      );
-      const weekMinutes = Math.round(
-        weekAttempts.reduce((sum, a) => sum + (a.timeTakenSeconds || 0), 0) / 60
-      );
-      const weekSetsDone = new Set(weekAttempts.map((a) => a.quizId)).size;
-      const weekAvgPct =
-        weekAttempts.length > 0
-          ? Math.round(
-              weekAttempts.reduce((sum, a) => sum + (a.scorePct || 0), 0) /
-                weekAttempts.length
-            )
-          : null;
-
-      // Overall stats
-      const plannedSessions = primaryClass
-        ? sessions.filter(
-            (s) => s.classId === primaryClass.id && s.status !== 'Cancelled'
-          )
-        : [];
-      const plannedLessonsCount =
-        plannedSessions.length > 0
-          ? plannedSessions.length
-          : primaryClass?.selectedLessonCodes?.length || 36;
-
-      const completedLessonCodes = new Set<string>();
-      stuAttempts.forEach((a) => {
-        if (a.lessonCode) completedLessonCodes.add(a.lessonCode);
-        else if (a.quizId) completedLessonCodes.add(a.quizId);
+        teacherTimeZone,
       });
-      const lessonsDoneCount = completedLessonCodes.size;
-
-      const overallAvgPct =
-        stuAttempts.length > 0
-          ? Math.round(
-              stuAttempts.reduce((sum, a) => sum + (a.scorePct || 0), 0) /
-                stuAttempts.length
-            )
-          : null;
-
-      // Attendance % & consecutive missed classes
-      const stuClassIds = new Set(stuClasses.map((c) => c.id));
-      const pastClassSessions = sessions
-        .filter(
-          (s) =>
-            stuClassIds.has(s.classId) &&
-            s.status !== 'Cancelled' &&
-            s.date <= todayIso
-        )
-        .sort((a, b) => b.date.localeCompare(a.date));
-
-      const stuAttendance = attendance.filter((a) => a.studentId === stu.uid);
-      const attendedCount = stuAttendance.filter(
-        (a) => a.status === 'Present' || a.status === 'Late'
-      ).length;
-      const totalRecordedAttendance = stuAttendance.filter(
-        (a) => a.status !== 'Excused'
-      ).length;
-      const attendancePct =
-        totalRecordedAttendance > 0
-          ? Math.round((attendedCount / totalRecordedAttendance) * 100)
-          : null;
-
-      // Check missed classes (2+ missed classes or 2 in a row)
-      const absentRecords = stuAttendance.filter((a) => a.status === 'Absent');
-      let missedTwoInARow = false;
-      if (pastClassSessions.length >= 2) {
-        const latestTwo = pastClassSessions.slice(0, 2);
-        missedTwoInARow = latestTwo.every((sess) =>
-          stuAttendance.some(
-            (a) => a.sessionId === sess.id && a.status === 'Absent'
-          )
-        );
-      }
-      const hasMissed2Flag = absentRecords.length >= 2 || missedTwoInARow;
-
-      // Streak from StudentMasteryDoc or distinct practice dates
-      const masteryDoc = studentMastery.find((m) => m.studentId === stu.uid);
-      const streakDays = masteryDoc?.streakDays || 0;
-
-      // Pending writing/speaking waiting for marking (unified & deduplicated with Marking Queue)
-      const pendingMarkingItems = buildUnifiedMarkingItems({
-        submissions: stuSubmissions,
-        quizAttempts: stuAttempts,
-        classes: stuClasses,
-        studentId: stu.uid,
-      }).filter((item) => item.status === 'pending');
-      const pendingMarkingCount = pendingMarkingItems.length;
-
-      // Overdue practice sets
-      const attemptedQuizIds = new Set(stuAttempts.map((a) => a.quizId));
-      const overduePracticeCount = quizzes.filter((q) => {
-        if (!q.published) return false;
-        const matchesClassOrLevel =
-          (primaryClass && q.classId === primaryClass.id) ||
-          (!q.classId && q.levelId === levelId);
-        if (!matchesClassOrLevel) return false;
-        if (
-          q.assignedTarget === 'students' &&
-          !(q.assignedStudentIds || []).includes(stu.uid)
-        ) {
-          return false;
-        }
-        if (!q.closeAt) return false;
-        const closeDate = q.closeAt.slice(0, 10);
-        return closeDate < todayIso && !attemptedQuizIds.has(q.id);
-      }).length;
-
-      // Flags
-      const isInactive7d =
-        lastSeenMs === 0 || nowMs - lastSeenMs >= 7 * 86400000;
-      const isLowAvg60 =
-        overallAvgPct !== null && overallAvgPct < 60;
-
-      const flags: { id: string; label: string; color: 'red' | 'orange' }[] = [];
-      if (isInactive7d) {
-        flags.push({
-          id: 'INACTIVE_7D',
-          label: isMy ? '🔴 ၇ ရက်+ ပျက်ကွက်' : '🔴 inactive 7+ days',
-          color: 'red',
-        });
-      }
-      if (isLowAvg60) {
-        flags.push({
-          id: 'LOW_AVG_60',
-          label: isMy ? '🟠 ပျမ်းမျှ 60% အောက်' : '🟠 average below 60%',
-          color: 'orange',
-        });
-      }
-      if (hasMissed2Flag) {
-        flags.push({
-          id: 'MISSED_2',
-          label: isMy ? '🟠 အတန်း ၂ ကြိမ်+ ပျက်' : '🟠 2+ missed classes',
-          color: 'orange',
-        });
-      }
-
-      const activeToday = lastSeenMs >= startOfTodayMs;
-      const activeThisWeek = lastSeenMs >= sevenDaysAgoMs;
-
-      return {
-        student: stu,
-        stuClasses,
-        primaryClass,
-        levelId,
-        presence,
-        presenceInfo,
-        displayBadgeText,
-        lastSeenMs,
-        currentActivityText,
-        weekMinutes,
-        weekSetsDone,
-        weekAvgPct,
-        lessonsDoneCount,
-        plannedLessonsCount,
-        overallAvgPct,
-        attendancePct,
-        streakDays,
-        pendingMarkingCount,
-        pendingMarkingItems,
-        overduePracticeCount,
-        flags,
-        isInactive7d,
-        isLowAvg60,
-        hasMissed2Flag,
-        activeToday,
-        activeThisWeek,
-        stuAttempts,
-        stuSubmissions,
-        stuEvents,
-        stuAttendance,
-      };
     });
   }, [
-    assignedStudents,
+    structureTick,
+    visibleStudents,
+    localNotesByStudent,
+    eventsByStudentId,
     visibleClasses,
     enrollments,
     presenceMap,
-    nowMs,
-    viewerTimeZone,
-    isMy,
     quizAttempts,
     submissions,
-    activityEvents,
-    sessions,
     attendance,
-    studentMastery,
+    mergedMessages,
     quizzes,
+    quizzesById,
+    lessonItems,
+    sessions,
+    studentMastery,
+    nowMs,
+    teacherTimeZone,
   ]);
 
-  // Filter & sort rows
-  const filteredRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const filtered = studentRows.filter((row) => {
-      if (
-        classFilter !== 'ALL' &&
-        !row.stuClasses.some((c) => c.id === classFilter)
-      ) {
-        return false;
-      }
-      if (levelFilter !== 'ALL' && !isSameLevel(row.levelId, levelFilter)) {
-        return false;
-      }
-      if (flagFilter === 'ONLINE' && row.presenceInfo.effectiveStatus !== 'online') {
-        return false;
-      }
-      if (flagFilter === 'INACTIVE_7D' && !row.isInactive7d) {
-        return false;
-      }
-      if (flagFilter === 'LOW_AVG_60' && !row.isLowAvg60) {
-        return false;
-      }
-      if (flagFilter === 'MISSED_2' && !row.hasMissed2Flag) {
-        return false;
-      }
-      if (flagFilter === 'PENDING_MARKING' && row.pendingMarkingCount === 0) {
-        return false;
-      }
-      if (q) {
-        const hay = `${row.student.displayName} ${row.student.nickname || ''} ${
-          row.student.email
-        } ${row.primaryClass?.name || ''} ${row.levelId}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-
-    const statusWeight = (s: StudentPresenceStatus) =>
-      s === 'online' ? 3 : s === 'idle' ? 2 : 1;
-
-    filtered.sort((a, b) => {
-      let cmp = 0;
-      switch (sortKey) {
-        case 'name':
-          cmp = (a.student.displayName || '').localeCompare(
-            b.student.displayName || ''
-          );
-          break;
-        case 'status':
-          cmp =
-            statusWeight(a.presenceInfo.effectiveStatus) -
-              statusWeight(b.presenceInfo.effectiveStatus) ||
-            a.lastSeenMs - b.lastSeenMs;
-          break;
-        case 'weekMinutes':
-          cmp = a.weekMinutes - b.weekMinutes;
-          break;
-        case 'weekSets':
-          cmp = a.weekSetsDone - b.weekSetsDone;
-          break;
-        case 'weekAvg':
-          cmp = (a.weekAvgPct ?? -1) - (b.weekAvgPct ?? -1);
-          break;
-        case 'overallLessons':
-          cmp = a.lessonsDoneCount - b.lessonsDoneCount;
-          break;
-        case 'overallAvg':
-          cmp = (a.overallAvgPct ?? -1) - (b.overallAvgPct ?? -1);
-          break;
-        case 'attendancePct':
-          cmp = (a.attendancePct ?? -1) - (b.attendancePct ?? -1);
-          break;
-        case 'streak':
-          cmp = a.streakDays - b.streakDays;
-          break;
-        case 'pendingCount':
-          cmp =
-            a.pendingMarkingCount +
-            a.overduePracticeCount -
-            (b.pendingMarkingCount + b.overduePracticeCount);
-          break;
-        case 'flagsCount':
-          cmp = a.flags.length - b.flags.length;
-          break;
-      }
-      return sortDir === 'asc' ? cmp : -cmp;
-    });
-
-    return filtered;
-  }, [studentRows, classFilter, levelFilter, flagFilter, searchQuery, sortKey, sortDir]);
-
-  // School Overview Metrics (Owner view & Teacher summary)
-  const overviewStats = useMemo(() => {
-    const onlineNow = studentRows.filter(
-      (r) => r.presenceInfo.effectiveStatus === 'online'
-    ).length;
-    const idleNow = studentRows.filter(
-      (r) => r.presenceInfo.effectiveStatus === 'idle'
-    ).length;
-    const activeToday = studentRows.filter((r) => r.activeToday).length;
-    const activeThisWeek = studentRows.filter((r) => r.activeThisWeek).length;
-    const inactive7d = studentRows.filter((r) => r.isInactive7d).length;
-    const totalMarkingBacklog = studentRows.reduce(
-      (s, r) => s + r.pendingMarkingCount,
-      0
-    );
-
-    // Average % per level
-    const byLevel: { levelId: string; avgPct: number | null; count: number }[] = [];
-    const levelMap = new Map<string, number[]>();
+  // Teacher alerts computed from unified student rows
+  const teacherAlerts = useMemo<TeacherAlertItem[]>(() => {
+    const list: TeacherAlertItem[] = [];
     studentRows.forEach((r) => {
-      if (!levelMap.has(r.levelId)) levelMap.set(r.levelId, []);
-      if (r.overallAvgPct !== null) {
-        levelMap.get(r.levelId)!.push(r.overallAvgPct);
-      }
-    });
-    levelMap.forEach((scores, lvl) => {
-      const count = studentRows.filter((r) => r.levelId === lvl).length;
-      const avgPct =
-        scores.length > 0
-          ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)
-          : null;
-      byLevel.push({ levelId: lvl, avgPct, count });
-    });
-
-    // Average % per class
-    const byClass = visibleClasses.map((cls) => {
-      const clsRows = studentRows.filter((r) =>
-        r.stuClasses.some((c) => c.id === cls.id)
-      );
-      const validScores = clsRows
-        .map((r) => r.overallAvgPct)
-        .filter((v): v is number => v !== null);
-      const avgPct =
-        validScores.length > 0
-          ? Math.round(
-              validScores.reduce((a, b) => a + b, 0) / validScores.length
-            )
-          : null;
-      return {
-        classId: cls.id,
-        className: cls.name,
-        levelId: cls.levelId,
-        studentCount: clsRows.length,
-        avgPct,
-      };
-    });
-
-    return {
-      onlineNow,
-      idleNow,
-      activeToday,
-      activeThisWeek,
-      inactive7d,
-      totalMarkingBacklog,
-      byLevel,
-      byClass,
-    };
-  }, [studentRows, visibleClasses]);
-
-  // Active Teacher Alerts list
-  const teacherAlerts = useMemo(() => {
-    const list: {
-      id: string;
-      studentId: string;
-      studentName: string;
-      type: 'inactive7d' | 'lowScore60' | 'missed2Classes' | 'newMarking';
-      text: string;
-      severity: 'red' | 'orange' | 'crimson';
-    }[] = [];
-
-    studentRows.forEach((r) => {
-      if (alertSettings.newMarking && r.pendingMarkingCount > 0) {
-        list.push({
-          id: `mark_${r.student.uid}`,
-          studentId: r.student.uid,
-          studentName: r.student.displayName,
-          type: 'newMarking',
-          text: `${r.student.displayName}: ${r.pendingMarkingCount} writing/speaking submission(s) waiting to mark`,
-          severity: 'crimson',
-        });
-      }
-      if (alertSettings.inactive7d && r.isInactive7d) {
+      if (alertSettings.inactive7d && r.status.isInactive7d && r.status.lastActivityMs > 0) {
         list.push({
           id: `inact_${r.student.uid}`,
           studentId: r.student.uid,
           studentName: r.student.displayName,
           type: 'inactive7d',
-          text: `${r.student.displayName} has been inactive for 7+ days`,
+          text: `Not active for ${r.status.inactiveDays ?? 7} days`,
           severity: 'red',
-        });
-      }
-      if (alertSettings.lowScore60 && r.isLowAvg60) {
-        list.push({
-          id: `low_${r.student.uid}`,
-          studentId: r.student.uid,
-          studentName: r.student.displayName,
-          type: 'lowScore60',
-          text: `${r.student.displayName} has a practice average of ${r.overallAvgPct}% (below 60%)`,
-          severity: 'orange',
         });
       }
       if (alertSettings.missed2Classes && r.hasMissed2Flag) {
@@ -1228,121 +1151,177 @@ export const StudentActivityMonitorWorkspace: React.FC<
           studentId: r.student.uid,
           studentName: r.student.displayName,
           type: 'missed2Classes',
-          text: `${r.student.displayName} missed 2+ classes`,
-          severity: 'orange',
+          text: `${r.missedCount} missed classes`,
+          severity: 'amber',
+        });
+      }
+      if (alertSettings.lowScore60 && r.isLowAvg60) {
+        list.push({
+          id: `low_${r.student.uid}`,
+          studentId: r.student.uid,
+          studentName: r.student.displayName,
+          type: 'lowScore60',
+          text: `Average score ${r.averageScorePct}% (below 60%)`,
+          severity: 'red',
+        });
+      }
+      if (alertSettings.newMarking && r.pendingMarkingCount > 0) {
+        list.push({
+          id: `mark_${r.student.uid}`,
+          studentId: r.student.uid,
+          studentName: r.student.displayName,
+          type: 'newMarking',
+          text: `${r.pendingMarkingCount} ${
+            r.pendingMarkingCount === 1 ? 'item' : 'items'
+          } waiting for marking`,
+          severity: 'amber',
         });
       }
     });
     return list;
   }, [studentRows, alertSettings]);
 
-  const handleToggleSort = (key: SortKey) => {
-    if (sortKey === key) {
-      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortKey(key);
-      setSortDir('desc');
-    }
-  };
-
-  const handleExportCsv = () => {
-    const headers = [
-      'Student Name',
-      'Email',
-      'Class',
-      'Level',
-      'Status',
-      'Doing Now',
-      'This Week Practice Mins',
-      'This Week Sets Done',
-      'This Week Average %',
-      'Overall Lessons Done',
-      'Overall Planned Lessons',
-      'Overall Practice Average %',
-      'Attendance %',
-      'Streak Days',
-      'Pending Marking',
-      'Overdue Practice',
-      'Flags',
-    ];
-    const rows = filteredRows.map((r) => [
-      r.student.displayName,
-      r.student.email,
-      r.primaryClass?.name || 'Unassigned',
-      r.levelId,
-      r.displayBadgeText,
-      r.currentActivityText,
-      String(r.weekMinutes),
-      String(r.weekSetsDone),
-      r.weekAvgPct !== null ? `${r.weekAvgPct}%` : '—',
-      String(r.lessonsDoneCount),
-      String(r.plannedLessonsCount),
-      r.overallAvgPct !== null ? `${r.overallAvgPct}%` : '—',
-      r.attendancePct !== null ? `${r.attendancePct}%` : '—',
-      String(r.streakDays),
-      String(r.pendingMarkingCount),
-      String(r.overduePracticeCount),
-      r.flags.map((f) => f.label).join(' | '),
-    ]);
-
-    const csvContent = [headers, ...rows]
-      .map((line) =>
-        line.map((cell) => `"${String(cell || '').replace(/"/g, '""')}"`).join(',')
-      )
-      .join('\n');
-
-    const blob = new Blob(['\uFEFF' + csvContent], {
-      type: 'text/csv;charset=utf-8;',
+  const handleToggleSort = useCallback((key: ListSortKey) => {
+    setSortKey((prevKey) => {
+      if (prevKey === key) {
+        setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+        return prevKey;
+      }
+      setSortDir(key === 'name' || key === 'level' ? 'asc' : 'desc');
+      return key;
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `heinfinity_students_activity_${new Date()
-      .toISOString()
-      .slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  }, []);
 
-  const handleToggleAlertSetting = async (key: keyof TeacherAlertSettings) => {
-    const next: TeacherAlertSettings = {
-      ...alertSettings,
-      [key]: !alertSettings[key],
-    };
-    setAlertSettings(next);
-    if (viewerUid && !viewerUid.startsWith('demo_')) {
-      await saveTeacherAlertSettings(viewerUid, next);
-    }
-  };
+  const handleResetFilters = useCallback(() => {
+    setSearchQuery('');
+    setClassFilter('ALL');
+    setLevelFilter('ALL');
+    setStatusFilter('ALL');
+    setSortKey('attention');
+    setSortDir('desc');
+  }, []);
 
-  const selectedRow = useMemo(
-    () =>
-      selectedStudentId
-        ? studentRows.find((r) => r.student.uid === selectedStudentId) || null
-        : null,
-    [selectedStudentId, studentRows]
+  const handleToggleAlertSetting = useCallback(
+    async (key: keyof TeacherAlertSettings) => {
+      const next: TeacherAlertSettings = {
+        ...alertSettings,
+        [key]: !alertSettings[key],
+      };
+      setAlertSettings(next);
+      if (viewerUid && !viewerUid.startsWith('demo_')) {
+        await saveTeacherAlertSettings(viewerUid, next);
+      }
+    },
+    [alertSettings, viewerUid]
   );
 
-  // ==========================================
-  // Student Detail Actions
-  // ==========================================
+  // Exact 9-column CSV export for the currently visible filtered rows
+  const handleExportCsv = useCallback(
+    (visibleRows: ComputedStudentRow[]) => {
+      const headers = [
+        'name',
+        'class',
+        'level',
+        'status',
+        'last activity',
+        'lessons completed',
+        'average score',
+        'minutes this week',
+        'items waiting for marking',
+      ];
+      const csvRows = visibleRows.map((r) => [
+        csvCell(r.student.displayName),
+        csvCell(r.primaryClass?.name || 'Unassigned'),
+        csvCell(r.levelInfo.displayName),
+        csvCell(r.status.label),
+        csvCell(
+          r.status.lastActivityMs > 0
+            ? formatDateTimeInTz(r.status.lastActivityMs, teacherTimeZone)
+            : 'No activity'
+        ),
+        csvCell(`${r.lessonProgress.completedCount} / ${r.lessonProgress.totalCount}`),
+        csvCell(r.averageScorePct !== null ? `${r.averageScorePct}%` : 'No data'),
+        csvCell(r.weekMinutes),
+        csvCell(r.pendingMarkingCount),
+      ]);
+      const csv = [headers.map(csvCell).join(','), ...csvRows.map((r) => r.join(','))].join(
+        '\n'
+      );
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `heinfinity_students_${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatusBanner(`Exported ${visibleRows.length} students to CSV.`);
+    },
+    [teacherTimeZone]
+  );
 
-  const handleSendMessageToStudent = async () => {
-    if (!selectedRow || !viewerProfile || !messageText.trim()) return;
-    setSendingMessage(true);
-    try {
+  // Shared Action Handlers
+  const openMessageModal = useCallback((row: ComputedStudentRow) => {
+    setModalTargetRow(row);
+    setMessageText('');
+    setMessageModalOpen(true);
+  }, []);
+
+  const openAssignModal = useCallback((row: ComputedStudentRow) => {
+    setModalTargetRow(row);
+    setSelectedQuizIdsToAssign([]);
+    setAssignDueDate('');
+    setAssignModalOpen(true);
+  }, []);
+
+  const openNoteModal = useCallback((row: ComputedStudentRow) => {
+    setModalTargetRow(row);
+    setNewNoteDraft('');
+    setNoteModalOpen(true);
+  }, []);
+
+  const handleSaveNotesList = useCallback(
+    async (studentId: string, serialized: string) => {
+      setLocalNotesByStudent((prev) => ({ ...prev, [studentId]: serialized }));
+      if (!studentId.startsWith('demo_')) {
+        await saveStudentPrivateTeacherNote(studentId, serialized);
+      }
+      setStatusBanner('Saved private teacher note.');
+    },
+    []
+  );
+
+  const handleSendDirectMessageForRow = useCallback(
+    async (row: ComputedStudentRow, body: string) => {
+      if (!viewerProfile || !body.trim()) return;
+      const nowIso = new Date().toISOString();
+      const created: DirectMessage = {
+        id: `local_${Date.now()}`,
+        threadId: `thread_${row.student.uid}_${viewerProfile.uid}`,
+        studentId: row.student.uid,
+        studentName: row.student.displayName,
+        classId: row.primaryClass?.id,
+        guardianUid: row.student.guardianUid,
+        teacherIds: row.primaryClass?.teacherIds || [viewerProfile.uid],
+        senderUid: viewerProfile.uid,
+        senderName: viewerProfile.displayName || 'Teacher',
+        senderRole: viewerProfile.role,
+        body: body.trim(),
+        readBy: [viewerProfile.uid],
+        createdAt: nowIso,
+      };
+      setLocalSentMessages((prev) => [...prev, created]);
       await createDirectMessage(
         {
-          id: '',
-          studentId: selectedRow.student.uid,
-          studentName: selectedRow.student.displayName,
-          guardianUid: selectedRow.student.guardianUid,
-          teacherIds: selectedRow.primaryClass?.teacherIds || [viewerProfile.uid],
-          senderUid: viewerProfile.uid,
-          senderName: viewerProfile.displayName || 'Teacher Hein',
-          senderRole: viewerProfile.role,
-          body: messageText.trim(),
-          createdAt: new Date().toISOString(),
+          studentId: created.studentId,
+          studentName: created.studentName,
+          classId: created.classId,
+          guardianUid: created.guardianUid,
+          teacherIds: created.teacherIds,
+          senderUid: created.senderUid,
+          senderName: created.senderName,
+          senderRole: created.senderRole,
+          body: created.body,
+          createdAt: created.createdAt,
         },
         {
           uid: viewerProfile.uid,
@@ -1350,34 +1329,48 @@ export const StudentActivityMonitorWorkspace: React.FC<
           role: viewerProfile.role,
         }
       );
+      setStatusBanner(`Message sent to ${row.student.displayName}.`);
+    },
+    [viewerProfile]
+  );
+
+  const handleSubmitMessageModal = async () => {
+    if (!modalTargetRow || !messageText.trim()) return;
+    setSendingMessage(true);
+    try {
+      await handleSendDirectMessageForRow(modalTargetRow, messageText);
       setMessageText('');
       setMessageModalOpen(false);
-      setStatusBanner(`Message sent to ${selectedRow.student.displayName}.`);
     } finally {
       setSendingMessage(false);
     }
   };
 
-  const handleSavePrivateNote = async () => {
-    if (!selectedRow) return;
+  const handleSubmitNoteModal = async () => {
+    if (!modalTargetRow || !newNoteDraft.trim()) return;
     setSavingNote(true);
     try {
-      await saveStudentPrivateTeacherNote(
-        selectedRow.student.uid,
-        privateNoteDraft
+      const existing = parsePrivateNotes(
+        localNotesByStudent[modalTargetRow.student.uid] ?? modalTargetRow.student.privateNotes
       );
+      const nextEntry: TeacherNoteEntry = {
+        id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        authorUid: viewerProfile?.uid || 'staff',
+        authorName: viewerProfile?.displayName || 'Teacher',
+        createdAt: new Date().toISOString(),
+        text: newNoteDraft.trim(),
+      };
+      const serialized = serializePrivateNotes([nextEntry, ...existing]);
+      await handleSaveNotesList(modalTargetRow.student.uid, serialized);
+      setNewNoteDraft('');
       setNoteModalOpen(false);
-      setStatusBanner(
-        `Saved private teacher note for ${selectedRow.student.displayName}.`
-      );
     } finally {
       setSavingNote(false);
     }
   };
 
-  const handleAssignPracticeSets = async () => {
-    if (!selectedRow || !viewerProfile || selectedQuizIdsToAssign.length === 0)
-      return;
+  const handleSubmitAssignModal = async () => {
+    if (!modalTargetRow || !viewerProfile || selectedQuizIdsToAssign.length === 0) return;
     setAssigningPractice(true);
     try {
       const actor = {
@@ -1389,15 +1382,12 @@ export const StudentActivityMonitorWorkspace: React.FC<
         const targetQuiz = quizzes.find((q) => q.id === qId);
         if (!targetQuiz) continue;
         const nextAssignedStudents = Array.from(
-          new Set([
-            ...(targetQuiz.assignedStudentIds || []),
-            selectedRow.student.uid,
-          ])
+          new Set([...(targetQuiz.assignedStudentIds || []), modalTargetRow.student.uid])
         );
         const nextReleaseByClass = {
           ...(targetQuiz.releaseModeByClass || {}),
-          ...(selectedRow.primaryClass
-            ? { [selectedRow.primaryClass.id]: 'open_now' as const }
+          ...(modalTargetRow.primaryClass
+            ? { [modalTargetRow.primaryClass.id]: 'open_now' as const }
             : {}),
         };
         await saveQuiz(
@@ -1411,1799 +1401,361 @@ export const StudentActivityMonitorWorkspace: React.FC<
           actor
         );
       }
+      const count = selectedQuizIdsToAssign.length;
       setAssignModalOpen(false);
       setSelectedQuizIdsToAssign([]);
       setStatusBanner(
-        `Assigned ${selectedQuizIdsToAssign.length} practice set(s) to ${selectedRow.student.displayName}.`
+        `Assigned ${count} practice ${count === 1 ? 'set' : 'sets'} to ${
+          modalTargetRow.student.displayName
+        }.`
       );
     } finally {
       setAssigningPractice(false);
     }
   };
 
-  // Resolve any Firestore-chunked audio/file URLs in the selected student's pending marking items
-  const selectedPendingAssetUrls = useMemo(() => {
-    const urls: string[] = [];
-    const items = selectedRow?.pendingMarkingItems || [];
-    items.forEach((item) => {
-      if (item.linkUrl && isFirestoreAssetUrl(item.linkUrl)) urls.push(item.linkUrl);
-      item.reviewAnswers.forEach((ans) => {
-        const raw = (ans.userAnswer || '').trim();
-        if (isFirestoreAssetUrl(raw)) urls.push(raw);
-      });
-    });
-    return urls;
-  }, [selectedRow]);
-  const resolvedPendingAssetUrls = useResolvedAssetUrlMap(selectedPendingAssetUrls);
+  const selectedRow = useMemo(
+    () =>
+      selectedStudentId
+        ? studentRows.find((r) => r.student.uid === selectedStudentId) || null
+        : null,
+    [selectedStudentId, studentRows]
+  );
 
-  // ==========================================
-  // Render Student Detail Page when a student is clicked
-  // ==========================================
-
-  if (selectedRow) {
-    const stu = selectedRow.student;
-    const pres = selectedRow.presence;
-    const isPractisingLive =
-      selectedRow.presenceInfo.effectiveStatus !== 'offline' &&
-      Boolean(pres?.currentSetId || pres?.currentQuestionIndex);
-
-    // Filter student events
-    const filteredEvents = selectedRow.stuEvents.filter((ev) => {
-      if (eventTypeFilter !== 'ALL' && ev.type !== eventTypeFilter) return false;
-      if (eventDateFilter) {
-        const iso = (ev.createdAtIso || '').slice(0, 10);
-        if (iso !== eventDateFilter) return false;
-      }
-      return true;
-    });
-
-    // Per-skill breakdown (Grammar, Vocabulary, Pronunciation, Communication, Writing, optional Speaking)
-    const targetSkills = [
-      'Grammar',
-      'Vocabulary',
-      'Pronunciation',
-      'Communication',
-      'Writing',
-      'Speaking',
-    ] as const;
-
-    const skillMetrics = targetSkills.map((sk) => {
-      let earned = 0;
-      let total = 0;
-      selectedRow.stuAttempts.forEach((att) => {
-        (att.answers || []).forEach((ans) => {
-          if (ans.skipped) return;
-          const ansSkill = ans.skill || att.skill || 'Grammar';
-          if (ansSkill.toLowerCase() === sk.toLowerCase()) {
-            earned += ans.pointsEarned || 0;
-            total += ans.maxPoints || 1;
-          }
-        });
-      });
-      selectedRow.stuSubmissions.forEach((sub) => {
-        if (
-          sub.status === 'Graded' &&
-          typeof sub.score === 'number' &&
-          sub.assessmentType.toLowerCase() === sk.toLowerCase()
-        ) {
-          earned += sub.score;
-          total += sub.maxScore || 20;
-        }
-      });
-      const pct = total > 0 ? Math.round((earned / total) * 100) : null;
-      return {
-        skill: sk,
-        isOptional: sk === 'Speaking',
-        pct,
-      };
-    });
-
-    // Per-lesson progress table & weakest lessons
-    const studentLevelLessons = lessonItems
-      .filter(
-        (li) =>
-          li.levelId === selectedRow.levelId &&
-          (!li.classId ||
-            selectedRow.stuClasses.some((c) => c.id === li.classId))
-      )
-      .sort((a, b) => a.unitNumber - b.unitNumber || a.order - b.order);
-
-    const perLessonStats = studentLevelLessons.map((li) => {
-      const code = li.lessonCode || li.id;
-      const matchingAttempts = selectedRow.stuAttempts.filter(
-        (a) =>
-          a.lessonCode === li.lessonCode ||
-          a.quizId === li.practiceSetId ||
-          (li.lessonCode && a.quizTitle.includes(li.lessonCode))
-      );
-      const done = matchingAttempts.length > 0;
-      const bestPct = done
-        ? Math.max(...matchingAttempts.map((a) => a.scorePct || 0))
-        : null;
-      const totalSec = matchingAttempts.reduce(
-        (s, a) => s + (a.timeTakenSeconds || 0),
-        0
-      );
-      return {
-        id: li.id,
-        code,
-        unitNumber: li.unitNumber,
-        title: li.title,
-        done,
-        bestPct,
-        attemptsCount: matchingAttempts.length,
-        timeSpentMinutes: Math.max(done ? 1 : 0, Math.round(totalSec / 60)),
-      };
-    });
-
-    const weakestLessons = [...perLessonStats]
-      .filter((l) => l.done && l.bestPct !== null)
-      .sort((a, b) => (a.bestPct ?? 100) - (b.bestPct ?? 100))
-      .slice(0, 5);
-
-    // Practice-minutes chart by week (last 6 weeks)
-    const weeklyChart = Array.from({ length: 6 }, (_, i) => {
-      const weekEndMs = nowMs - (5 - i) * 7 * 86400000;
-      const weekStartMs = weekEndMs - 7 * 86400000;
-      const label = new Date(weekStartMs).toLocaleDateString('en-GB', {
-        day: 'numeric',
-        month: 'short',
-      });
-      const mins = Math.round(
-        selectedRow.stuAttempts
-          .filter((a) => {
-            const ms = Date.parse(a.submittedAt || '') || 0;
-            return ms >= weekStartMs && ms <= weekEndMs;
-          })
-          .reduce((s, a) => s + (a.timeTakenSeconds || 0), 0) / 60
-      );
-      return { label, mins };
-    });
-    const maxWeekMins = Math.max(15, ...weeklyChart.map((w) => w.mins));
-
-    // Available practice sets for Assign Practice modal
-    const assignableQuizzes = quizzes.filter(
-      (q) =>
-        q.published &&
-        (q.levelId === selectedRow.levelId ||
-          (selectedRow.primaryClass && q.classId === selectedRow.primaryClass.id))
+  // Quizzes eligible to assign to the modal target student
+  const assignableQuizzes = useMemo(() => {
+    if (!modalTargetRow) return [];
+    const sameLevel = quizzes.filter((q) =>
+      isSameLevel(q.levelId, modalTargetRow.levelInfo.canonicalId)
     );
+    const list = sameLevel.length > 0 ? sameLevel : quizzes;
+    return list.slice(0, 60);
+  }, [quizzes, modalTargetRow]);
 
-    return (
-      <div className="space-y-6">
-        {/* Back button & status banner */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
+  return (
+    <div className="space-y-4">
+      {/* Subtle toast feedback banner */}
+      {statusBanner && (
+        <div
+          role="status"
+          className="rounded-[8px] px-4 py-2.5 bg-[#ECF7F1] dark:bg-emerald-950/40 border border-[#C6E6D4] dark:border-emerald-800 flex items-center justify-between gap-3 text-[14px] text-[#1E6B43] dark:text-emerald-200"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{statusBanner}</span>
+          </div>
           <button
             type="button"
-            onClick={() => setSelectedStudentId(null)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-bold text-[#1B1B1F] dark:text-white hover:bg-[#FFF2EC] transition"
+            onClick={() => setStatusBanner(null)}
+            className="text-[12px] font-semibold underline cursor-pointer"
           >
-            <ArrowLeft className="w-4 h-4 text-[#8A1F31]" />
-            <span>
-              {isMy ? 'ကျောင်းသားစာရင်းသို့ ပြန်သွားရန်' : 'Back to My Students'}
-            </span>
+            Dismiss
           </button>
-
-          {statusBanner && (
-            <div className="px-4 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-200">
-              {statusBanner}
-            </div>
-          )}
         </div>
+      )}
 
-        {/* 1. Student Header Card */}
-        <div className="rounded-2xl border border-[#8A1F31]/20 bg-[#FFF2EC] dark:bg-slate-900 dark:border-slate-800 p-6 shadow-sm">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-            <div className="flex items-start gap-4">
-              <div className="w-16 h-16 rounded-2xl bg-[#8A1F31] text-white font-extrabold text-2xl flex items-center justify-center shrink-0 shadow">
-                {(stu.displayName || 'S').slice(0, 1).toUpperCase()}
-              </div>
-              <div>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h2 className="text-2xl font-extrabold text-[#1B1B1F] dark:text-white">
-                    {stu.displayName}
-                  </h2>
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold border ${selectedRow.presenceInfo.pillClass}`}
-                  >
-                    {selectedRow.displayBadgeText}
-                  </span>
-                  <span className="px-2.5 py-1 rounded-lg bg-[#8A1F31] text-white text-xs font-extrabold">
-                    Level {selectedRow.levelId}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-2">
-                  <span className="font-semibold">
-                    {selectedRow.primaryClass?.name || 'No class assigned'}
-                  </span>
-                  <span>·</span>
-                  <span className="inline-flex items-center gap-1">
-                    <Globe className="w-3.5 h-3.5 text-[#8A1F31]" />
-                    {getCountryFlag(stu.country)}{' '}
-                    {stu.countryName || stu.country || 'Myanmar'} (
-                    {getShortTimeZoneLabel(stu.timeZone || 'Asia/Yangon')})
-                  </span>
-                  <span>·</span>
-                  <span>
-                    {isMy ? 'စတင်ဝင်ရောက်သည့်ရက်:' : 'Joined:'}{' '}
-                    {(stu.createdAt || '').slice(0, 10) || '—'}
-                  </span>
-                </div>
-
-                {selectedRow.flags.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2 mt-3">
-                    {selectedRow.flags.map((f) => (
-                      <span
-                        key={f.id}
-                        className={`px-2.5 py-1 rounded-md text-xs font-extrabold border ${
-                          f.color === 'red'
-                            ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800'
-                            : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
-                        }`}
-                      >
-                        {f.label}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Action Buttons: Send message, Assign practice, Add private teacher note, Mark writing/speaking */}
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setMessageModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#8A1F31] hover:bg-[#701827] text-white text-xs font-bold shadow-sm transition"
-              >
-                <MessageSquare className="w-4 h-4" />
-                <span>{isMy ? 'စာပို့ရန်' : 'Send message'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setAssignModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-[#8A1F31]/30 text-[#8A1F31] dark:text-amber-300 hover:bg-[#FFF2EC] text-xs font-bold transition"
-              >
-                <PlusCircle className="w-4 h-4" />
-                <span>{isMy ? 'လေ့ကျင့်ခန်း တာဝန်ပေးရန်' : 'Assign practice'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPrivateNoteDraft(stu.privateNotes || '');
-                  setNoteModalOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 text-xs font-bold transition"
-              >
-                <StickyNote className="w-4 h-4" />
-                <span>{isMy ? 'ဆရာ သီးသန့်မှတ်စု' : 'Add private teacher note'}</span>
-              </button>
-              {onOpenMarkingQueue && (
-                <button
-                  type="button"
-                  onClick={() => onOpenMarkingQueue(stu.uid)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#FFD23F] hover:bg-amber-300 text-[#1B1B1F] text-xs font-extrabold transition cursor-pointer"
-                >
-                  <FileCheck className="w-4 h-4" />
-                  <span>
-                    {isMy ? 'Writing/Speaking အမှတ်ခြစ်ရန်' : 'Mark writing/speaking'}
-                    {selectedRow.pendingMarkingCount > 0
-                      ? ` (${selectedRow.pendingMarkingCount})`
-                      : ''}
-                  </span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {stu.privateNotes && (
-            <div className="mt-4 rounded-xl bg-white/80 dark:bg-slate-800/80 border border-[#8A1F31]/15 p-3.5 text-xs text-slate-700 dark:text-slate-200">
-              <span className="font-extrabold text-[#8A1F31] dark:text-amber-300 uppercase mr-2">
-                {isMy ? 'ဆရာ၏ သီးသန့်မှတ်စု:' : 'Private Teacher Note:'}
-              </span>
-              {stu.privateNotes}
-            </div>
-          )}
-        </div>
-
-        {/* Pending Writing / Speaking Items Waiting for Teacher Marking */}
-        {selectedRow.pendingMarkingItems.length > 0 && (
-          <div className="rounded-2xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/25 p-5 shadow-sm space-y-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-[#8A5A12] dark:text-amber-300">
-                  <FileCheck className="w-4 h-4" />
-                  <span>
-                    {isMy
-                      ? `အမှတ်ခြစ်ရန် စောင့်နေသော Writing/Speaking (${selectedRow.pendingMarkingItems.length})`
-                      : `Waiting for Teacher Marking (${selectedRow.pendingMarkingItems.length})`}
-                  </span>
-                </div>
-                <p className="text-xs text-[#6E6468] dark:text-slate-300 mt-0.5">
-                  {isMy
-                    ? 'အောက်ပါ ကျောင်းသားတင်သွင်းထားသော အဖြေများကို တိုက်ရိုက်ဖတ်ရှုပြီး အမှတ်ခြစ်နိုင်ပါသည်။'
-                    : 'Review what the student submitted below, or open any item directly in the Marking Queue to score and send feedback.'}
-                </p>
-              </div>
-              {onOpenMarkingQueue && (
-                <button
-                  type="button"
-                  onClick={() => onOpenMarkingQueue(stu.uid)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#8A1F31] hover:bg-[#701827] text-white text-xs font-bold transition cursor-pointer"
-                >
-                  <FileCheck className="w-3.5 h-3.5" />
-                  <span>
-                    {isMy ? 'Marking Queue တွင် အားလုံးဖွင့်ရန်' : 'Open all in Marking Queue'}
-                  </span>
-                </button>
-              )}
-            </div>
-
-            <div className="space-y-3">
-              {selectedRow.pendingMarkingItems.map((item) => {
-                const isSpeaking = item.assessmentType === 'Speaking';
-                return (
-                  <div
-                    key={item.id}
-                    className="rounded-xl border border-[#EFE5E3] dark:border-slate-700 bg-white dark:bg-slate-900 p-4 space-y-2.5"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="inline-flex items-center gap-1 rounded-md bg-[#FFF2EC] dark:bg-[#2C1A1F] px-2 py-0.5 text-[11px] font-bold text-[#8A1F31] dark:text-[#FF9EB0]">
-                            {isSpeaking ? (
-                              <Mic className="w-3 h-3" />
-                            ) : (
-                              <FileText className="w-3 h-3" />
-                            )}
-                            {isSpeaking && item.isOptional
-                              ? 'Speaking (optional)'
-                              : item.assessmentType}
-                          </span>
-                          {item.lessonCode && (
-                            <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                              {item.lessonCode}
-                            </span>
-                          )}
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {item.submittedAt
-                              ? new Date(item.submittedAt).toLocaleString('en-GB', {
-                                  timeZone: viewerTimeZone,
-                                  day: 'numeric',
-                                  month: 'short',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })
-                              : ''}
-                          </span>
-                          {item.autoScoreSummary && (
-                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                              · {item.autoScoreSummary}
-                            </span>
-                          )}
-                        </div>
-                        <h4 className="text-sm font-bold text-[#1B1B1F] dark:text-white">
-                          {item.title}
-                        </h4>
-                      </div>
-
-                      {onOpenMarkingQueue && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenMarkingQueue(stu.uid, item.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFD23F] hover:bg-amber-300 text-[#1B1B1F] text-xs font-extrabold transition shrink-0 cursor-pointer"
-                        >
-                          <span>{isMy ? 'ဖွင့်ပြီး အမှတ်ခြစ်ရန် →' : 'Open & mark →'}</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Inline preview of what the student submitted */}
-                    {item.kind === 'quiz_attempt' && item.reviewAnswers.length > 0 ? (
-                      <div className="space-y-2">
-                        {item.reviewAnswers.map((ans, idx) => {
-                          const rawAns = (ans.userAnswer || '').trim();
-                          const isCloudAudio =
-                            isFirestoreAssetUrl(rawAns) &&
-                            (isSpeaking || /\.(mp3|wav|m4a|ogg|webm)(\?|$)/i.test(rawAns));
-                          const resolvedAnsUrl = resolvedPendingAssetUrls[rawAns] || rawAns;
-                          return (
-                            <div
-                              key={`${ans.questionId || idx}`}
-                              className="rounded-lg bg-[#FCF8F7] dark:bg-slate-800/70 border border-[#EFE5E3] dark:border-slate-700 p-3 text-xs space-y-1.5"
-                            >
-                              {ans.questionPrompt && (
-                                <p className="font-semibold text-[#5C5256] dark:text-slate-300">
-                                  {ans.questionPrompt}
-                                </p>
-                              )}
-                              {rawAns.startsWith('data:audio/') ? (
-                                <audio controls src={rawAns} className="w-full" />
-                              ) : isCloudAudio ? (
-                                resolvedPendingAssetUrls[rawAns] ? (
-                                  <audio controls src={resolvedAnsUrl} className="w-full" />
-                                ) : (
-                                  <p className="text-[11px] text-slate-500">Loading voice recording…</p>
-                                )
-                              ) : rawAns.startsWith('http://') || rawAns.startsWith('https://') ? (
-                                <a
-                                  href={resolvedAnsUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1.5 text-[#8A1F31] dark:text-[#FF9EB0] font-semibold underline"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" />
-                                  Open student link / voice note
-                                </a>
-                              ) : rawAns ? (
-                                <p className="whitespace-pre-wrap text-[#1F1A1C] dark:text-slate-100 leading-relaxed">
-                                  {rawAns}
-                                </p>
-                              ) : (
-                                <p className="italic text-slate-400">(Submitted without text)</p>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        {item.contentText && (
-                          <div className="rounded-lg bg-[#FCF8F7] dark:bg-slate-800/70 border border-[#EFE5E3] dark:border-slate-700 p-3 text-xs whitespace-pre-wrap text-[#1F1A1C] dark:text-slate-100 leading-relaxed">
-                            {item.contentText}
-                          </div>
-                        )}
-                        {item.linkUrl &&
-                          (item.linkUrl.startsWith('data:audio/') ? (
-                            <audio controls src={item.linkUrl} className="w-full" />
-                          ) : isFirestoreAssetUrl(item.linkUrl) &&
-                            (isSpeaking || /\.(mp3|wav|m4a|ogg|webm)(\?|$)/i.test(item.linkUrl)) ? (
-                            resolvedPendingAssetUrls[item.linkUrl] ? (
-                              <audio
-                                controls
-                                src={resolvedPendingAssetUrls[item.linkUrl]}
-                                className="w-full"
-                              />
-                            ) : (
-                              <p className="text-[11px] text-slate-500">Loading voice recording…</p>
-                            )
-                          ) : (
-                            <a
-                              href={resolvedPendingAssetUrls[item.linkUrl] || item.linkUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8A1F31] dark:text-[#FF9EB0] underline"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                              Open student attachment / link
-                            </a>
-                          ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Practice Levels Section (Owner & Teacher) */}
-        <StudentPracticeLevelsCard
-          student={stu}
+      {/* Main Content: Either Single Student Report OR Students List */}
+      {selectedRow ? (
+        <StudentReportView
+          row={selectedRow}
+          viewerProfile={viewerProfile}
+          isOwnerOrAdmin={isOwnerOrAdmin}
+          teacherTimeZone={teacherTimeZone}
+          nowMs={nowMs}
+          retentionDays={retentionDays}
+          activeTab={activeTab}
+          onChangeTab={setActiveTab}
+          onBack={() => {
+            setSelectedStudentId(null);
+            setActiveTab('overview');
+          }}
+          studentRawEvents={eventsByStudentId[selectedRow.student.uid] || []}
+          eventsLoading={eventsLoading && !eventsByStudentId[selectedRow.student.uid]}
           classes={classes}
           enrollments={enrollments}
-          actor={{
-            uid: viewerProfile?.uid || viewerUid,
-            email: viewerProfile?.email || 'teacher@heinfinity.org',
-            role: viewerProfile?.role || (isOwnerOrAdmin ? 'owner' : 'teacher'),
-          }}
+          quizzesById={quizzesById}
+          auditLogs={auditLogs}
+          usersById={usersById}
+          onOpenMessageModal={() => openMessageModal(selectedRow)}
+          onOpenAssignModal={() => openAssignModal(selectedRow)}
+          onOpenNoteModal={() => openNoteModal(selectedRow)}
+          onOpenMarkingQueue={onOpenMarkingQueue}
+          onSaveNotesList={handleSaveNotesList}
+          onSendDirectMessage={(body) => handleSendDirectMessageForRow(selectedRow, body)}
           onNotify={(msg) => setStatusBanner(msg)}
         />
+      ) : (
+        <StudentListView
+          isOwnerOrAdmin={isOwnerOrAdmin}
+          teacherTimeZone={teacherTimeZone}
+          rows={studentRows}
+          visibleClasses={visibleClasses}
+          loading={presenceLoading && studentRows.length === 0}
+          errorMessage={presenceError}
+          onRetry={() => setRetryNonce((n) => n + 1)}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          classFilter={classFilter}
+          onClassFilterChange={setClassFilter}
+          levelFilter={levelFilter}
+          onLevelFilterChange={setLevelFilter}
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          sortKey={sortKey}
+          sortDir={sortDir}
+          onToggleSort={handleToggleSort}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
+          density={density}
+          onDensityChange={setDensity}
+          onResetFilters={handleResetFilters}
+          teacherAlerts={teacherAlerts}
+          alertSettings={alertSettings}
+          onToggleAlertSetting={handleToggleAlertSetting}
+          onSelectStudent={(studentId, initialTab) => {
+            setSelectedStudentId(studentId);
+            if (initialTab && VALID_TABS.includes(initialTab as StudentReportTab)) {
+              setActiveTab(initialTab as StudentReportTab);
+            } else {
+              setActiveTab('overview');
+            }
+          }}
+          onOpenMessageModal={openMessageModal}
+          onOpenAssignModal={openAssignModal}
+          onOpenNoteModal={openNoteModal}
+          onExportCsv={handleExportCsv}
+        />
+      )}
 
-        {/* 2. LIVE NOW Card (updates live when student is practising or online) */}
+      {/* Modal: Send message */}
+      {messageModalOpen && modalTargetRow && (
         <div
-          className={`rounded-2xl border p-5 shadow-sm ${
-            isPractisingLive
-              ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
-              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
-          }`}
+          className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Send message to ${modalTargetRow.student.displayName}`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <span
-                className={`w-3 h-3 rounded-full ${selectedRow.presenceInfo.dotColorClass}`}
-              />
-              <div>
-                <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#8A1F31] dark:text-amber-300">
-                  {isMy ? 'လက်ရှိ လုပ်ဆောင်နေမှု (LIVE NOW)' : 'LIVE NOW'}
-                </div>
-                <div className="text-base sm:text-lg font-extrabold text-[#1B1B1F] dark:text-white mt-0.5">
-                  {selectedRow.currentActivityText}
-                </div>
-              </div>
-            </div>
-
-            {isPractisingLive && pres && (
-              <div className="flex flex-wrap items-center gap-3">
-                {pres.currentSetTitle && (
-                  <div className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-800 text-xs font-bold">
-                    <span className="text-slate-400 mr-1.5">Set:</span>
-                    <span className="text-[#1B1B1F] dark:text-white">
-                      {pres.currentLessonCode || pres.currentSetTitle}
-                    </span>
-                  </div>
-                )}
-                {typeof pres.currentQuestionIndex === 'number' && (
-                  <div className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-800 text-xs font-bold">
-                    <span className="text-slate-400 mr-1.5">Question:</span>
-                    <span className="text-emerald-700 dark:text-emerald-300 font-extrabold">
-                      {pres.currentQuestionIndex} of {pres.currentTotalQuestions || 10}
-                    </span>
-                  </div>
-                )}
-                {typeof pres.currentScoreSoFar === 'number' && (
-                  <div className="px-3.5 py-2 rounded-xl bg-[#8A1F31] text-white text-xs font-extrabold">
-                    Score so far: {pres.currentScoreSoFar}%
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* 3. Progress Grid: Per Skill Chart, Weekly Practice Minutes Chart, Weakest Lessons */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Per Skill Chart */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
-            <h3 className="text-sm font-extrabold uppercase tracking-wider text-[#8A1F31] dark:text-amber-300 mb-4">
-              {isMy ? 'ဘာသာရပ် စွမ်းရည်အလိုက် ရမှတ်' : 'Per-Skill Accuracy Chart'}
-            </h3>
-            <div className="space-y-3">
-              {skillMetrics.map((sm) => (
-                <div key={sm.skill}>
-                  <div className="flex items-center justify-between text-xs font-bold mb-1">
-                    <span className="text-[#1B1B1F] dark:text-slate-200">
-                      {sm.skill}{' '}
-                      {sm.isOptional && (
-                        <span className="text-[10px] text-slate-400 font-normal">
-                          (optional)
-                        </span>
-                      )}
-                    </span>
-                    <span
-                      className={
-                        sm.pct === null
-                          ? 'text-slate-400'
-                          : sm.pct < 60
-                          ? 'text-amber-600 font-extrabold'
-                          : 'text-emerald-700 dark:text-emerald-400 font-extrabold'
-                      }
-                    >
-                      {sm.pct !== null ? `${sm.pct}%` : 'No data yet'}
-                    </span>
-                  </div>
-                  <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        sm.pct === null
-                          ? 'w-0'
-                          : sm.pct < 60
-                          ? 'bg-amber-500'
-                          : 'bg-[#8A1F31]'
-                      }`}
-                      style={{ width: `${sm.pct ?? 0}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Practice Minutes by Week Chart */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col justify-between">
-            <div>
-              <h3 className="text-sm font-extrabold uppercase tracking-wider text-[#8A1F31] dark:text-amber-300 mb-1">
-                {isMy ? 'အပတ်စဉ် လေ့ကျင့်ချိန် (မိနစ်)' : 'Practice Minutes by Week'}
-              </h3>
-              <p className="text-xs text-slate-500 mb-4">
-                {isMy
-                  ? `ယခုအပတ် စုစုပေါင်း: ${selectedRow.weekMinutes} မိနစ် (${selectedRow.weekSetsDone} စုံ)`
-                  : `This week: ${selectedRow.weekMinutes} mins across ${selectedRow.weekSetsDone} set(s)`}
-              </p>
-            </div>
-            <div className="grid grid-cols-6 gap-2 items-end h-36 pt-4">
-              {weeklyChart.map((w, idx) => {
-                const heightPct = Math.max(
-                  6,
-                  Math.round((w.mins / maxWeekMins) * 100)
-                );
-                return (
-                  <div
-                    key={idx}
-                    className="flex flex-col items-center justify-end h-full gap-1.5"
-                  >
-                    <span className="text-[10px] font-extrabold text-slate-600 dark:text-slate-300">
-                      {w.mins}m
-                    </span>
-                    <div className="w-full bg-[#FFF2EC] dark:bg-slate-800 rounded-lg h-24 flex items-end overflow-hidden">
-                      <div
-                        className="w-full bg-[#8A1F31] rounded-t-lg transition-all"
-                        style={{ height: `${heightPct}%` }}
-                      />
-                    </div>
-                    <span className="text-[10px] text-slate-400 truncate max-w-full">
-                      {w.label}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Weakest Lessons & Attendance Summary */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-            <div>
-              <h3 className="text-sm font-extrabold uppercase tracking-wider text-[#8A1F31] dark:text-amber-300 mb-3">
-                {isMy ? 'အားနည်းသော သင်ခန်းစာများ' : 'Weakest Lessons'}
-              </h3>
-              {weakestLessons.length === 0 ? (
-                <p className="text-xs text-slate-400">
-                  {isMy ? 'လေ့ကျင့်ခန်း မှတ်တမ်း မရှိသေးပါ' : 'No activity yet'}
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {weakestLessons.map((wl) => (
-                    <div
-                      key={wl.id}
-                      className="flex items-center justify-between rounded-xl bg-[#FFF2EC]/60 dark:bg-slate-800 px-3 py-2 text-xs"
-                    >
-                      <div className="truncate pr-2">
-                        <span className="font-extrabold text-[#8A1F31] dark:text-amber-300 mr-1.5">
-                          {wl.code}
-                        </span>
-                        <span className="text-slate-700 dark:text-slate-200">
-                          {wl.title}
-                        </span>
-                      </div>
-                      <span
-                        className={`font-extrabold shrink-0 ${
-                          (wl.bestPct ?? 0) < 60
-                            ? 'text-red-600'
-                            : 'text-amber-700 dark:text-amber-300'
-                        }`}
-                      >
-                        {wl.bestPct}%
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
-              <div className="flex items-center justify-between text-xs font-extrabold text-slate-500 mb-2">
-                <span>{isMy ? 'ကျောင်းတက်ရောက်မှု မှတ်တမ်း' : 'RECENT ATTENDANCE'}</span>
-                <span className="text-[#8A1F31] dark:text-amber-300">
-                  {selectedRow.attendancePct !== null
-                    ? `${selectedRow.attendancePct}% overall`
-                    : '—'}
-                </span>
-              </div>
-              {selectedRow.stuAttendance.length === 0 ? (
-                <p className="text-xs text-slate-400">No attendance records yet</p>
-              ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {selectedRow.stuAttendance.slice(0, 8).map((att) => (
-                    <span
-                      key={att.id}
-                      className={`px-2 py-1 rounded-md text-[11px] font-bold border ${
-                        att.status === 'Present'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300'
-                          : att.status === 'Late'
-                          ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300'
-                          : att.status === 'Absent'
-                          ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300'
-                          : 'bg-slate-100 text-slate-600 border-slate-200'
-                      }`}
-                    >
-                      {att.sessionDate}: {att.status}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* 4. Every Practice Attempt (click to inspect each question, student answer, correct answer, right/wrong, time per question) */}
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-base font-extrabold text-[#1B1B1F] dark:text-white">
-                {isMy
-                  ? 'ဖြေဆိုခဲ့သော လေ့ကျင့်ခန်းများနှင့် မေးခွန်းတစ်ခုချင်း အဖြေအသေးစိတ်'
-                  : 'Every Practice Attempt — Question-by-Question Inspector'}
-              </h3>
-              <p className="text-xs text-slate-500">
-                {isMy
-                  ? 'လေ့ကျင့်ခန်းတစ်ခုစီကို နှိပ်၍ မေးခွန်း၊ ကျောင်းသား၏အဖြေ၊ အဖြေမှန်၊ မှန်/မှား နှင့် ကြာချိန်တို့ကို စစ်ဆေးပါ။'
-                  : 'Click any practice attempt to inspect each question, the student’s answer, the correct answer, right/wrong, and time spent.'}
-              </p>
-            </div>
-            <span className="px-3 py-1 rounded-lg bg-[#FFF2EC] dark:bg-slate-800 text-[#8A1F31] dark:text-amber-300 text-xs font-extrabold">
-              {selectedRow.stuAttempts.length} attempt(s)
-            </span>
-          </div>
-
-          {selectedRow.stuAttempts.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-400">
-              {isMy ? 'လှုပ်ရှားမှု မရှိသေးပါ (No activity yet)' : 'No activity yet'}
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {selectedRow.stuAttempts.map((att) => {
-                const isExpanded = expandedAttemptId === att.id;
-                const matchingQuiz = quizzes.find((q) => q.id === att.quizId);
-                return (
-                  <div
-                    key={att.id}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedAttemptId(isExpanded ? null : att.id)
-                      }
-                      className="w-full flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 bg-[#FFF2EC]/40 dark:bg-slate-800/50 hover:bg-[#FFF2EC] transition text-left"
-                    >
-                      <div className="flex items-center gap-3">
-                        {isExpanded ? (
-                          <ChevronDown className="w-4 h-4 text-[#8A1F31]" />
-                        ) : (
-                          <ChevronRight className="w-4 h-4 text-slate-400" />
-                        )}
-                        <div>
-                          <div className="font-extrabold text-sm text-[#1B1B1F] dark:text-white">
-                            {att.lessonCode ? `[${att.lessonCode}] ` : ''}
-                            {att.quizTitle}
-                          </div>
-                          <div className="text-xs text-slate-500">
-                            Submitted{' '}
-                            {new Date(att.submittedAt).toLocaleString('en-GB', {
-                              timeZone: viewerTimeZone,
-                            })}{' '}
-                            · Total time: {Math.round(att.timeTakenSeconds || 0)}s
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`px-3 py-1 rounded-lg text-xs font-extrabold ${
-                            att.scorePct >= 80
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                              : att.scorePct >= 60
-                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                              : 'bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300'
-                          }`}
-                        >
-                          {att.scorePct}% ({att.score}/{att.maxScore})
-                        </span>
-                      </div>
-                    </button>
-
-                    {isExpanded && (
-                      <div className="p-4 bg-white dark:bg-slate-900 border-t border-slate-100 dark:border-slate-800 overflow-x-auto">
-                        <table className="w-full text-left border-collapse text-xs">
-                          <thead>
-                            <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                              <th className="py-2 pr-3 font-bold">#</th>
-                              <th className="py-2 pr-3 font-bold">Question</th>
-                              <th className="py-2 pr-3 font-bold">Student Answer</th>
-                              <th className="py-2 pr-3 font-bold">Correct Answer</th>
-                              <th className="py-2 pr-3 font-bold">Result</th>
-                              <th className="py-2 font-bold">Time</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                            {(att.answers || []).map((ans, qIdx) => {
-                              const qObj = matchingQuiz?.questions?.find(
-                                (q) => q.id === ans.questionId
-                              );
-                              const promptText =
-                                ans.questionPrompt ||
-                                qObj?.prompt ||
-                                `Question ${qIdx + 1}`;
-                              const avgPerQ = Math.max(
-                                1,
-                                Math.round(
-                                  (att.timeTakenSeconds || 0) /
-                                    Math.max(1, (att.answers || []).length)
-                                )
-                              );
-                              const qTime =
-                                typeof ans.timeTakenSec === 'number'
-                                  ? ans.timeTakenSec
-                                  : avgPerQ;
-
-                              return (
-                                <tr key={ans.questionId || qIdx}>
-                                  <td className="py-2.5 pr-3 font-extrabold text-slate-400">
-                                    Q{qIdx + 1}
-                                  </td>
-                                  <td className="py-2.5 pr-3 font-semibold text-[#1B1B1F] dark:text-slate-200 max-w-xs">
-                                    {promptText}
-                                  </td>
-                                  <td className="py-2.5 pr-3 font-mono text-slate-700 dark:text-slate-300">
-                                    {ans.skipped
-                                      ? 'Skipped (optional speaking)'
-                                      : ans.userAnswer || '—'}
-                                  </td>
-                                  <td className="py-2.5 pr-3 font-mono text-emerald-700 dark:text-emerald-400">
-                                    {ans.correctAnswer || 'Rubric / Teacher review'}
-                                  </td>
-                                  <td className="py-2.5 pr-3">
-                                    {ans.skipped ? (
-                                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 font-bold">
-                                        Skipped
-                                      </span>
-                                    ) : ans.isCorrect ? (
-                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 font-bold">
-                                        <CheckCircle2 className="w-3.5 h-3.5" /> Right
-                                      </span>
-                                    ) : (
-                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300 font-bold">
-                                        <XCircle className="w-3.5 h-3.5" /> Wrong
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="py-2.5 font-semibold text-slate-500">
-                                    {qTime}s
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* 5. Per-Lesson Progress Table & Live Activity Timeline */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Per-Lesson Progress */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
-            <h3 className="text-base font-extrabold text-[#1B1B1F] dark:text-white mb-1">
-              {isMy
-                ? 'သင်ခန်းစာ တစ်ခုချင်းစီအလိုက် တိုးတက်မှု'
-                : 'Per-Lesson Progress'}
-            </h3>
-            <p className="text-xs text-slate-500 mb-4">
-              {selectedRow.lessonsDoneCount} of {selectedRow.plannedLessonsCount} planned
-              lessons completed
-            </p>
-            <div className="max-h-96 overflow-y-auto pr-1">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                    <th className="py-2 pr-2 font-bold">Lesson</th>
-                    <th className="py-2 pr-2 font-bold">Status</th>
-                    <th className="py-2 pr-2 font-bold">Best %</th>
-                    <th className="py-2 pr-2 font-bold">Attempts</th>
-                    <th className="py-2 font-bold">Time</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {perLessonStats.length === 0 ? (
-                    <tr>
-                      <td colSpan={5} className="py-6 text-center text-slate-400">
-                        No lessons found for Level {selectedRow.levelId}
-                      </td>
-                    </tr>
-                  ) : (
-                    perLessonStats.map((ls) => (
-                      <tr key={ls.id}>
-                        <td className="py-2.5 pr-2">
-                          <div className="font-extrabold text-[#8A1F31] dark:text-amber-300">
-                            {ls.code}
-                          </div>
-                          <div className="text-slate-600 dark:text-slate-300 truncate max-w-[180px]">
-                            {ls.title}
-                          </div>
-                        </td>
-                        <td className="py-2.5 pr-2">
-                          {ls.done ? (
-                            <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 font-bold">
-                              Done
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-semibold">
-                              Not done
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2.5 pr-2 font-extrabold">
-                          {ls.bestPct !== null ? `${ls.bestPct}%` : '—'}
-                        </td>
-                        <td className="py-2.5 pr-2 text-slate-600 dark:text-slate-400">
-                          {ls.attemptsCount}
-                        </td>
-                        <td className="py-2.5 text-slate-500">
-                          {ls.timeSpentMinutes > 0 ? `${ls.timeSpentMinutes} min` : '—'}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Activity Timeline (newest first, filter by type & date) */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-              <div>
-                <h3 className="text-base font-extrabold text-[#1B1B1F] dark:text-white">
-                  {isMy
-                    ? 'လှုပ်ရှားမှု မှတ်တမ်း အချိန်ဇယား (Activity Timeline)'
-                    : 'Timeline of All Activity Events'}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Newest first · stored for {retentionDays} days
-                </p>
-              </div>
+          <div className="w-full max-w-md rounded-[8px] bg-white dark:bg-[#1F1A1D] border border-[#E8DCDD] dark:border-[#2E272B] shadow-[0_8px_24px_rgba(31,26,28,0.14)] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E8DCDD] dark:border-[#2E272B] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <select
-                  value={eventTypeFilter}
-                  onChange={(e) => setEventTypeFilter(e.target.value)}
-                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold"
-                >
-                  <option value="ALL">All event types</option>
-                  <option value="signed_in">Signed in</option>
-                  <option value="opened_lesson">Opened lesson</option>
-                  <option value="opened_practice_set">Opened practice set</option>
-                  <option value="answered_question">Answered question</option>
-                  <option value="skipped_speaking">Skipped optional speaking</option>
-                  <option value="submitted_set">Submitted practice set</option>
-                  <option value="submitted_writing_speaking">
-                    Submitted writing/speaking
-                  </option>
-                  <option value="joined_live_class">Joined live class</option>
-                  <option value="viewed_results">Viewed results</option>
-                  <option value="viewed_paid_invoice">Viewed/paid invoice</option>
-                  <option value="uploaded_payment_proof">
-                    Uploaded payment proof
-                  </option>
-                </select>
-                <input
-                  type="date"
-                  value={eventDateFilter}
-                  onChange={(e) => setEventDateFilter(e.target.value)}
-                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs"
-                />
-              </div>
-            </div>
-
-            {filteredEvents.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-400">
-                {isMy ? 'လှုပ်ရှားမှု မရှိသေးပါ (No activity yet)' : 'No activity yet'}
-              </div>
-            ) : (
-              <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
-                {filteredEvents.map((ev) => {
-                  const evMs =
-                    toEpochMs(ev.createdAt) || toEpochMs(ev.createdAtIso);
-                  return (
-                    <div
-                      key={ev.id}
-                      className="flex items-start justify-between gap-3 rounded-xl border border-slate-100 dark:border-slate-800 bg-[#FFF2EC]/30 dark:bg-slate-800/40 p-3 text-xs"
-                    >
-                      <div className="space-y-0.5">
-                        <div className="font-bold text-[#1B1B1F] dark:text-white">
-                          {ev.details}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {ev.lessonCode ? `Lesson ${ev.lessonCode} · ` : ''}
-                          {typeof ev.timeTakenSec === 'number'
-                            ? `${ev.timeTakenSec}s · `
-                            : ''}
-                          {typeof ev.scorePct === 'number'
-                            ? `Score: ${ev.scorePct}%`
-                            : ''}
-                        </div>
-                      </div>
-                      <span className="text-[11px] text-slate-400 whitespace-nowrap shrink-0">
-                        {evMs
-                          ? new Date(evMs).toLocaleString('en-GB', {
-                              timeZone: viewerTimeZone,
-                              day: 'numeric',
-                              month: 'short',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })
-                          : ev.createdAtIso.slice(0, 16)}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Send Message Modal */}
-        {messageModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xl space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-extrabold text-[#1B1B1F] dark:text-white">
-                  Send message to {stu.displayName}
+                <Send className="w-4 h-4 text-[#8A1F31]" aria-hidden="true" />
+                <h3 className="text-[16px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Send message
                 </h3>
-                <button
-                  type="button"
-                  onClick={() => setMessageModalOpen(false)}
-                  className="text-slate-400 hover:text-slate-600"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setMessageModalOpen(false)}
+                className="p-1 rounded-[6px] text-[#6E6468] hover:bg-[#FCF8F7] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="text-[12px] text-[#6E6468]">
+                To: <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">{modalTargetRow.student.displayName}</span>{' '}
+                ({modalTargetRow.levelInfo.displayName})
               </div>
               <textarea
                 rows={4}
                 value={messageText}
                 onChange={(e) => setMessageText(e.target.value)}
-                placeholder="Write a helpful check-in or encouragement message..."
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent p-3 text-sm"
+                placeholder="Write a message to the student..."
+                className="w-full rounded-[8px] border border-[#E8DCDD] dark:border-[#2E272B] bg-white dark:bg-[#191518] px-3 py-2 text-[14px] text-[#1F1A1C] dark:text-[#F4EDEF] focus:outline-none focus:border-[#8A1F31]"
               />
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setMessageModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={sendingMessage || !messageText.trim()}
-                  onClick={handleSendMessageToStudent}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#8A1F31] text-white text-xs font-bold disabled:opacity-40"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{sendingMessage ? 'Sending...' : 'Send message'}</span>
-                </button>
-              </div>
+            </div>
+            <div className="px-4 py-3 border-t border-[#E8DCDD] dark:border-[#2E272B] flex items-center justify-end gap-2 bg-[#FCF8F7] dark:bg-[#191518]">
+              <button
+                type="button"
+                onClick={() => setMessageModalOpen(false)}
+                className="px-3 py-1.5 rounded-[8px] border border-[#E8DCDD] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-[14px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={sendingMessage || !messageText.trim()}
+                onClick={() => void handleSubmitMessageModal()}
+                className="px-4 py-1.5 rounded-[8px] bg-[#8A1F31] hover:bg-[#74192A] text-white text-[14px] font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                {sendingMessage ? 'Sending...' : 'Send message'}
+              </button>
             </div>
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Assign Practice Modal */}
-        {assignModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xl space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-extrabold text-[#1B1B1F] dark:text-white">
-                  Assign Practice to {stu.displayName}
+      {/* Modal: Add private teacher note */}
+      {noteModalOpen && modalTargetRow && (
+        <div
+          className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Add note for ${modalTargetRow.student.displayName}`}
+        >
+          <div className="w-full max-w-md rounded-[8px] bg-white dark:bg-[#1F1A1D] border border-[#E8DCDD] dark:border-[#2E272B] shadow-[0_8px_24px_rgba(31,26,28,0.14)] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E8DCDD] dark:border-[#2E272B] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <StickyNote className="w-4 h-4 text-[#8A1F31]" aria-hidden="true" />
+                <h3 className="text-[16px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Add private teacher note
                 </h3>
-                <button
-                  type="button"
-                  onClick={() => setAssignModalOpen(false)}
-                  className="text-slate-400 hover:text-slate-600"
-                >
-                  <X className="w-5 h-5" />
-                </button>
               </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setNoteModalOpen(false)}
+                className="p-1 rounded-[6px] text-[#6E6468] hover:bg-[#FCF8F7] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="text-[12px] text-[#6E6468]">
+                Private note for{' '}
+                <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  {modalTargetRow.student.displayName}
+                </span>
+                . Only staff can see this note.
+              </div>
+              <textarea
+                rows={4}
+                value={newNoteDraft}
+                onChange={(e) => setNewNoteDraft(e.target.value)}
+                placeholder="Write observations, learning goals, or follow-up reminders..."
+                className="w-full rounded-[8px] border border-[#E8DCDD] dark:border-[#2E272B] bg-white dark:bg-[#191518] px-3 py-2 text-[14px] text-[#1F1A1C] dark:text-[#F4EDEF] focus:outline-none focus:border-[#8A1F31]"
+              />
+            </div>
+            <div className="px-4 py-3 border-t border-[#E8DCDD] dark:border-[#2E272B] flex items-center justify-end gap-2 bg-[#FCF8F7] dark:bg-[#191518]">
+              <button
+                type="button"
+                onClick={() => setNoteModalOpen(false)}
+                className="px-3 py-1.5 rounded-[8px] border border-[#E8DCDD] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-[14px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingNote || !newNoteDraft.trim()}
+                onClick={() => void handleSubmitNoteModal()}
+                className="px-4 py-1.5 rounded-[8px] bg-[#8A1F31] hover:bg-[#74192A] text-white text-[14px] font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                {savingNote ? 'Saving...' : 'Save note'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Assign practice */}
+      {assignModalOpen && modalTargetRow && (
+        <div
+          className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Assign practice to ${modalTargetRow.student.displayName}`}
+        >
+          <div className="w-full max-w-lg rounded-[8px] bg-white dark:bg-[#1F1A1D] border border-[#E8DCDD] dark:border-[#2E272B] shadow-[0_8px_24px_rgba(31,26,28,0.14)] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E8DCDD] dark:border-[#2E272B] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <PlusCircle className="w-4 h-4 text-[#8A1F31]" aria-hidden="true" />
+                <h3 className="text-[16px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Assign practice
+                </h3>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setAssignModalOpen(false)}
+                className="p-1 rounded-[6px] text-[#6E6468] hover:bg-[#FCF8F7] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="text-[12px] text-[#6E6468]">
+                Select practice sets to open for{' '}
+                <span className="font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  {modalTargetRow.student.displayName}
+                </span>{' '}
+                ({modalTargetRow.levelInfo.displayName}).
+              </div>
+
+              <div className="max-h-64 overflow-y-auto rounded-[8px] border border-[#E8DCDD] dark:border-[#2E272B] divide-y divide-[#F0E6E7] dark:divide-[#2A2327]">
+                {assignableQuizzes.length === 0 ? (
+                  <div className="p-4 text-[14px] text-[#6E6468] text-center">
+                    No practice sets available for this level yet.
+                  </div>
+                ) : (
+                  assignableQuizzes.map((q) => {
+                    const checked = selectedQuizIdsToAssign.includes(q.id);
+                    return (
+                      <label
+                        key={q.id}
+                        className="flex items-start gap-2.5 px-3 py-2.5 hover:bg-[#FCF8F7] dark:hover:bg-[#241E22] cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedQuizIdsToAssign((prev) =>
+                              prev.includes(q.id)
+                                ? prev.filter((id) => id !== q.id)
+                                : [...prev, q.id]
+                            )
+                          }
+                          className="mt-0.5 h-4 w-4 accent-[#8A1F31]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[14px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] truncate">
+                            {q.title}
+                          </div>
+                          <div className="text-[12px] text-[#6E6468] tabular-nums">
+                            {q.lessonCode ? `${q.lessonCode} · ` : ''}
+                            {q.questions?.length || 0} questions
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+
               <div>
-                <label className="block text-xs font-bold text-slate-500 mb-1">
-                  Due Date (optional)
+                <label className="block text-[12px] text-[#6E6468] mb-1">
+                  Optional due date
                 </label>
                 <input
                   type="date"
                   value={assignDueDate}
                   onChange={(e) => setAssignDueDate(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent px-3 py-2 text-xs"
+                  className="w-full rounded-[8px] border border-[#E8DCDD] dark:border-[#2E272B] bg-white dark:bg-[#191518] px-3 py-1.5 text-[14px] text-[#1F1A1C] dark:text-[#F4EDEF]"
                 />
               </div>
-              <div className="max-h-64 overflow-y-auto space-y-1.5 border border-slate-100 dark:border-slate-800 rounded-xl p-3">
-                {assignableQuizzes.map((qz) => {
-                  const checked = selectedQuizIdsToAssign.includes(qz.id);
-                  return (
-                    <label
-                      key={qz.id}
-                      className="flex items-center gap-2.5 p-2 rounded-lg hover:bg-[#FFF2EC]/50 dark:hover:bg-slate-800 cursor-pointer text-xs"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedQuizIdsToAssign((prev) => [...prev, qz.id]);
-                          } else {
-                            setSelectedQuizIdsToAssign((prev) =>
-                              prev.filter((id) => id !== qz.id)
-                            );
-                          }
-                        }}
-                        className="rounded border-slate-300 text-[#8A1F31]"
-                      />
-                      <span className="font-bold text-[#8A1F31]">
-                        {qz.lessonCode || qz.levelId}
-                      </span>
-                      <span className="text-[#1B1B1F] dark:text-slate-200 truncate">
-                        {qz.title}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAssignModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    assigningPractice || selectedQuizIdsToAssign.length === 0
-                  }
-                  onClick={handleAssignPracticeSets}
-                  className="px-4 py-2 rounded-xl bg-[#8A1F31] text-white text-xs font-bold disabled:opacity-40"
-                >
-                  {assigningPractice
-                    ? 'Assigning...'
-                    : `Assign (${selectedQuizIdsToAssign.length})`}
-                </button>
-              </div>
             </div>
-          </div>
-        )}
-
-        {/* Private Teacher Note Modal */}
-        {noteModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xl space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-extrabold text-[#1B1B1F] dark:text-white">
-                  Private Teacher Note · {stu.displayName}
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setNoteModalOpen(false)}
-                  className="text-slate-400 hover:text-slate-600"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-              <p className="text-xs text-slate-500">
-                Visible only to assigned teachers and Owner/Admin. Students and
-                parents never see this note.
-              </p>
-              <textarea
-                rows={4}
-                value={privateNoteDraft}
-                onChange={(e) => setPrivateNoteDraft(e.target.value)}
-                placeholder="Add learning goals, weak areas, or private observations..."
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent p-3 text-sm"
-              />
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setNoteModalOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={savingNote}
-                  onClick={handleSavePrivateNote}
-                  className="px-4 py-2 rounded-xl bg-[#8A1F31] text-white text-xs font-bold"
-                >
-                  {savingNote ? 'Saving...' : 'Save private note'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  // ==========================================
-  // Main Table View (Teacher "My Students" & Owner All Students Monitor)
-  // ==========================================
-
-  return (
-    <div
-      id={
-        isOwnerOrAdmin
-          ? 'admin-student-activity-monitor'
-          : 'teacher-my-students-monitor'
-      }
-      className="space-y-6"
-    >
-      {/* Top Header Banner */}
-      <div className="rounded-2xl border border-[#8A1F31]/15 bg-[#FFF2EC] dark:bg-slate-900 dark:border-slate-800 p-6 shadow-sm">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-[#8A1F31] text-white text-xs font-bold uppercase tracking-wider">
-              <Activity className="w-3.5 h-3.5 text-[#FFD23F]" />
-              <span>
-                {isOwnerOrAdmin
-                  ? isMy
-                    ? 'ကျောင်းတစ်ခုလုံး၏ ကျောင်းသား လှုပ်ရှားမှု (LIVE)'
-                    : 'SCHOOL-WIDE LIVE STUDENT ACTIVITY MONITOR'
-                  : isMy
-                  ? 'ကျွန်ုပ်၏ ကျောင်းသားများ (LIVE PROGRESS & ACTIVITY)'
-                  : 'MY STUDENTS · LIVE PROGRESS & ACTIVITY'}
-              </span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1B1B1F] dark:text-white mt-2">
-              {isOwnerOrAdmin
-                ? isMy
-                  ? 'ကျောင်းသားများ၏ Online အခြေအနေနှင့် သင်ယူမှု တိုးတက်မှု'
-                  : 'All Students — Live Status & Learning Activity'
-                : isMy
-                ? 'ကျွန်ုပ်၏ အတန်းမှ ကျောင်းသားများ'
-                : 'My Assigned Students — Live Status & Progress'}
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1">
-              {isMy
-                ? `အချိန်များအားလုံးကို သင့်စံတော်ချိန် (${getShortTimeZoneLabel(
-                    viewerTimeZone
-                  )}) ဖြင့် ပြသထားပါသည်။ ကျောင်းသားတစ်ဦးချင်းစီကို နှိပ်၍ အဖြေအသေးစိတ်ကို စစ်ဆေးပါ။`
-                : `All times shown in your time zone (${getShortTimeZoneLabel(
-                    viewerTimeZone
-                  )}). Click any student to inspect live question progress, activity timeline, and every practice attempt.`}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Teacher Alerts Toggle Popover */}
-            <div className="relative">
+            <div className="px-4 py-3 border-t border-[#E8DCDD] dark:border-[#2E272B] flex items-center justify-end gap-2 bg-[#FCF8F7] dark:bg-[#191518]">
               <button
                 type="button"
-                onClick={() => setAlertPopoverOpen((prev) => !prev)}
-                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-[#8A1F31]/25 text-xs font-bold text-[#1B1B1F] dark:text-white hover:bg-slate-50 transition"
+                onClick={() => setAssignModalOpen(false)}
+                className="px-3 py-1.5 rounded-[8px] border border-[#E8DCDD] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-[14px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] cursor-pointer"
               >
-                <Bell className="w-4 h-4 text-[#8A1F31]" />
-                <span>{isMy ? 'သတိပေးချက်များ' : 'Teacher Alerts'}</span>
-                {teacherAlerts.length > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-[#8A1F31] text-white text-[10px] font-extrabold">
-                    {teacherAlerts.length}
-                  </span>
-                )}
+                Cancel
               </button>
-
-              {alertPopoverOpen && (
-                <div className="absolute right-0 mt-2 w-80 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-4 shadow-2xl z-30 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-[#8A1F31] dark:text-amber-300">
-                      {isMy ? 'ဆရာ သတိပေးချက် အပြင်အဆင်' : 'ALERT SETTINGS (ON / OFF)'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setAlertPopoverOpen(false)}
-                      className="text-slate-400 hover:text-slate-600"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                  {(
-                    [
-                      {
-                        key: 'inactive7d',
-                        label: 'Student inactive for 7+ days',
-                      },
-                      {
-                        key: 'lowScore60',
-                        label: 'Practice average below 60%',
-                      },
-                      {
-                        key: 'missed2Classes',
-                        label: 'Missed 2+ classes',
-                      },
-                      {
-                        key: 'newMarking',
-                        label: 'New writing/speaking to mark',
-                      },
-                    ] as { key: keyof TeacherAlertSettings; label: string }[]
-                  ).map((item) => (
-                    <label
-                      key={item.key}
-                      className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                    >
-                      <span>{item.label}</span>
-                      <input
-                        type="checkbox"
-                        checked={alertSettings[item.key]}
-                        onChange={() => handleToggleAlertSetting(item.key)}
-                        className="rounded border-slate-300 text-[#8A1F31]"
-                      />
-                    </label>
-                  ))}
-
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 max-h-48 overflow-y-auto space-y-1.5">
-                    {teacherAlerts.length === 0 ? (
-                      <p className="text-xs text-slate-400">
-                        No active alerts right now.
-                      </p>
-                    ) : (
-                      teacherAlerts.slice(0, 12).map((al) => (
-                        <button
-                          key={al.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedStudentId(al.studentId);
-                            setAlertPopoverOpen(false);
-                          }}
-                          className="w-full text-left p-2 rounded-lg bg-[#FFF2EC]/60 dark:bg-slate-800 hover:bg-[#FFF2EC] text-[11px] font-semibold text-[#1B1B1F] dark:text-slate-200"
-                        >
-                          {al.text}
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#8A1F31] hover:bg-[#701827] text-white text-xs font-bold shadow-sm transition"
-            >
-              <Download className="w-4 h-4" />
-              <span>{isMy ? 'CSV ထုတ်ယူရန်' : 'Export to CSV'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* School Overview KPI Strip (Owner sees all school metrics + per-level & per-class averages; Teachers see their assigned cohort metrics) */}
-        <div className="mt-6 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          <div className="rounded-xl bg-white dark:bg-slate-800 p-3.5 border border-emerald-200 dark:border-emerald-900">
-            <div className="text-[11px] font-bold text-slate-500 uppercase">
-              {isMy ? 'လက်ရှိ Online' : 'Online Now'}
-            </div>
-            <div className="text-2xl font-extrabold text-emerald-700 dark:text-emerald-400 mt-1">
-              🟢 {overviewStats.onlineNow}
-              {overviewStats.idleNow > 0 && (
-                <span className="text-xs font-bold text-amber-600 ml-2">
-                  (🟡 {overviewStats.idleNow} idle)
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-white dark:bg-slate-800 p-3.5 border border-[#8A1F31]/15 dark:border-slate-700">
-            <div className="text-[11px] font-bold text-slate-500 uppercase">
-              {isMy ? 'ယနေ့ / ယခုအပတ် တက်ကြွသူ' : 'Active Today / Week'}
-            </div>
-            <div className="text-2xl font-extrabold text-[#1B1B1F] dark:text-white mt-1">
-              {overviewStats.activeToday}{' '}
-              <span className="text-sm font-bold text-slate-400">
-                / {overviewStats.activeThisWeek} this wk
-              </span>
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-white dark:bg-slate-800 p-3.5 border border-red-200 dark:border-red-900/60">
-            <div className="text-[11px] font-bold text-slate-500 uppercase">
-              {isMy ? '၇ ရက်+ မဝင်ရောက်သူ' : 'Inactive 7+ Days'}
-            </div>
-            <div className="text-2xl font-extrabold text-red-600 dark:text-red-400 mt-1">
-              🔴 {overviewStats.inactive7d}
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-white dark:bg-slate-800 p-3.5 border border-[#8A1F31]/15 dark:border-slate-700">
-            <div className="text-[11px] font-bold text-slate-500 uppercase">
-              {isMy ? 'အမှတ်ခြစ်ရန် ကျန်ရှိမှု' : 'Teacher Marking Backlog'}
-            </div>
-            <div className="text-2xl font-extrabold text-[#8A1F31] dark:text-amber-300 mt-1">
-              {overviewStats.totalMarkingBacklog}
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-white dark:bg-slate-800 p-3.5 border border-[#8A1F31]/15 dark:border-slate-700 col-span-2 sm:col-span-1">
-            <div className="text-[11px] font-bold text-slate-500 uppercase">
-              {isMy ? 'Level အလိုက် ပျမ်းမျှ %' : 'Avg % Per Level'}
-            </div>
-            <div className="flex flex-wrap gap-1.5 mt-1.5">
-              {overviewStats.byLevel.length === 0 ? (
-                <span className="text-xs text-slate-400">—</span>
-              ) : (
-                overviewStats.byLevel.map((lvl) => (
-                  <span
-                    key={lvl.levelId}
-                    className="px-2 py-0.5 rounded bg-[#FFF2EC] dark:bg-slate-700 text-[#8A1F31] dark:text-amber-300 text-[11px] font-extrabold"
-                  >
-                    {lvl.levelId}: {lvl.avgPct !== null ? `${lvl.avgPct}%` : '—'}
-                  </span>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Owner Per-Class Average Strip */}
-        {isOwnerOrAdmin && overviewStats.byClass.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 pt-3 border-t border-[#8A1F31]/10">
-            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-              {isMy ? 'အတန်းအလိုက် ပျမ်းမျှရမှတ်:' : 'Average % per class:'}
-            </span>
-            {overviewStats.byClass.map((c) => (
               <button
-                key={c.classId}
                 type="button"
-                onClick={() =>
-                  setClassFilter(classFilter === c.classId ? 'ALL' : c.classId)
-                }
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition ${
-                  classFilter === c.classId
-                    ? 'bg-[#8A1F31] text-white border-[#8A1F31]'
-                    : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-                }`}
+                disabled={assigningPractice || selectedQuizIdsToAssign.length === 0}
+                onClick={() => void handleSubmitAssignModal()}
+                className="px-4 py-1.5 rounded-[8px] bg-[#8A1F31] hover:bg-[#74192A] text-white text-[14px] font-semibold disabled:opacity-40 cursor-pointer"
               >
-                {c.className} ({c.levelId}):{' '}
-                <span className="font-extrabold">
-                  {c.avgPct !== null ? `${c.avgPct}%` : 'No attempts'}
-                </span>
+                {assigningPractice
+                  ? 'Assigning...'
+                  : `Assign (${selectedQuizIdsToAssign.length})`}
               </button>
-            ))}
+            </div>
           </div>
-        )}
-      </div>
-
-      {/* Filter & Search Bar */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                isMy ? 'ကျောင်းသားအမည်ဖြင့် ရှာရန်...' : 'Search by student name...'
-              }
-              className="pl-9 pr-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold w-56"
-            />
-          </div>
-
-          <select
-            value={classFilter}
-            onChange={(e) => setClassFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold"
-          >
-            <option value="ALL">
-              {isMy ? 'အတန်းအားလုံး' : 'All Assigned Classes'}
-            </option>
-            {visibleClasses.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.levelId})
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={levelFilter}
-            onChange={(e) => setLevelFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-bold"
-          >
-            <option value="ALL">{isMy ? 'Level အားလုံး' : 'All levels'}</option>
-            {levels.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.name}
-              </option>
-            ))}
-          </select>
         </div>
-
-        {/* Quick Flag Filter Buttons */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'ALL', label: isMy ? 'အားလုံး' : 'All' },
-              { id: 'ONLINE', label: '🟢 Online now' },
-              { id: 'INACTIVE_7D', label: '🔴 Inactive 7+ days' },
-              { id: 'LOW_AVG_60', label: '🟠 Avg < 60%' },
-              { id: 'MISSED_2', label: '🟠 2+ missed classes' },
-              { id: 'PENDING_MARKING', label: 'Waiting for marking' },
-            ] as const
-          ).map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setFlagFilter(f.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-                flagFilter === f.id
-                  ? 'bg-[#8A1F31] text-white'
-                  : 'bg-[#FFF2EC]/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-[#FFF2EC]'
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Main Students Activity Table */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 bg-[#FFF2EC]/60 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300">
-                <th className="py-3.5 px-4 font-extrabold">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSort('name')}
-                    className="inline-flex items-center gap-1 hover:text-[#8A1F31]"
-                  >
-                    <span>{isMy ? 'ကျောင်းသား' : 'Student'}</span>
-                    {sortKey === 'name' &&
-                      (sortDir === 'asc' ? (
-                        <ArrowUp className="w-3 h-3" />
-                      ) : (
-                        <ArrowDown className="w-3 h-3" />
-                      ))}
-                  </button>
-                </th>
-                <th className="py-3.5 px-3 font-extrabold">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSort('status')}
-                    className="inline-flex items-center gap-1 hover:text-[#8A1F31]"
-                  >
-                    <span>
-                      {isMy ? 'အခြေအနေ (Status)' : 'Status (Online / Last seen)'}
-                    </span>
-                    {sortKey === 'status' &&
-                      (sortDir === 'asc' ? (
-                        <ArrowUp className="w-3 h-3" />
-                      ) : (
-                        <ArrowDown className="w-3 h-3" />
-                      ))}
-                  </button>
-                </th>
-                <th className="py-3.5 px-3 font-extrabold">
-                  {isMy ? 'လက်ရှိ လုပ်ဆောင်နေမှု' : "What they're doing now"}
-                </th>
-                <th className="py-3.5 px-3 font-extrabold">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSort('weekMinutes')}
-                    className="inline-flex items-center gap-1 hover:text-[#8A1F31]"
-                  >
-                    <span>
-                      {isMy
-                        ? 'ယခုအပတ် (မိနစ် · စုံ · %)'
-                        : 'This week (mins · sets · avg %)'}
-                    </span>
-                    {sortKey === 'weekMinutes' &&
-                      (sortDir === 'asc' ? (
-                        <ArrowUp className="w-3 h-3" />
-                      ) : (
-                        <ArrowDown className="w-3 h-3" />
-                      ))}
-                  </button>
-                </th>
-                <th className="py-3.5 px-3 font-extrabold">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSort('overallAvg')}
-                    className="inline-flex items-center gap-1 hover:text-[#8A1F31]"
-                  >
-                    <span>
-                      {isMy
-                        ? 'စုစုပေါင်း (သင်ခန်းစာ · % · ကျောင်းတက် · ရက်ဆက်)'
-                        : 'Overall (lessons · avg % · att % · streak)'}
-                    </span>
-                    {sortKey === 'overallAvg' &&
-                      (sortDir === 'asc' ? (
-                        <ArrowUp className="w-3 h-3" />
-                      ) : (
-                        <ArrowDown className="w-3 h-3" />
-                      ))}
-                  </button>
-                </th>
-                <th className="py-3.5 px-3 font-extrabold">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSort('pendingCount')}
-                    className="inline-flex items-center gap-1 hover:text-[#8A1F31]"
-                  >
-                    <span>{isMy ? 'စစ်ဆေးရန် / ရက်လွန်' : 'Pending'}</span>
-                    {sortKey === 'pendingCount' &&
-                      (sortDir === 'asc' ? (
-                        <ArrowUp className="w-3 h-3" />
-                      ) : (
-                        <ArrowDown className="w-3 h-3" />
-                      ))}
-                  </button>
-                </th>
-                <th className="py-3.5 px-4 font-extrabold">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleSort('flagsCount')}
-                    className="inline-flex items-center gap-1 hover:text-[#8A1F31]"
-                  >
-                    <span>{isMy ? 'သတိပေးချက် (Flags)' : 'Flags'}</span>
-                    {sortKey === 'flagsCount' &&
-                      (sortDir === 'asc' ? (
-                        <ArrowUp className="w-3 h-3" />
-                      ) : (
-                        <ArrowDown className="w-3 h-3" />
-                      ))}
-                  </button>
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredRows.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={7}
-                    className="py-12 text-center text-sm text-slate-400"
-                  >
-                    {isMy
-                      ? 'သတ်မှတ်ထားသော စစ်ထုတ်မှုနှင့် ကိုက်ညီသည့် ကျောင်းသား မရှိသေးပါ။'
-                      : 'No assigned students match the current filter.'}
-                  </td>
-                </tr>
-              ) : (
-                filteredRows.map((row) => (
-                  <tr
-                    key={row.student.uid}
-                    onClick={() => setSelectedStudentId(row.student.uid)}
-                    className="hover:bg-[#FFF2EC]/40 dark:hover:bg-slate-800/60 cursor-pointer transition"
-                  >
-                    {/* Student Name, Class, Level */}
-                    <td className="py-3.5 px-4">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-xl bg-[#8A1F31] text-white font-extrabold text-xs flex items-center justify-center shrink-0">
-                          {(row.student.displayName || 'S')
-                            .slice(0, 1)
-                            .toUpperCase()}
-                        </div>
-                        <div>
-                          <div className="font-extrabold text-sm text-[#1B1B1F] dark:text-white">
-                            {row.student.displayName}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            <span className="font-bold text-[#8A1F31] dark:text-amber-300">
-                              {row.levelId}
-                            </span>{' '}
-                            · {row.primaryClass?.name || 'Unassigned'} ·{' '}
-                            {getCountryFlag(row.student.country)}
-                          </div>
-                        </div>
-                      </div>
-                    </td>
-
-                    {/* Status (Online / Idle / Last seen) */}
-                    <td className="py-3.5 px-3">
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border whitespace-nowrap ${row.presenceInfo.pillClass}`}
-                      >
-                        {row.displayBadgeText}
-                      </span>
-                    </td>
-
-                    {/* What they're doing now */}
-                    <td className="py-3.5 px-3 max-w-xs">
-                      <div className="font-semibold text-[#1B1B1F] dark:text-slate-200 truncate">
-                        {row.currentActivityText}
-                      </div>
-                      {row.presenceInfo.effectiveStatus !== 'offline' &&
-                        typeof row.presence?.currentScoreSoFar === 'number' && (
-                          <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
-                            Live score so far: {row.presence.currentScoreSoFar}%
-                          </div>
-                        )}
-                    </td>
-
-                    {/* This week: practice minutes, sets done, average % */}
-                    <td className="py-3.5 px-3 whitespace-nowrap">
-                      <div className="font-bold text-[#1B1B1F] dark:text-white">
-                        {row.weekMinutes} min · {row.weekSetsDone} set(s)
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        Avg:{' '}
-                        <span className="font-extrabold text-[#8A1F31] dark:text-amber-300">
-                          {row.weekAvgPct !== null ? `${row.weekAvgPct}%` : '—'}
-                        </span>
-                      </div>
-                    </td>
-
-                    {/* Overall: lessons done of planned, practice average, attendance %, streak */}
-                    <td className="py-3.5 px-3 whitespace-nowrap">
-                      <div className="font-bold text-[#1B1B1F] dark:text-white">
-                        {row.lessonsDoneCount}/{row.plannedLessonsCount} lessons ·{' '}
-                        <span
-                          className={
-                            row.overallAvgPct !== null && row.overallAvgPct < 60
-                              ? 'text-amber-600 font-extrabold'
-                              : 'text-emerald-700 dark:text-emerald-400 font-extrabold'
-                          }
-                        >
-                          {row.overallAvgPct !== null
-                            ? `${row.overallAvgPct}% avg`
-                            : 'No avg'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 flex items-center gap-2">
-                        <span>
-                          Att:{' '}
-                          <strong className="text-slate-700 dark:text-slate-200">
-                            {row.attendancePct !== null
-                              ? `${row.attendancePct}%`
-                              : '—'}
-                          </strong>
-                        </span>
-                        <span>·</span>
-                        <span className="inline-flex items-center gap-0.5 text-amber-600 font-bold">
-                          <Flame className="w-3 h-3" /> {row.streakDays}d streak
-                        </span>
-                      </div>
-                    </td>
-
-                    {/* Pending: writing/speaking waiting for marking, overdue practice */}
-                    <td className="py-3.5 px-3 whitespace-nowrap">
-                      <div className="flex flex-col gap-1">
-                        {row.pendingMarkingCount > 0 ? (
-                          <span className="px-2 py-0.5 rounded bg-[#FFF2EC] text-[#8A1F31] font-extrabold text-[11px]">
-                            {row.pendingMarkingCount} to mark
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">0 to mark</span>
-                        )}
-                        {row.overduePracticeCount > 0 && (
-                          <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 font-bold text-[11px]">
-                            {row.overduePracticeCount} overdue
-                          </span>
-                        )}
-                      </div>
-                    </td>
-
-                    {/* Flags */}
-                    <td className="py-3.5 px-4">
-                      {row.flags.length === 0 ? (
-                        <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                          ✓ On track
-                        </span>
-                      ) : (
-                        <div className="flex flex-wrap gap-1">
-                          {row.flags.map((f) => (
-                            <span
-                              key={f.id}
-                              className={`px-2 py-0.5 rounded text-[11px] font-extrabold whitespace-nowrap border ${
-                                f.color === 'red'
-                                  ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800'
-                                  : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
-                              }`}
-                            >
-                              {f.label}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      )}
     </div>
   );
 };

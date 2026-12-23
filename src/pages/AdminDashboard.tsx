@@ -4196,7 +4196,7 @@ export const AdminDashboard: React.FC = () => {
           onProgressUpdated={(next) => setLocalGuideProgress(next)}
         />
 
-        {activeSpotlight && (
+        {activeSpotlight && (activeTab === 'settings' || activeTab === 'guide') && (
           <SpotlightTooltipBanner
             spotlight={activeSpotlight}
             onBackToGuide={() => {
@@ -4242,6 +4242,8 @@ export const AdminDashboard: React.FC = () => {
             submissions={submissions}
             lessonItems={sortedLessonItems}
             studentMastery={studentMastery}
+            messages={messages}
+            auditLogs={auditLog}
             onOpenMarkingQueue={(studentId, itemId) => {
               setMarkingStudentFilter(studentId || null);
               setMarkingItemFilter(itemId || null);
