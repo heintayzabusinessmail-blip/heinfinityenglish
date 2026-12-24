@@ -42,6 +42,7 @@ import {
   parseCanonicalLessonCode,
 } from '../utils/contentStudio';
 import { sanitizeId } from '../utils/myanmar';
+import { isAutomaticFirestorePaused } from '../utils/firestoreQuotaGuard';
 import { LessonBlockEditor, LessonBlockStudentView } from './LessonBlockEditor';
 
 interface ClassLessonPrepareModalProps {
@@ -228,12 +229,17 @@ export const ClassLessonPrepareModal: React.FC<ClassLessonPrepareModalProps> = (
     };
   }, [cohort.id, lessonCode, masterLesson?.id]);
 
+  const autoSaveFailuresRef = useRef(0);
+  const nextAutoSaveAllowedAtRef = useRef(0);
+
   const handleDraftChange = (updated: ContentLessonDoc) => {
     setUndoStack((prev) => [...prev.slice(-15), draftLesson]);
     // If the user edits while in "Using master" mode, automatically switch to "Customised for this class"
     if (!isCustomised) {
       setIsCustomised(true);
     }
+    autoSaveFailuresRef.current = 0;
+    nextAutoSaveAllowedAtRef.current = 0;
     setDraftLesson(updated);
     setDirty(true);
   };
@@ -242,12 +248,22 @@ export const ClassLessonPrepareModal: React.FC<ClassLessonPrepareModalProps> = (
     if (undoStack.length === 0) return;
     const prev = undoStack[undoStack.length - 1];
     setUndoStack((s) => s.slice(0, -1));
+    autoSaveFailuresRef.current = 0;
+    nextAutoSaveAllowedAtRef.current = 0;
     setDraftLesson(prev);
     setDirty(true);
   };
 
   const performSave = async (isAutoSave = false, notifyStudents = !isAutoSave) => {
     if (saving) return;
+    if (isAutoSave) {
+      if (isAutomaticFirestorePaused()) return;
+      if (autoSaveFailuresRef.current >= 3) return;
+      if (Date.now() < nextAutoSaveAllowedAtRef.current) return;
+    } else {
+      autoSaveFailuresRef.current = 0;
+      nextAutoSaveAllowedAtRef.current = 0;
+    }
     setSaving(true);
     try {
       const curDraft = draftRef.current;
@@ -283,6 +299,8 @@ export const ClassLessonPrepareModal: React.FC<ClassLessonPrepareModalProps> = (
         actor,
       });
 
+      autoSaveFailuresRef.current = 0;
+      nextAutoSaveAllowedAtRef.current = 0;
       setDirty(false);
       const nextMsg = isAutoSave
         ? `Autosaved at ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
@@ -291,19 +309,25 @@ export const ClassLessonPrepareModal: React.FC<ClassLessonPrepareModalProps> = (
       if (!isAutoSave) onToast?.(nextMsg);
       onSaved?.(saved);
     } catch (err) {
+      if (isAutoSave) {
+        autoSaveFailuresRef.current += 1;
+        // Exponential backoff: 45s -> 90s -> 180s, stop after 3 failed autosaves until user edits/clicks Save
+        const waitMs = 45_000 * Math.pow(2, autoSaveFailuresRef.current - 1);
+        nextAutoSaveAllowedAtRef.current = Date.now() + waitMs;
+      }
       setStatusMessage(err instanceof Error ? err.message : 'Failed to save class lesson');
     } finally {
       setSaving(false);
     }
   };
 
-  // B3: Autosave every 10 seconds when dirty
+  // B3: Autosave at most every 45 seconds when dirty (paused on safety brake; max 3 retries on error)
   useEffect(() => {
     const interval = window.setInterval(() => {
-      if (dirtyRef.current) {
+      if (dirtyRef.current && !isAutomaticFirestorePaused() && autoSaveFailuresRef.current < 3) {
         void performSave(true, false);
       }
-    }, 10000);
+    }, 45_000);
     return () => window.clearInterval(interval);
   }, []);
 

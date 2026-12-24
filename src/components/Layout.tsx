@@ -21,7 +21,15 @@ import {
   X,
 } from 'lucide-react';
 import { db, isFirestoreQuotaError } from '../firebase/config';
-import { isQuotaPaused, markQuotaExceeded } from '../utils/firestoreQuotaGuard';
+import {
+  estimateSnapshotReadUnits,
+  getSessionSafetyBrakeInfo,
+  isAutomaticFirestorePaused,
+  markQuotaExceeded,
+  recordSessionReadUnits,
+  setCurrentUsagePageName,
+  subscribeSafetyBrake,
+} from '../utils/firestoreQuotaGuard';
 import { useAuth, PreviewRole } from '../context/AuthContext';
 import { markNotificationRead } from '../services/firestoreService';
 import { AppNotification } from '../types/hq';
@@ -246,10 +254,21 @@ export const Layout: React.FC<{
   const [tzModalOpen, setTzModalOpen] = useState(false);
   const [dismissedBannerId, setDismissedBannerId] = useState<string | null>(null);
   const [liveNotifications, setLiveNotifications] = useState<AppNotification[]>([]);
+  const [safetyBrake, setSafetyBrake] = useState(() => getSessionSafetyBrakeInfo());
   const [pendingSignInRedirect, setPendingSignInRedirect] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   const { t } = useTranslation();
+
+  useEffect(() => {
+    setSafetyBrake(getSessionSafetyBrakeInfo());
+    return subscribeSafetyBrake((info) => setSafetyBrake(info));
+  }, []);
+
+  useEffect(() => {
+    const label = pageHeader?.title || location.pathname || 'App';
+    setCurrentUsagePageName(label);
+  }, [pageHeader?.title, location.pathname]);
 
   const publicNavItems: NavItem[] = [
     { label: t('nav.courses'), to: '/' },
@@ -385,9 +404,12 @@ export const Layout: React.FC<{
   };
 
   // Live Notification Centre listener (strictly scoped to recipientUid == effectiveProfile.uid, bounded to 50)
+  // Unsubscribes immediately if the 10-minute session safety brake trips.
   useEffect(() => {
-    if (!effectiveProfile?.uid || isDemoSandbox || isQuotaPaused()) {
-      setLiveNotifications([]);
+    if (!effectiveProfile?.uid || isDemoSandbox || isAutomaticFirestorePaused() || safetyBrake.tripped) {
+      if (!effectiveProfile?.uid || isDemoSandbox) {
+        setLiveNotifications([]);
+      }
       return;
     }
     const q = query(
@@ -398,6 +420,7 @@ export const Layout: React.FC<{
     const unsub = onSnapshot(
       q,
       (snap) => {
+        recordSessionReadUnits(estimateSnapshotReadUnits(snap), 'notifications:live');
         const list = snap.docs
           .map((d) => d.data() as AppNotification)
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -410,7 +433,7 @@ export const Layout: React.FC<{
       }
     );
     return () => unsub();
-  }, [effectiveProfile?.uid, isDemoSandbox]);
+  }, [effectiveProfile?.uid, isDemoSandbox, safetyBrake.tripped]);
 
   const notifications: AppNotification[] = effectiveProfile
     ? isDemoSandbox
@@ -1182,6 +1205,16 @@ export const Layout: React.FC<{
 
             {/* Mobile topBarExtra (e.g. Owner/Admin Show times in switcher) */}
             {topBarExtra && <div className="lg:hidden">{topBarExtra}</div>}
+
+            {/* Owner-only session safety brake notice (never shown to students or teachers) */}
+            {profile?.role === 'owner' && safetyBrake.tripped && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 px-4 py-3 text-sm font-medium text-amber-950 dark:text-amber-100"
+              >
+                High usage detected on {safetyBrake.pageName}
+              </div>
+            )}
 
             {/* First Sign-In Auto-Detected Time Zone Confirmation Banner */}
             {effectiveProfile && !effectiveProfile.timeZoneConfirmed && (

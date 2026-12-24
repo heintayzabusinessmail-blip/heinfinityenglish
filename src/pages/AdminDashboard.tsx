@@ -65,12 +65,18 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, isFirestoreQuotaError, OperationType } from '../firebase/config';
 import {
+  estimateSnapshotReadUnits,
   getDocsWithCacheFallback,
   getDocWithCacheFallback,
+  isAutomaticFirestorePaused,
   isQuotaPaused,
+  isSessionSafetyBrakeTripped,
   loadScopedQuestionBank,
   markQuotaExceeded,
+  recordSessionReadUnits,
   safeGetCollectionCount,
+  setCurrentUsagePageName,
+  subscribeSafetyBrake,
 } from '../utils/firestoreQuotaGuard';
 import { useAuth } from '../context/AuthContext';
 import { seedDemoDataToFirestore } from '../data/demoData';
@@ -980,6 +986,17 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
+  const [safetyBrakeTripped, setSafetyBrakeTripped] = useState(() => isSessionSafetyBrakeTripped());
+
+  useEffect(() => {
+    setSafetyBrakeTripped(isSessionSafetyBrakeTripped());
+    return subscribeSafetyBrake((info) => setSafetyBrakeTripped(info.tripped));
+  }, []);
+
+  useEffect(() => {
+    setCurrentUsagePageName(`Owner Dashboard · ${activeTab}`);
+  }, [activeTab]);
+
   // Core live Firestore loader for Owner/Admin:
   // Live onSnapshot is reserved ONLY for messages and today's classes (`sessions`).
   // Everything else loads one-time when its tab is opened (25 docs at a time + Load more + server counts).
@@ -1022,12 +1039,15 @@ export const AdminDashboard: React.FC = () => {
     setContentLessons((prev) => mergeById(demoDataRef.current.contentTree || [], prev));
     setQuestionBank((prev) => (prev.length > 0 ? prev : demoDataRef.current.questionBank || []));
 
-    if (!isQuotaPaused()) {
+    if (!isAutomaticFirestorePaused() && !safetyBrakeTripped) {
       // Live listener #1 (allowed): Today's classes & schedule (`sessions`, bounded to 50)
       unsubs.push(
         onSnapshot(
           query(collection(db, 'sessions'), limit(50)),
-          (snap) => setSessions(snap.docs.map((d) => normalizeSession(d.data() as ClassSession))),
+          (snap) => {
+            recordSessionReadUnits(estimateSnapshotReadUnits(snap), 'admin:sessions:live');
+            setSessions(snap.docs.map((d) => normalizeSession(d.data() as ClassSession)));
+          },
           (err) => {
             if (isFirestoreQuotaError(err)) markQuotaExceeded();
             else handleFirestoreError(err, OperationType.LIST, 'sessions');
@@ -1039,12 +1059,14 @@ export const AdminDashboard: React.FC = () => {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'messages'), limit(50)),
-          (snap) =>
+          (snap) => {
+            recordSessionReadUnits(estimateSnapshotReadUnits(snap), 'admin:messages:live');
             setMessages(
               snap.docs
                 .map((d) => d.data() as DirectMessage)
                 .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-            ),
+            );
+          },
           (err) => {
             if (isFirestoreQuotaError(err)) markQuotaExceeded();
             else handleFirestoreError(err, OperationType.LIST, 'messages');
@@ -1130,11 +1152,11 @@ export const AdminDashboard: React.FC = () => {
       cancelled = true;
       unsubs.forEach((u) => u());
     };
-  }, [effectiveProfile?.uid, useLocalDemo, isOwner]);
+  }, [effectiveProfile?.uid, useLocalDemo, isOwner, safetyBrakeTripped]);
 
   // Tab-gated one-time Firestore loader for Owner/Admin (25 docs at a time per list; zero background listeners!)
   useEffect(() => {
-    if (!effectiveProfile?.uid || useLocalDemo) return;
+    if (!effectiveProfile?.uid || useLocalDemo || isAutomaticFirestorePaused()) return;
     let cancelled = false;
     const loaded = loadedAdminGroupsRef.current;
 
@@ -1178,11 +1200,13 @@ export const AdminDashboard: React.FC = () => {
         !loaded.has('monitor_results')
       ) {
         loaded.add('monitor_results');
+        const needQuizzes = !loaded.has('col_quizzes');
+        if (needQuizzes) loaded.add('col_quizzes');
         const [masteryRaw, attRaw, upRaw, quizzesRaw] = await Promise.all([
           safeDocs<StudentMasteryDoc>('studentMastery', 25),
           safeDocs<AttendanceRecord>('attendance', 50),
           safeDocs<UnitProgress>('unitProgress', 50),
-          safeDocs<Quiz>('quizzes', 50),
+          needQuizzes ? safeDocs<Quiz>('quizzes', 50) : Promise.resolve(null),
         ]);
         if (!cancelled) {
           if (masteryRaw) setStudentMastery(masteryRaw);
@@ -1222,6 +1246,10 @@ export const AdminDashboard: React.FC = () => {
       if (activeTab === 'content' && !loaded.has('content_studio')) {
         loaded.add('content_studio');
         const scopedLevel = levelFilter === 'ALL' ? 'B2' : levelFilter;
+        const needRubricLib = !loaded.has('col_rubricLibrary');
+        const needVersionHistory = !loaded.has('col_versionHistory');
+        if (needRubricLib) loaded.add('col_rubricLibrary');
+        if (needVersionHistory) loaded.add('col_versionHistory');
         const [
           ltRaw,
           assessRaw,
@@ -1239,8 +1267,8 @@ export const AdminDashboard: React.FC = () => {
           safeDocs<ImportJobDoc>('importJobs', 25),
           safeDocs<ContentApprovalDoc>('approvals', 25),
           safeDocs<QuestionBankItem>('questionDrafts', 25),
-          safeDocs<ReusableRubric>('rubricLibrary', 25),
-          safeDocs<VersionSnapshot>('versionHistory', 25),
+          needRubricLib ? safeDocs<ReusableRubric>('rubricLibrary', 25) : Promise.resolve(null),
+          needVersionHistory ? safeDocs<VersionSnapshot>('versionHistory', 25) : Promise.resolve(null),
           loadScopedQuestionBank({ levelId: scopedLevel, pageSize: 25 }),
         ]);
         if (!cancelled) {
@@ -1267,9 +1295,11 @@ export const AdminDashboard: React.FC = () => {
         !loaded.has('homework_records')
       ) {
         loaded.add('homework_records');
+        const needCommentBank = !loaded.has('col_commentBank');
+        if (needCommentBank) loaded.add('col_commentBank');
         const [hwRaw, cbRaw] = await Promise.all([
           safeDocs<HomeworkAssignment>('homework', 25),
-          safeDocs<CommentBankItem>('commentBank', 25),
+          needCommentBank ? safeDocs<CommentBankItem>('commentBank', 25) : Promise.resolve(null),
         ]);
         if (!cancelled) {
           if (hwRaw) setHomeworkList(hwRaw);
@@ -1277,17 +1307,23 @@ export const AdminDashboard: React.FC = () => {
         }
       }
 
-      // 5. Assessment (grades, rubrics, reportCards, certificates, commentBank)
+      // 5. Assessment (grades, rubrics, reportCards, certificates — deduplicated against other tabs!)
       if (activeTab === 'assessment' && !loaded.has('assessment_records')) {
         loaded.add('assessment_records');
+        const needCommentBank = !loaded.has('col_commentBank');
+        const needRubricLib = !loaded.has('col_rubricLibrary');
+        const needQuizzes = !loaded.has('col_quizzes');
+        if (needCommentBank) loaded.add('col_commentBank');
+        if (needRubricLib) loaded.add('col_rubricLibrary');
+        if (needQuizzes) loaded.add('col_quizzes');
         const [gRaw, rubRaw, rcRaw, certRaw, cbRaw, rlRaw, quizzesRaw] = await Promise.all([
           safeDocs<Grade>('grades', 25),
           safeDocs<RubricConfig>('rubrics', 25),
           safeDocs<ReportCard>('reportCards', 25),
           safeDocs<Certificate>('certificates', 25),
-          safeDocs<CommentBankItem>('commentBank', 25),
-          safeDocs<ReusableRubric>('rubricLibrary', 25),
-          safeDocs<Quiz>('quizzes', 50),
+          needCommentBank ? safeDocs<CommentBankItem>('commentBank', 25) : Promise.resolve(null),
+          needRubricLib ? safeDocs<ReusableRubric>('rubricLibrary', 25) : Promise.resolve(null),
+          needQuizzes ? safeDocs<Quiz>('quizzes', 50) : Promise.resolve(null),
         ]);
         if (!cancelled) {
           if (gRaw) setGrades(gRaw);
@@ -1358,9 +1394,11 @@ export const AdminDashboard: React.FC = () => {
       // 9. Users & Roles
       if (activeTab === 'users' && !loaded.has('users_roles')) {
         loaded.add('users_roles');
+        const needDelReq = !loaded.has('col_deletionRequests');
+        if (needDelReq) loaded.add('col_deletionRequests');
         const [rolesRaw, delRaw] = await Promise.all([
           isOwner ? safeDocs<RoleInvite>('roles', 25) : Promise.resolve(null),
-          safeDocs<DeletionRequest>('deletionRequests', 25),
+          needDelReq ? safeDocs<DeletionRequest>('deletionRequests', 25) : Promise.resolve(null),
         ]);
         if (!cancelled) {
           if (rolesRaw) setRoleInvites(rolesRaw);
@@ -1368,15 +1406,19 @@ export const AdminDashboard: React.FC = () => {
         }
       }
 
-      // 10. Security, Audit Log & Trash (paginated 25 at a time)
+      // 10. Security, Audit Log & Trash (paginated 25 at a time; deduplicated)
       if (['security', 'settings'].includes(activeTab) && !loaded.has('security_records')) {
         loaded.add('security_records');
+        const needDelReq = !loaded.has('col_deletionRequests');
+        const needVersionHistory = !loaded.has('col_versionHistory');
+        if (needDelReq) loaded.add('col_deletionRequests');
+        if (needVersionHistory) loaded.add('col_versionHistory');
         try {
           const [auditSnap, trashRaw, delRaw, vhRaw] = await Promise.all([
-            getDocs(query(collection(db, 'auditLog'), limit(25))).catch(() => null),
+            getDocsWithCacheFallback(query(collection(db, 'auditLog'), limit(25))),
             safeDocs<TrashItem>('trash', 25),
-            safeDocs<DeletionRequest>('deletionRequests', 25),
-            safeDocs<VersionSnapshot>('versionHistory', 25),
+            needDelReq ? safeDocs<DeletionRequest>('deletionRequests', 25) : Promise.resolve(null),
+            needVersionHistory ? safeDocs<VersionSnapshot>('versionHistory', 25) : Promise.resolve(null),
           ]);
           if (!cancelled) {
             if (auditSnap) {

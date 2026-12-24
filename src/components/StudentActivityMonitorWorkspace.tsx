@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   collection,
   DocumentData,
-  getDocs,
   limit,
   orderBy,
   query,
@@ -22,7 +21,7 @@ import {
 import { db, isFirestoreQuotaError } from '../firebase/config';
 import {
   getDocsWithCacheFallback,
-  isQuotaPaused,
+  isAutomaticFirestorePaused,
   markQuotaExceeded,
 } from '../utils/firestoreQuotaGuard';
 import {
@@ -331,7 +330,7 @@ export function useStudentActivityTracker({
       const ctx = latestCtxRef.current;
       if (!enabled || !ctx.student?.uid || ctx.student.uid.startsWith('demo_')) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      if (isQuotaPaused()) return;
+      if (isAutomaticFirestorePaused()) return;
 
       const now = Date.now();
       if (lastSentAtRef.current > 0 && now - lastSentAtRef.current < PRESENCE_MIN_INTERVAL_MS) {
@@ -400,7 +399,7 @@ export function useStudentActivityTracker({
     ) => {
       const ctx = latestCtxRef.current;
       if (!enabled || !ctx.student?.uid || ctx.student.uid.startsWith('demo_')) return;
-      if (isQuotaPaused()) return;
+      if (isAutomaticFirestorePaused()) return;
       lastInteractionRef.current = Date.now();
       try {
         await logStudentActivityEvent({
@@ -1036,7 +1035,7 @@ export const StudentActivityMonitorWorkspace: React.FC<
     async (studentId: string, mode: 'initial' | 'more') => {
       if (!studentId || !viewerUid || viewerUid.startsWith('demo_')) return;
       if (!isOwnerOrAdmin && !visibleStudentIdSet.has(studentId)) return;
-      if (isQuotaPaused()) return;
+      if (isAutomaticFirestorePaused()) return;
 
       const current = activityPagesRef.current[studentId];
       if (mode === 'initial' && (current?.initialized || current?.loading)) return;
@@ -1077,7 +1076,25 @@ export const StudentActivityMonitorWorkspace: React.FC<
         constraints.push(limit(ACTIVITY_LOG_PAGE_SIZE));
 
         const q = query(collection(db, 'activityEvents'), ...constraints);
-        const snap = await getDocs(q);
+        const snap = await getDocsWithCacheFallback(q);
+        if (!snap) {
+          setActivityPagesByStudentId((prev) => {
+            const existing = prev[studentId];
+            return {
+              ...prev,
+              [studentId]: {
+                events: existing?.events || [],
+                lastDoc: existing?.lastDoc || null,
+                hasMore: false,
+                loading: false,
+                loadingMore: false,
+                error: null,
+                initialized: true,
+              },
+            };
+          });
+          return;
+        }
         const pageItems: StudentActivityEvent[] = snap.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<StudentActivityEvent, 'id'>),

@@ -8,12 +8,53 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { auth, db, isFirestoreQuotaError } from '../firebase/config';
-import { isQuotaPaused, markQuotaExceeded } from './firestoreQuotaGuard';
+import {
+  estimateSnapshotReadUnits,
+  isAutomaticFirestorePaused,
+  markQuotaExceeded,
+  recordSessionReadUnits,
+  recordSessionWriteUnits,
+  withExponentialBackoff,
+} from './firestoreQuotaGuard';
 
 export const FIRESTORE_ASSET_URL_PREFIX = 'https://heinfinityenglish.app/firestore-asset/';
 
 // Maximum base64 characters per Firestore chunk document (~450 KB binary, well below Firestore's 1 MiB document limit)
 const CHUNK_BASE64_LENGTH = 600_000;
+export const MAX_VOICE_RECORDING_BYTES = 2 * 1024 * 1024; // 2 MB cap for student/teacher voice recordings
+export const MAX_PAYMENT_SCREENSHOT_BYTES = 3 * 1024 * 1024; // 3 MB input cap (compressed to <= 180 KB JPEG)
+export const MAX_INLINE_IMAGE_BYTES = 1.5 * 1024 * 1024; // 1.5 MB cap for images
+
+export function isBlockedFirestoreMediaFile(file: { name?: string; type?: string }): 'video' | 'pdf_or_slides' | null {
+  const mime = (file.type || '').toLowerCase();
+  const name = (file.name || '').toLowerCase();
+  if (
+    mime.startsWith('video/') ||
+    /\.(mp4|mov|m4v|avi|mkv|wmv|flv)$/i.test(name) ||
+    (name.endsWith('.webm') && mime.startsWith('video/'))
+  ) {
+    return 'video';
+  }
+  if (
+    mime === 'application/pdf' ||
+    mime.includes('presentation') ||
+    mime.includes('powerpoint') ||
+    /\.(pdf|ppt|pptx|key|odp)$/i.test(name)
+  ) {
+    return 'pdf_or_slides';
+  }
+  return null;
+}
+
+export function getBlockedFirestoreFileMessage(kind: 'video' | 'pdf_or_slides' | 'other'): string {
+  if (kind === 'video') {
+    return 'Videos are not stored in the database. Please upload your video to YouTube or Google Drive and paste the link instead.';
+  }
+  if (kind === 'pdf_or_slides') {
+    return 'PDFs and slides are not stored in the database. Please upload them to Google Drive and paste the share link instead.';
+  }
+  return 'Large files are not stored in the database. Please upload to Google Drive and paste the share link instead.';
+}
 const ASSET_IDB_NAME = 'heinfinity_asset_cache_v1';
 const ASSET_IDB_STORE = 'files';
 
@@ -231,8 +272,10 @@ function base64ToUint8Array(base64: string): Uint8Array {
 }
 
 /**
- * Uploads any file (up to 20 MB) directly to Firestore in 600 KB base64 chunks
- * when Firebase Cloud Storage is unavailable or returns `storage/unknown`.
+ * Stores small allowed media (voice recordings up to 2 MB, small images up to 1.5 MB)
+ * in Firestore chunks when Firebase Cloud Storage is unavailable.
+ * New PDFs, slides, videos, and large documents are strictly blocked — use a Google Drive or YouTube link instead.
+ * Existing older uploadedAssets in Firestore remain readable via resolveFirestoreAssetDetailed.
  */
 export async function uploadFileToFirestoreChunks(params: {
   file: File;
@@ -249,6 +292,32 @@ export async function uploadFileToFirestoreChunks(params: {
   storagePath: string;
 }> {
   const { file, lessonId, classId, scope, onProgress } = params;
+  const blockedKind = isBlockedFirestoreMediaFile(file);
+  if (blockedKind) {
+    throw new Error(getBlockedFirestoreFileMessage(blockedKind));
+  }
+
+  const inferredMime = (file.type || inferMimeTypeFromFileName(file.name)).toLowerCase();
+  const isAudio =
+    inferredMime.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|aac|webm)$/i.test(file.name.toLowerCase());
+  const isImage =
+    inferredMime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file.name.toLowerCase());
+
+  if (!isAudio && !isImage) {
+    throw new Error(getBlockedFirestoreFileMessage('other'));
+  }
+
+  if (isAudio && file.size > MAX_VOICE_RECORDING_BYTES) {
+    throw new Error(
+      `Voice recording "${file.name}" is over the 2 MB limit. Please record a shorter clip (up to ~3 minutes) or paste a Google Drive link.`
+    );
+  }
+  if (isImage && file.size > MAX_INLINE_IMAGE_BYTES) {
+    throw new Error(
+      `Image "${file.name}" is over the 1.5 MB limit. Please choose a smaller screenshot or paste a Google Drive link.`
+    );
+  }
+
   onProgress?.(8);
 
   const buffer = await file.arrayBuffer();
@@ -280,6 +349,7 @@ export async function uploadFileToFirestoreChunks(params: {
   };
 
   await setDoc(doc(db, 'uploadedAssets', assetId), metaDoc);
+  recordSessionWriteUnits(1, `uploadedAssets:${scope || 'media'}`);
   onProgress?.(15);
 
   const batchSize = 3;
@@ -296,6 +366,7 @@ export async function uploadFileToFirestoreChunks(params: {
           data: chunkData,
           createdAt: nowIso,
         };
+        recordSessionWriteUnits(Math.max(1, Math.ceil(chunkData.length / 1024)), `uploadedAssetsChunk:${scope || 'media'}`);
         return setDoc(doc(db, 'uploadedAssets', assetId, 'chunks', chunkId), chunkDoc);
       })
     );
@@ -348,11 +419,11 @@ export async function resolveFirestoreAssetDetailed(
     return { status: 'ready', url: cachedOnDevice };
   }
 
-  if (isQuotaPaused()) {
+  if (isAutomaticFirestorePaused()) {
     return {
       status: 'error',
       url: '',
-      error: 'Daily database quota is temporarily full. Please try opening this file again later.',
+      error: 'Automatic file loading is temporarily paused to protect daily usage. Please try again shortly.',
     };
   }
 
@@ -361,9 +432,17 @@ export async function resolveFirestoreAssetDetailed(
 
   const promise = (async (): Promise<ResolvedAssetState> => {
     try {
-      const metaSnap = await getDoc(doc(db, 'uploadedAssets', assetId));
+      const metaSnap = await withExponentialBackoff(
+        () => getDoc(doc(db, 'uploadedAssets', assetId)),
+        { maxRetries: 3, baseDelayMs: 600, context: `uploadedAssets/${assetId}` }
+      );
+      recordSessionReadUnits(1, `uploadedAssets/${assetId}`);
       const meta = metaSnap.exists() ? (metaSnap.data() as UploadedAssetMetaDoc) : null;
-      const chunksSnap = await getDocs(collection(db, 'uploadedAssets', assetId, 'chunks'));
+      const chunksSnap = await withExponentialBackoff(
+        () => getDocs(collection(db, 'uploadedAssets', assetId, 'chunks')),
+        { maxRetries: 3, baseDelayMs: 600, context: `uploadedAssets/${assetId}/chunks` }
+      );
+      recordSessionReadUnits(estimateSnapshotReadUnits(chunksSnap, 25), `uploadedAssets/${assetId}/chunks`);
       if (chunksSnap.empty) {
         console.warn('[FirestoreAssetStorage] Uploaded file chunks not found:', assetId);
         return {

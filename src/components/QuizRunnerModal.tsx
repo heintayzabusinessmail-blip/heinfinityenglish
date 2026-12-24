@@ -235,7 +235,15 @@ const SpeakingRecorderControl: React.FC<{
           return preview;
         });
 
-        // Upload full recording via Firestore chunked storage (supports up to 20 MB / unlimited duration)
+        // Enforce 2 MB cap on voice recordings (at 32 kbps Opus, 2 MB is ~8 minutes of clear speech)
+        if (blob.size > 2 * 1024 * 1024) {
+          setRecError(
+            'This voice recording is larger than 2 MB. Please record a shorter clip or paste a Google Drive / Vocaroo link below.'
+          );
+          return;
+        }
+
+        // Upload recording via Firestore chunked storage (bounded to 2 MB)
         const uid = auth.currentUser?.uid;
         if (uid) {
           setUploading(true);

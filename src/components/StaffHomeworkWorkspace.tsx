@@ -379,6 +379,31 @@ export const StaffHomeworkWorkspace: React.FC<StaffHomeworkWorkspaceProps> = ({
 
   const handleUploadAttachmentFile = async (file: File) => {
     if (!formClassId) return;
+    const mimeLower = (file.type || '').toLowerCase();
+    const nameLower = (file.name || '').toLowerCase();
+    const isAudio = mimeLower.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|webm)$/i.test(nameLower);
+    const isImage = mimeLower.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(nameLower);
+    if (!isAudio && !isImage) {
+      setFormNotice({
+        type: 'err',
+        text: 'For PDFs, slides, documents, or videos, please paste a Google Drive or YouTube link below instead of uploading the file.',
+      });
+      return;
+    }
+    if (isAudio && file.size > 2 * 1024 * 1024) {
+      setFormNotice({
+        type: 'err',
+        text: 'Audio files must be under 2 MB. Please paste a Google Drive link below for larger audio.',
+      });
+      return;
+    }
+    if (isImage && file.size > 1.5 * 1024 * 1024) {
+      setFormNotice({
+        type: 'err',
+        text: 'Images must be under 1.5 MB. Please choose a smaller image or paste a Google Drive link below.',
+      });
+      return;
+    }
     setUploadingAttachment(true);
     setFormNotice(null);
     try {
@@ -618,7 +643,9 @@ export const StaffHomeworkWorkspace: React.FC<StaffHomeworkWorkspaceProps> = ({
                 ? 'audio/mp4'
                 : ''
           : '';
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32000 })
+        : new MediaRecorder(stream);
       chunksRef.current = [];
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
@@ -1012,16 +1039,16 @@ export const StaffHomeworkWorkspace: React.FC<StaffHomeworkWorkspaceProps> = ({
           <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                {t('homework.attachmentsHeading', 'Attached materials (PDF, Slides, Audio, Video, Link)')}
+                {t('homework.attachmentsHeading', 'Attached materials (paste Google Drive or YouTube link below for PDFs, slides & videos)')}
               </span>
               <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-xs font-medium hover:border-[#8A1F31] cursor-pointer">
                 <Upload className="w-3.5 h-3.5 text-[#8A1F31]" />
                 {uploadingAttachment
                   ? t('homework.uploading', 'Uploading...')
-                  : t('homework.uploadMaterialBtn', 'Upload file')}
+                  : t('homework.uploadMaterialBtn', 'Upload photo / audio (max 2 MB)')}
                 <input
                   type="file"
-                  accept="image/*,application/pdf,audio/*,.doc,.docx,.ppt,.pptx"
+                  accept="image/*,audio/*"
                   className="hidden"
                   disabled={uploadingAttachment}
                   onChange={(e) => {

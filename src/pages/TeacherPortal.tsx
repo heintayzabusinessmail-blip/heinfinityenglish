@@ -48,11 +48,17 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, isFirestoreQuotaError, OperationType } from '../firebase/config';
 import {
+  estimateSnapshotReadUnits,
   getDocsWithCacheFallback,
   getDocWithCacheFallback,
+  isAutomaticFirestorePaused,
   isQuotaPaused,
+  isSessionSafetyBrakeTripped,
   loadScopedQuestionBank,
   markQuotaExceeded,
+  recordSessionReadUnits,
+  setCurrentUsagePageName,
+  subscribeSafetyBrake,
 } from '../utils/firestoreQuotaGuard';
 import { useAuth } from '../context/AuthContext';
 import { DEFAULT_PUBLIC_SITE_CONFIG } from '../data/placementBank';
@@ -636,6 +642,17 @@ export const TeacherPortal: React.FC = () => {
     setStudentMastery((dd.studentMastery || []).filter((m) => (m.teacherIds || []).includes(teacherUid)));
   }, [useLocalDemo, teacherUid, effectiveProfile?.uid, demoData]);
 
+  const [safetyBrakeTripped, setSafetyBrakeTripped] = useState(() => isSessionSafetyBrakeTripped());
+
+  useEffect(() => {
+    setSafetyBrakeTripped(isSessionSafetyBrakeTripped());
+    return subscribeSafetyBrake((info) => setSafetyBrakeTripped(info.tripped));
+  }, []);
+
+  useEffect(() => {
+    setCurrentUsagePageName(`Teacher Workspace · ${activeTab}`);
+  }, [activeTab]);
+
   // Core live Firestore loader (stable deps: teacherUid + useLocalDemo only — NEVER restarts on demoData/profile rerenders)
   // Live onSnapshot is reserved ONLY for messages and today's class (`sessions`). Everything else uses one-time tab-gated getDocs.
   useEffect(() => {
@@ -665,12 +682,15 @@ export const TeacherPortal: React.FC = () => {
     setContentLessons((prev) => mergeById(dd.contentTree || [], prev));
     setQuestionBank((prev) => (prev.length > 0 ? prev : dd.questionBank || []));
 
-    if (!isQuotaPaused()) {
+    if (!isAutomaticFirestorePaused() && !safetyBrakeTripped) {
       // Live listener #1 (allowed): Today's class & schedule (`sessions`, bounded to 50)
       unsubs.push(
         onSnapshot(
           query(collection(db, 'sessions'), where('teacherIds', 'array-contains', teacherUid), limit(50)),
-          (snap) => setSessions(snap.docs.map((d) => normalizeSession(d.data() as ClassSession))),
+          (snap) => {
+            recordSessionReadUnits(estimateSnapshotReadUnits(snap), 'teacher:sessions:live');
+            setSessions(snap.docs.map((d) => normalizeSession(d.data() as ClassSession)));
+          },
           (err) => {
             if (isFirestoreQuotaError(err)) markQuotaExceeded();
             else handleFirestoreError(err, OperationType.LIST, 'sessions');
@@ -682,12 +702,14 @@ export const TeacherPortal: React.FC = () => {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'messages'), where('teacherIds', 'array-contains', teacherUid), limit(50)),
-          (snap) =>
+          (snap) => {
+            recordSessionReadUnits(estimateSnapshotReadUnits(snap), 'teacher:messages:live');
             setMessages(
               snap.docs
                 .map((d) => d.data() as DirectMessage)
                 .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-            ),
+            );
+          },
           (err) => {
             if (isFirestoreQuotaError(err)) markQuotaExceeded();
             else handleFirestoreError(err, OperationType.LIST, 'messages');
@@ -740,11 +762,11 @@ export const TeacherPortal: React.FC = () => {
       cancelled = true;
       unsubs.forEach((u) => u());
     };
-  }, [teacherUid, useLocalDemo]);
+  }, [teacherUid, useLocalDemo, safetyBrakeTripped]);
 
   // Tab-gated one-time Firestore loader: loads each group ONCE when the teacher opens that tab (limit 25/50)
   useEffect(() => {
-    if (!teacherUid || useLocalDemo) return;
+    if (!teacherUid || useLocalDemo || isAutomaticFirestorePaused()) return;
     let cancelled = false;
     const loaded = loadedTeacherGroupsRef.current;
     const dd = demoDataRef.current;

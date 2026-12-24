@@ -29,8 +29,10 @@ import {
   registerFirestoreErrorReporter,
 } from '../firebase/config';
 import {
+  estimatePayloadWriteUnits,
   getDocsWithCacheFallback,
   isQuotaPaused,
+  recordSessionWriteUnits,
   registerStudentSaveErrorReporter,
 } from '../utils/firestoreQuotaGuard';
 import {
@@ -41,7 +43,13 @@ import {
   normalizeTimeZone,
   normalizeUtcIsoString,
 } from '../utils/worldTime';
-import { uploadFileToFirestoreChunks } from '../utils/firestoreAssetStorage';
+import {
+  getBlockedFirestoreFileMessage,
+  isBlockedFirestoreMediaFile,
+  MAX_INLINE_IMAGE_BYTES,
+  MAX_VOICE_RECORDING_BYTES,
+  uploadFileToFirestoreChunks,
+} from '../utils/firestoreAssetStorage';
 import {
   buildStudentSessionDoneKey,
   deduplicateClassSessions,
@@ -336,6 +344,7 @@ export async function writeAuditLog(
   };
   try {
     await setDoc(doc(db, 'auditLog', id), entry);
+    recordSessionWriteUnits(estimatePayloadWriteUnits(entry), 'auditLog:create');
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `auditLog/${id}`);
   }
@@ -2637,6 +2646,7 @@ export async function submitQuizAttempt(params: {
   try {
     // Create directly — never call getDoc before creating a new attempt
     await batch.commit();
+    recordSessionWriteUnits(estimatePayloadWriteUnits(cleanAttempt), 'quizAttempts:submit');
     return { attempt };
   } catch (error) {
     const errCode = (error as { code?: string })?.code || '';
@@ -2734,6 +2744,7 @@ export async function createSubmission(
   try {
     // Create directly — never call getDoc before creating a new submission
     await setDoc(subRef, cleanPayload);
+    recordSessionWriteUnits(estimatePayloadWriteUnits(cleanPayload), 'submissions:create');
     return payload;
   } catch (error) {
     const errCode = (error as { code?: string })?.code || '';
@@ -9269,6 +9280,7 @@ export async function updateStudentPresence(input: {
       ...base,
       lastActiveAt: serverTimestamp(),
     });
+    recordSessionWriteUnits(estimatePayloadWriteUnits(base), 'presence:heartbeat');
   } catch {
     // Non-blocking background presence heartbeat
   }
@@ -9320,6 +9332,7 @@ export async function logStudentActivityEvent(input: {
       ...base,
       createdAt: serverTimestamp(),
     });
+    recordSessionWriteUnits(estimatePayloadWriteUnits(base), `activityEvents:${input.type}`);
   } catch {
     // Non-blocking background activity logger
   }
@@ -9565,6 +9578,13 @@ export async function saveClassLesson(params: {
 
   try {
     await batch.commit();
+    const extraNotifs = shouldNotify ? Math.min(50, cohort.studentIds.length) : 0;
+    const writeUnits =
+      estimatePayloadWriteUnits(payload) +
+      (recordVersion ? estimatePayloadWriteUnits(payload) : 0) +
+      extraNotifs +
+      (teacherNotesText !== undefined || teacherNoteBlocksText ? 2 : 0);
+    recordSessionWriteUnits(writeUnits, 'classLessons:save');
     return payload;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `classLessons/${cleanId}`);
@@ -10026,6 +10046,27 @@ export async function uploadHomeworkFile(params: {
   visibleFromMs?: number | null;
   assignedStudentIds?: string[];
 }): Promise<{ url: string; fileName: string; mimeType: string }> {
+  // Never store new PDFs, slides, or videos in Firestore; ask for a Google Drive or YouTube link instead.
+  const blockedKind = isBlockedFirestoreMediaFile(params.file);
+  if (blockedKind) {
+    throw new Error(getBlockedFirestoreFileMessage(blockedKind));
+  }
+  const mimeLower = (params.file.type || '').toLowerCase();
+  const nameLower = (params.file.name || '').toLowerCase();
+  const isAudio = mimeLower.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|webm)$/i.test(nameLower);
+  const isImage = mimeLower.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(nameLower);
+  if (isAudio && params.file.size > MAX_VOICE_RECORDING_BYTES) {
+    throw new Error('Voice recordings must be under 2 MB. Please record a shorter clip or paste a Google Drive link.');
+  }
+  if (isImage && params.file.size > MAX_INLINE_IMAGE_BYTES) {
+    throw new Error('Images must be under 1.5 MB. Please choose a smaller photo or paste a Google Drive link.');
+  }
+  if (!isAudio && !isImage) {
+    throw new Error(
+      'Please paste a Google Drive or YouTube link for documents and slides. Direct upload supports voice recordings (max 2 MB) and photos (max 1.5 MB).'
+    );
+  }
+
   const cleanClassId = sanitizeId(params.classId);
   const cleanHwId = sanitizeId(params.homeworkId);
   const safeName = params.file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 90);

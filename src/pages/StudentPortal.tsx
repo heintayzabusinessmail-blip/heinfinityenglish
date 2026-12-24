@@ -50,17 +50,23 @@ import {
 import { db, handleFirestoreError, isFirestoreQuotaError, OperationType } from '../firebase/config';
 import {
   enqueueStudentWork,
+  estimateSnapshotReadUnits,
   flushPendingStudentWork,
   getDocsWithCacheFallback,
   getDocWithCacheFallback,
   getPendingStudentWork,
+  isAutomaticFirestorePaused,
   isQuotaPaused,
+  isSessionSafetyBrakeTripped,
   loadScopedQuestionBank,
   logStudentSaveError,
   markQuotaExceeded,
   QUOTA_RETRY_INTERVAL_MS,
   QUOTA_SAVED_ON_DEVICE_MSG,
+  recordSessionReadUnits,
+  setCurrentUsagePageName,
   STUDENT_SAVE_ERROR_MSG,
+  subscribeSafetyBrake,
 } from '../utils/firestoreQuotaGuard';
 import { useAuth } from '../context/AuthContext';
 import { DEFAULT_PUBLIC_SITE_CONFIG } from '../data/placementBank';
@@ -766,11 +772,27 @@ export const StudentPortal: React.FC = () => {
     );
   }, [useLocalDemo, effectiveProfile?.uid, targetStudentId, demoData]);
 
-  // Core live Firestore loader (stable deps: uid + role only — NEVER restarts on demoData/profile rerenders)
-  // Live onSnapshot is reserved ONLY for messages (+ sessions below). Everything else uses one-time getDocs/getDoc.
+  const [coreLoaded, setCoreLoaded] = useState(false);
+  const [safetyBrakeTripped, setSafetyBrakeTripped] = useState(() => isSessionSafetyBrakeTripped());
+
   useEffect(() => {
-    if (!effectiveProfile?.uid || useLocalDemo) return;
+    setSafetyBrakeTripped(isSessionSafetyBrakeTripped());
+    return subscribeSafetyBrake((info) => setSafetyBrakeTripped(info.tripped));
+  }, []);
+
+  useEffect(() => {
+    setCurrentUsagePageName(`Student Portal · ${activeTab}`);
+  }, [activeTab]);
+
+  // Core live Firestore loader (stable deps: uid + role only — NEVER restarts on demoData/profile rerenders)
+  // Live onSnapshot is reserved ONLY for messages (+ 1 sessions listener below). Everything else uses one-time getDocs/getDoc.
+  useEffect(() => {
+    if (!effectiveProfile?.uid || useLocalDemo) {
+      setCoreLoaded(true);
+      return;
+    }
     loadedStudentGroupsRef.current = new Set();
+    setCoreLoaded(false);
 
     let cancelled = false;
     const unsubs: (() => void)[] = [];
@@ -778,10 +800,10 @@ export const StudentPortal: React.FC = () => {
     const uidToMatch = effectiveProfile.uid;
 
     if (isGuardian && targetStudentId) {
-      if (!isQuotaPaused()) {
-        getDoc(doc(db, 'users', targetStudentId))
+      if (!isAutomaticFirestorePaused()) {
+        getDocWithCacheFallback(doc(db, 'users', targetStudentId))
           .then((snap) => {
-            if (!cancelled && snap.exists()) {
+            if (!cancelled && snap && snap.exists()) {
               setLinkedStudent(normalizeUserProfile(snap.data() as UserProfile));
             }
           })
@@ -794,16 +816,18 @@ export const StudentPortal: React.FC = () => {
     }
 
     // Live listener #1 (allowed): Direct messages (bounded to 50)
-    if (!isQuotaPaused()) {
+    if (!isAutomaticFirestorePaused() && !safetyBrakeTripped) {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'messages'), where(fieldFilter, '==', uidToMatch), limit(50)),
-          (snap) =>
+          (snap) => {
+            recordSessionReadUnits(estimateSnapshotReadUnits(snap), 'student:messages:live');
             setMessages(
               snap.docs
                 .map((d) => d.data() as DirectMessage)
                 .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-            ),
+            );
+          },
           (err) => {
             if (isFirestoreQuotaError(err)) markQuotaExceeded();
             else handleFirestoreError(err, OperationType.LIST, 'messages');
@@ -815,54 +839,61 @@ export const StudentPortal: React.FC = () => {
     // One-time core fetches (enrollments, classes, published levels, mastery, cached settings)
     // Falls back to Firestore's on-device cache when quota is paused so the portal still works
     const loadCore = async () => {
-      const safeList = async <T,>(q: ReturnType<typeof query>, mapFn: (d: unknown) => T): Promise<T[] | null> => {
-        const snap = await getDocsWithCacheFallback(q);
-        return snap ? snap.docs.map((d) => mapFn(d.data())) : null;
-      };
+      try {
+        const safeList = async <T,>(
+          q: ReturnType<typeof query>,
+          mapFn: (d: unknown) => T
+        ): Promise<T[] | null> => {
+          const snap = await getDocsWithCacheFallback(q);
+          return snap ? snap.docs.map((d) => mapFn(d.data())) : null;
+        };
 
-      const [enrList, clsList, lvlList, masterySnap, genSnap, pubSnap] = await Promise.all([
-        safeList(
-          query(collection(db, 'enrollments'), where(fieldFilter, '==', uidToMatch), limit(25)),
-          (d) => normalizeEnrollment(d as Enrollment)
-        ),
-        safeList(
-          query(
-            collection(db, 'classes'),
-            where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch),
-            limit(25)
+        const [enrList, clsList, lvlList, masterySnap, genSnap, pubSnap] = await Promise.all([
+          safeList(
+            query(collection(db, 'enrollments'), where(fieldFilter, '==', uidToMatch), limit(25)),
+            (d) => normalizeEnrollment(d as Enrollment)
           ),
-          (d) => normalizeClassCohort(d as ClassCohort)
-        ),
-        safeList(
-          query(collection(db, 'levels'), where('published', '==', true), limit(25)),
-          (d) => d as Level
-        ),
-        targetStudentId
-          ? getDocWithCacheFallback(doc(db, 'studentMastery', targetStudentId))
-          : Promise.resolve(null),
-        getDocWithCacheFallback(doc(db, 'settings', 'general')),
-        getDocWithCacheFallback(doc(db, 'settings', 'public')),
-      ]);
+          safeList(
+            query(
+              collection(db, 'classes'),
+              where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch),
+              limit(25)
+            ),
+            (d) => normalizeClassCohort(d as ClassCohort)
+          ),
+          safeList(
+            query(collection(db, 'levels'), where('published', '==', true), limit(25)),
+            (d) => d as Level
+          ),
+          targetStudentId
+            ? getDocWithCacheFallback(doc(db, 'studentMastery', targetStudentId))
+            : Promise.resolve(null),
+          getDocWithCacheFallback(doc(db, 'settings', 'general')),
+          getDocWithCacheFallback(doc(db, 'settings', 'public')),
+        ]);
 
-      if (cancelled) return;
-      if (enrList) setEnrollments(enrList);
-      if (clsList) setClasses(clsList);
-      if (lvlList) setLevels(lvlList.sort((a, b) => a.order - b.order));
-      if (masterySnap && masterySnap.exists()) {
-        setStudentMasteryDoc(masterySnap.data() as StudentMasteryDoc);
-      }
-      if (genSnap && genSnap.exists()) {
-        const gen = genSnap.data() as GeneralSettings;
-        setGeneralSettings(gen);
-        if (gen.allowedPracticeDomains?.length) {
-          setAllowedDomains(gen.allowedPracticeDomains);
+        if (cancelled) return;
+        if (enrList) setEnrollments(enrList);
+        if (clsList) setClasses(clsList);
+        if (lvlList) setLevels(lvlList.sort((a, b) => a.order - b.order));
+        if (masterySnap && masterySnap.exists()) {
+          setStudentMasteryDoc(masterySnap.data() as StudentMasteryDoc);
         }
-      }
-      if (pubSnap && pubSnap.exists()) {
-        setPublicSiteConfig({
-          ...DEFAULT_PUBLIC_SITE_CONFIG,
-          ...(pubSnap.data() as Partial<PublicSiteConfig>),
-        });
+        if (genSnap && genSnap.exists()) {
+          const gen = genSnap.data() as GeneralSettings;
+          setGeneralSettings(gen);
+          if (gen.allowedPracticeDomains?.length) {
+            setAllowedDomains(gen.allowedPracticeDomains);
+          }
+        }
+        if (pubSnap && pubSnap.exists()) {
+          setPublicSiteConfig({
+            ...DEFAULT_PUBLIC_SITE_CONFIG,
+            ...(pubSnap.data() as Partial<PublicSiteConfig>),
+          });
+        }
+      } finally {
+        if (!cancelled) setCoreLoaded(true);
       }
     };
 
@@ -872,7 +903,7 @@ export const StudentPortal: React.FC = () => {
       cancelled = true;
       unsubs.forEach((u) => u());
     };
-  }, [effectiveProfile?.uid, isGuardian, targetStudentId, useLocalDemo]);
+  }, [effectiveProfile?.uid, isGuardian, targetStudentId, useLocalDemo, safetyBrakeTripped]);
 
   // Tab-gated one-time Firestore loader: loads each secondary collection ONLY when its tab is opened (limit 25/50)
   // Uses cache fallback when quota is paused so tabs still show cached records
@@ -954,7 +985,7 @@ export const StudentPortal: React.FC = () => {
           safeDocs<StoreCredit>(
             query(collection(db, 'credits'), where(fieldFilter, '==', uidToMatch), limit(25))
           ),
-          getDoc(doc(db, 'settings', 'finance')).catch(() => null),
+          getDocWithCacheFallback(doc(db, 'settings', 'finance')),
         ]);
         if (!cancelled) {
           if (invData) setInvoices(invData);
@@ -1202,15 +1233,22 @@ export const StudentPortal: React.FC = () => {
       }
     }
 
-    // 3. If student has 0 enrollments and 0 classes after 1.2s, check active classes and auto-link
-    if (enrollments.length === 0 && classes.length === 0 && !selfHealAttemptedRef.current) {
+    // 3. If student has 0 enrollments and 0 classes AFTER core finishes loading, check active classes once
+    if (
+      coreLoaded &&
+      enrollments.length === 0 &&
+      classes.length === 0 &&
+      !selfHealAttemptedRef.current &&
+      !isAutomaticFirestorePaused()
+    ) {
       const timer = setTimeout(async () => {
-        if (selfHealAttemptedRef.current) return;
+        if (selfHealAttemptedRef.current || isAutomaticFirestorePaused()) return;
         selfHealAttemptedRef.current = true;
         try {
-          const activeClsSnap = await getDocs(
-            query(collection(db, 'classes'), where('joinCodeActive', '==', true))
+          const activeClsSnap = await getDocsWithCacheFallback(
+            query(collection(db, 'classes'), where('joinCodeActive', '==', true), limit(25))
           );
+          if (!activeClsSnap) return;
           const activeClasses = activeClsSnap.docs
             .map((d) => normalizeClassCohort(d.data() as ClassCohort))
             .filter((c) => c.status === 'Active');
@@ -1248,63 +1286,79 @@ export const StudentPortal: React.FC = () => {
       }, 1200);
       return () => clearTimeout(timer);
     }
-  }, [useLocalDemo, isGuardian, effectiveProfile, enrollments, classes, myLevelIds]);
+  }, [useLocalDemo, isGuardian, effectiveProfile, enrollments, classes, myLevelIds, coreLoaded]);
 
-  // Live listener #2 (allowed): Today's class & schedule (`sessions` collection, bounded to 50)
+  // Live listener #2 (allowed): Today's class & schedule (`sessions` collection, strictly 1 listener, bounded to 50)
+  // Never restarts when enrolledClassIds updates, and unsubscribes immediately if the safety brake trips.
   useEffect(() => {
-    if (useLocalDemo || !effectiveProfile?.uid || isQuotaPaused()) return;
-    const uidToMatch = effectiveProfile.uid;
-    const unsubs: (() => void)[] = [];
-
-    let sessionsByUser: ClassSession[] = [];
-    let sessionsByClass: ClassSession[] = [];
-    const syncSessions = () => {
-      const byId = new Map<string, ClassSession>();
-      for (const s of sessionsByUser) byId.set(s.id, s);
-      for (const s of sessionsByClass) byId.set(s.id, s);
-      setSessions(Array.from(byId.values()));
-    };
-
-    unsubs.push(
-      onSnapshot(
-        query(
-          collection(db, 'sessions'),
-          where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch),
-          limit(50)
-        ),
-        (snap) => {
-          sessionsByUser = snap.docs.map((d) => normalizeSession(d.data() as ClassSession));
-          syncSessions();
-        },
-        (err) => {
-          if (isFirestoreQuotaError(err)) markQuotaExceeded();
-        }
-      )
-    );
-
-    const classSlice = enrolledClassIds.slice(0, 10);
-    if (classSlice.length > 0 && !isGuardian) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'sessions'), where('classId', 'in', classSlice), limit(50)),
-          (snap) => {
-            sessionsByClass = snap.docs.map((d) => normalizeSession(d.data() as ClassSession));
-            syncSessions();
-          },
-          (err) => {
-            if (isFirestoreQuotaError(err)) markQuotaExceeded();
-          }
-        )
-      );
+    if (useLocalDemo || !effectiveProfile?.uid || isAutomaticFirestorePaused() || safetyBrakeTripped) {
+      return;
     }
+    const uidToMatch = effectiveProfile.uid;
+    const unsub = onSnapshot(
+      query(
+        collection(db, 'sessions'),
+        where(isGuardian ? 'guardianIds' : 'studentIds', 'array-contains', uidToMatch),
+        limit(50)
+      ),
+      (snap) => {
+        recordSessionReadUnits(estimateSnapshotReadUnits(snap), 'student:sessions:live');
+        const byUser = snap.docs.map((d) => normalizeSession(d.data() as ClassSession));
+        setSessions((prev) => {
+          const byId = new Map<string, ClassSession>();
+          for (const s of prev) byId.set(s.id, s);
+          for (const s of byUser) byId.set(s.id, s);
+          return Array.from(byId.values());
+        });
+      },
+      (err) => {
+        if (isFirestoreQuotaError(err)) markQuotaExceeded();
+      }
+    );
+    return () => unsub();
+  }, [useLocalDemo, effectiveProfile?.uid, isGuardian, safetyBrakeTripped]);
 
-    return () => unsubs.forEach((u) => u());
-  }, [useLocalDemo, effectiveProfile?.uid, isGuardian, enrolledClassIds.join(',')]);
+  // One-time class-scoped session backfill (no 2nd live listener!) so class sessions are always shown
+  useEffect(() => {
+    if (
+      useLocalDemo ||
+      !coreLoaded ||
+      !effectiveProfile?.uid ||
+      isGuardian ||
+      isAutomaticFirestorePaused()
+    ) {
+      return;
+    }
+    const classSlice = enrolledClassIds.slice(0, 10);
+    if (classSlice.length === 0) return;
+    const cacheKey = `class_sessions_${classSlice.join(',')}`;
+    if (loadedStudentGroupsRef.current.has(cacheKey)) return;
+    loadedStudentGroupsRef.current.add(cacheKey);
+    let cancelled = false;
+
+    void getDocsWithCacheFallback(
+      query(collection(db, 'sessions'), where('classId', 'in', classSlice), limit(50))
+    ).then((snap) => {
+      if (cancelled || !snap) return;
+      const byClass = snap.docs.map((d) => normalizeSession(d.data() as ClassSession));
+      setSessions((prev) => {
+        const byId = new Map<string, ClassSession>();
+        for (const s of prev) byId.set(s.id, s);
+        for (const s of byClass) byId.set(s.id, s);
+        return Array.from(byId.values());
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [useLocalDemo, coreLoaded, effectiveProfile?.uid, isGuardian, enrolledClassIds.join(',')]);
 
   // Tab-gated one-time curriculum, classLessons, quizzes & homework loader
-  // Zero live listeners here and ZERO full questionBank fetch (questionBank loads per-lesson/unit on demand with device cache!)
+  // Waits for coreLoaded (no double load on mount!), collapses level aliases into single `in` queries,
+  // routes through getDocsWithCacheFallback, and NEVER loads the full questionBank.
   useEffect(() => {
-    if (useLocalDemo || !effectiveProfile?.uid || isQuotaPaused()) return;
+    if (useLocalDemo || !coreLoaded || !effectiveProfile?.uid || isAutomaticFirestorePaused()) return;
     let cancelled = false;
     const uidToMatch = effectiveProfile.uid;
     const classSlice = enrolledClassIds.slice(0, 10);
@@ -1330,13 +1384,8 @@ export const StudentPortal: React.FC = () => {
     const loaded = loadedStudentGroupsRef.current;
 
     const safeDocs = async <T,>(q: ReturnType<typeof query>): Promise<T[]> => {
-      try {
-        const snap = await getDocs(q);
-        return snap.docs.map((d) => d.data() as T);
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) markQuotaExceeded();
-        return [];
-      }
+      const snap = await getDocsWithCacheFallback(q);
+      return snap ? snap.docs.map((d) => d.data() as T) : [];
     };
 
     const run = async () => {
@@ -1353,30 +1402,34 @@ export const StudentPortal: React.FC = () => {
           safeDocs<LessonItem>(
             query(collection(db, 'lessonItems'), where('studentIds', 'array-contains', uidToMatch), limit(50))
           ),
-          ...classSlice.map((cid) =>
-            safeDocs<LessonItem>(
-              query(
-                collection(db, 'lessonItems'),
-                where('classId', '==', cid),
-                where('published', '==', true),
-                limit(50)
-              )
-            )
-          ),
+          ...(classSlice.length > 0
+            ? [
+                safeDocs<LessonItem>(
+                  query(
+                    collection(db, 'lessonItems'),
+                    where('classId', 'in', classSlice),
+                    where('published', '==', true),
+                    limit(50)
+                  )
+                ),
+              ]
+            : []),
         ];
 
         const classLessonQueries = [
           safeDocs<ClassLessonDoc>(
             query(collection(db, 'classLessons'), where('studentIds', 'array-contains', uidToMatch), limit(50))
           ),
-          ...classSlice.map((cid) =>
-            safeDocs<ClassLessonDoc>(
-              query(collection(db, 'classLessons'), where('classId', '==', cid), limit(50))
-            )
-          ),
+          ...(classSlice.length > 0
+            ? [
+                safeDocs<ClassLessonDoc>(
+                  query(collection(db, 'classLessons'), where('classId', 'in', classSlice), limit(50))
+                ),
+              ]
+            : []),
         ];
 
-        const [classLiBatches, classLessonBatches, unitsList, levelLiBatches, studioBatches, assessBatches] =
+        const [classLiBatches, classLessonBatches, unitsList, levelLiList, studioList, assessList] =
           await Promise.all([
             Promise.all(classLiQueries),
             Promise.all(classLessonQueries),
@@ -1385,42 +1438,36 @@ export const StudentPortal: React.FC = () => {
                   query(collection(db, 'units'), where('levelId', 'in', levelSlice), limit(50))
                 )
               : Promise.resolve([]),
-            Promise.all(
-              levelSlice.map((lvl) =>
-                safeDocs<LessonItem>(
+            levelSlice.length > 0
+              ? safeDocs<LessonItem>(
                   query(
                     collection(db, 'lessonItems'),
-                    where('levelId', '==', lvl),
+                    where('levelId', 'in', levelSlice),
                     where('published', '==', true),
                     limit(50)
                   )
                 )
-              )
-            ),
-            Promise.all(
-              levelSlice.map((lvl) =>
-                safeDocs<ContentLessonDoc>(
+              : Promise.resolve([]),
+            levelSlice.length > 0
+              ? safeDocs<ContentLessonDoc>(
                   query(
                     collection(db, 'contentTree'),
-                    where('levelId', '==', lvl),
+                    where('levelId', 'in', levelSlice),
                     where('status', '==', 'published'),
                     limit(50)
                   )
                 )
-              )
-            ),
-            Promise.all(
-              levelSlice.map((lvl) =>
-                safeDocs<StudioAssessment>(
+              : Promise.resolve([]),
+            levelSlice.length > 0
+              ? safeDocs<StudioAssessment>(
                   query(
                     collection(db, 'assessments'),
-                    where('levelId', '==', lvl),
+                    where('levelId', 'in', levelSlice),
                     where('status', '==', 'published'),
                     limit(25)
                   )
                 )
-              )
-            ),
+              : Promise.resolve([]),
           ]);
 
         if (!cancelled) {
@@ -1437,27 +1484,27 @@ export const StudentPortal: React.FC = () => {
           setUnits(unitsList.filter((u) => u.published !== false));
 
           const lliById = new Map<string, LessonItem>();
-          levelLiBatches.flat().forEach((li) => {
+          levelLiList.forEach((li) => {
             if (li.published !== false && li.scope !== 'class') lliById.set(li.id, li);
           });
           setLevelLessonItems(Array.from(lliById.values()));
 
           const studioById = new Map<string, ContentLessonDoc>();
-          studioBatches.flat().forEach((raw) => {
+          studioList.forEach((raw) => {
             const norm = normalizeLessonRecord(raw).item;
             if (norm.status === 'published') studioById.set(norm.id, norm);
           });
           setPublishedStudioLessons(Array.from(studioById.values()));
 
           const assessById = new Map<string, StudioAssessment>();
-          assessBatches.flat().forEach((a) => {
+          assessList.forEach((a) => {
             if (a.status === 'published') assessById.set(a.id, a);
           });
           setPublishedStudioAssessments(Array.from(assessById.values()));
         }
       }
 
-      // 2. Quizzes (only on overview, practice, results, lessons, work)
+      // 2. Quizzes (only on overview, practice, results, lessons, work — single `in` query!)
       const quizzesKey = `quizzes_${scopeSig}`;
       if (
         ['overview', 'practice', 'results', 'lessons', 'work'].includes(activeTab) &&
@@ -1466,21 +1513,17 @@ export const StudentPortal: React.FC = () => {
         !loaded.has(quizzesKey)
       ) {
         loaded.add(quizzesKey);
-        const quizBatches = await Promise.all(
-          levelSlice.map((lvl) =>
-            safeDocs<Quiz>(
-              query(
-                collection(db, 'quizzes'),
-                where('levelId', '==', lvl),
-                where('published', '==', true),
-                limit(50)
-              )
-            )
+        const quizList = await safeDocs<Quiz>(
+          query(
+            collection(db, 'quizzes'),
+            where('levelId', 'in', levelSlice),
+            where('published', '==', true),
+            limit(50)
           )
         );
         if (!cancelled) {
           const qById = new Map<string, Quiz>();
-          quizBatches.flat().forEach((q) => {
+          quizList.forEach((q) => {
             if (q.published !== false && q.status !== 'Draft') qById.set(q.id, q);
           });
           setQuizzes(Array.from(qById.values()));
@@ -1508,17 +1551,17 @@ export const StudentPortal: React.FC = () => {
                 )
               )
             : Promise.resolve([]),
-          ...(!isGuardian
-            ? classSlice.map((cid) =>
+          ...(!isGuardian && classSlice.length > 0
+            ? [
                 safeDocs<HomeworkAssignment>(
                   query(
                     collection(db, 'homework'),
-                    where('classId', '==', cid),
+                    where('classId', 'in', classSlice),
                     where('status', '==', 'published'),
                     limit(25)
                   )
-                )
-              )
+                ),
+              ]
             : []),
         ]);
         if (!cancelled) {
@@ -1538,6 +1581,7 @@ export const StudentPortal: React.FC = () => {
   }, [
     activeTab,
     useLocalDemo,
+    coreLoaded,
     effectiveProfile?.uid,
     isGuardian,
     myLevelIds.join(','),
@@ -1588,10 +1632,11 @@ export const StudentPortal: React.FC = () => {
       return;
     }
 
+    if (isAutomaticFirestorePaused()) return;
     Promise.all(
-      missingIds.map((id) =>
-        getDoc(doc(db, 'quizzes', id))
-          .then((snap) => (snap.exists() ? (snap.data() as Quiz) : null))
+      missingIds.slice(0, 15).map((id) =>
+        getDocWithCacheFallback(doc(db, 'quizzes', id))
+          .then((snap) => (snap && snap.exists() ? (snap.data() as Quiz) : null))
           .catch(() => null)
       )
     ).then((docs) => {
@@ -5799,7 +5844,7 @@ export const StudentPortal: React.FC = () => {
                                       : 'Add my payment screenshot'}
                                     <input
                                       type="file"
-                                      accept="image/*,application/pdf"
+                                      accept="image/*"
                                       className="hidden"
                                       disabled={uploadingExtraProofPayId === inv.id}
                                       onChange={async (e) => {

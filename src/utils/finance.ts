@@ -1,6 +1,6 @@
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { storage } from '../firebase/config';
-import { uploadFileToFirestoreChunks } from './firestoreAssetStorage';
+import { MAX_PAYMENT_SCREENSHOT_BYTES } from './firestoreAssetStorage';
 import {
   Coupon,
   FinanceSettings,
@@ -320,15 +320,6 @@ export function compressImageFileToDataUrl(file: File, maxWidth = 900, quality =
   });
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read file.'));
-    reader.onload = () => resolve(String(reader.result));
-    reader.readAsDataURL(file);
-  });
-}
-
 /**
  * Validates and uploads an image or PDF payment receipt (max 5 MB) to Firebase Storage
  * at payments/{studentId}/{paymentId}/{filename}, returning the download URL.
@@ -354,14 +345,14 @@ export async function uploadPaymentProofFile(
     fileOrObj instanceof File
       ? paymentIdArg || 'payment'
       : fileOrObj.paymentId || fileOrObj.invoiceId || 'payment';
-  const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
+  const MAX_BYTES = MAX_PAYMENT_SCREENSHOT_BYTES; // 3 MB screenshot input limit
   if (file.size > MAX_BYTES) {
-    throw new Error(`File "${file.name}" is larger than 5 MB. Please choose a file under 5 MB.`);
+    throw new Error(`File "${file.name}" is larger than 3 MB. Please choose a smaller screenshot under 3 MB.`);
   }
   const isImage = file.type.startsWith('image/');
   const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
   if (!isImage && !isPdf) {
-    throw new Error(`File "${file.name}" must be an image (JPG, PNG, WEBP) or PDF.`);
+    throw new Error(`File "${file.name}" must be a screenshot image (JPG, PNG, WEBP).`);
   }
 
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'receipt';
@@ -379,20 +370,14 @@ export async function uploadPaymentProofFile(
     const downloadUrl = await getDownloadURL(snapshot.ref);
     return downloadUrl;
   } catch {
-    // Graceful fallback if Firebase Storage bucket rules/CORS are not active in sandbox preview
+    // Graceful fallback if Firebase Storage bucket rules/CORS are not active:
+    // Compress payment screenshots cleanly to <= 180 KB JPEG; never chunk PDFs into Firestore.
     if (isImage) {
-      return compressImageFileToDataUrl(file, 820, 0.65);
+      return compressImageFileToDataUrl(file, 780, 0.6);
     }
-    const pdfDataUrl = await readFileAsDataUrl(file);
-    if (pdfDataUrl.length <= 160000) {
-      return pdfDataUrl;
-    }
-    const uploaded = await uploadFileToFirestoreChunks({
-      file,
-      classId: paymentId,
-      scope: 'payment_proof',
-    });
-    return uploaded.url;
+    throw new Error(
+      'PDF receipts cannot be stored in the database. Please upload a screenshot image (JPG/PNG) or paste a Google Drive link instead.'
+    );
   }
 }
 

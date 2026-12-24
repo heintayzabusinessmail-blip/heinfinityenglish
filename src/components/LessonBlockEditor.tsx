@@ -448,7 +448,19 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
     setUploadErrorMap((prev) => ({ ...prev, [block.id]: '' }));
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
+      const preferredMime =
+        typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+          ? MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+            ? 'audio/webm;codecs=opus'
+            : MediaRecorder.isTypeSupported('audio/webm')
+              ? 'audio/webm'
+              : MediaRecorder.isTypeSupported('audio/mp4')
+                ? 'audio/mp4'
+                : ''
+          : '';
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime, audioBitsPerSecond: 32000 })
+        : new MediaRecorder(stream);
       recordedChunksRef.current = [];
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
@@ -615,7 +627,8 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
   const renderFileAttachmentToolbar = (
     block: LessonBlock,
     acceptMime: string,
-    buttonLabel: string
+    buttonLabel: string,
+    linkOnlyHint?: string
   ) => {
     const isUploading = uploadingBlockId === block.id;
     const progress = uploadProgressMap[block.id] || 0;
@@ -625,22 +638,25 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
       <div className="space-y-1.5 pt-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            {!readOnly && (
-              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] hover:border-[#8A1F31] text-xs font-medium text-[#1F1A1C] dark:text-[#F4EDEF] cursor-pointer transition-colors">
-                <Upload className="w-3.5 h-3.5 text-[#8A1F31]" />
-                <span>{block.fileName ? `Replace file (${buttonLabel})` : buttonLabel}</span>
-                <input
-                  type="file"
-                  accept={acceptMime}
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void handleFileUploadForBlock(block, f);
-                    e.target.value = '';
-                  }}
-                />
-              </label>
-            )}
+            {!readOnly &&
+              (linkOnlyHint ? (
+                <span className="text-xs text-[#6E6468] dark:text-[#A99EA2]">{linkOnlyHint}</span>
+              ) : (
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#151214] hover:border-[#8A1F31] text-xs font-medium text-[#1F1A1C] dark:text-[#F4EDEF] cursor-pointer transition-colors">
+                  <Upload className="w-3.5 h-3.5 text-[#8A1F31]" />
+                  <span>{block.fileName ? `Replace file (${buttonLabel})` : buttonLabel}</span>
+                  <input
+                    type="file"
+                    accept={acceptMime}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleFileUploadForBlock(block, f);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              ))}
 
             {block.fileName && (
               <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#EEF7F1] dark:bg-[#1E633D]/20 text-[#1E633D] dark:text-[#7BE0A8] text-xs">
@@ -1019,22 +1035,24 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
             {block.type === 'slides' &&
               renderFileAttachmentToolbar(
                 block,
-                '.pdf,.pptx,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation',
-                'Upload PDF or PPTX slides (max 20 MB)'
+                '',
+                '',
+                'Paste a Google Drive or Google Slides link above (new slide files are linked, not stored in the database).'
               )}
 
             {(block.type === 'file' || block.type === 'pdf') &&
               renderFileAttachmentToolbar(
                 block,
-                '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,application/pdf,image/*',
-                'Upload PDF, DOCX or Image worksheet (max 20 MB)'
+                '',
+                '',
+                'Paste a Google Drive link above for PDFs or worksheets (existing uploaded files keep working).'
               )}
 
             {block.type === 'image' &&
               renderFileAttachmentToolbar(
                 block,
                 'image/*',
-                'Upload Image (PNG, JPG, WEBP)'
+                'Upload Image (PNG, JPG, WEBP · max 1.5 MB)'
               )}
           </div>
         );
@@ -1078,7 +1096,7 @@ export const LessonBlockEditor: React.FC<LessonBlockEditorProps> = ({
               {renderFileAttachmentToolbar(
                 block,
                 'audio/*,.mp3,.m4a,.wav,.ogg,.webm',
-                'Upload MP3 / M4A (max 20 MB)'
+                'Upload MP3 / M4A (max 2 MB)'
               )}
 
               {!disabled && (

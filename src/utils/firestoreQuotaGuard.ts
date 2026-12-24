@@ -15,7 +15,7 @@ import {
   QuerySnapshot,
   where,
 } from 'firebase/firestore';
-import { db, isFirestoreQuotaError } from '../firebase/config';
+import { db, isFirestorePermissionError, isFirestoreQuotaError } from '../firebase/config';
 import type { QuestionBankItem, QuizAttempt, StudentMasteryDoc, Submission } from '../types/hq';
 
 // Exact user-requested message shown whenever Firestore quota blocks a student save
@@ -25,6 +25,388 @@ export const QUOTA_SAVED_ON_DEVICE_MSG =
 // Exact user-requested message shown to students on ANY save error (never show raw errors, user IDs or emails)
 export const STUDENT_SAVE_ERROR_MSG =
   "We couldn't send your answers yet. They are saved on this device. Please try again in a few minutes.";
+
+// ==========================================
+// Session Usage Counter & Safety Brake (On-Device Only, 0 Firestore Reads/Writes)
+// ==========================================
+
+export const SAFETY_BRAKE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+export const SAFETY_BRAKE_MAX_READS_10M = 3000;
+export const SAFETY_BRAKE_MAX_WRITES_10M = 500;
+
+const SAFETY_EVENTS_SESSION_KEY = 'heinfinity_session_usage_events_v1';
+const SAFETY_TRIPPED_SESSION_KEY = 'heinfinity_session_safety_brake_v1';
+
+interface UsageEventRecord {
+  ts: number;
+  r: number;
+  w: number;
+  src: string;
+}
+
+export interface SessionSafetyBrakeInfo {
+  tripped: boolean;
+  reason: 'reads' | 'writes' | null;
+  readsLast10m: number;
+  writesLast10m: number;
+  pageName: string;
+  trippedAt: number | null;
+  topSources: Array<{ source: string; reads: number; writes: number }>;
+}
+
+type SafetyBrakeListener = (info: SessionSafetyBrakeInfo) => void;
+const safetyBrakeListeners = new Set<SafetyBrakeListener>();
+
+let currentUsagePageName = 'Home';
+let inMemoryEvents: UsageEventRecord[] | null = null;
+let inMemoryTrippedState: {
+  tripped: boolean;
+  reason: 'reads' | 'writes' | null;
+  pageName: string;
+  trippedAt: number | null;
+} | null = null;
+
+function loadUsageEvents(): UsageEventRecord[] {
+  if (inMemoryEvents) return inMemoryEvents;
+  if (typeof window === 'undefined') {
+    inMemoryEvents = [];
+    return inMemoryEvents;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(SAFETY_EVENTS_SESSION_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        inMemoryEvents = parsed.filter(
+          (e) => e && typeof e.ts === 'number' && (typeof e.r === 'number' || typeof e.w === 'number')
+        );
+        return inMemoryEvents;
+      }
+    }
+  } catch {
+    // Safari Private Browsing / restricted storage — fall back to memory only
+  }
+  inMemoryEvents = [];
+  return inMemoryEvents;
+}
+
+function saveUsageEvents(events: UsageEventRecord[]): void {
+  inMemoryEvents = events;
+  if (typeof window === 'undefined') return;
+  try {
+    // Keep at most last 400 entries in sessionStorage to keep serialization tiny
+    const compact = events.length > 400 ? events.slice(-400) : events;
+    window.sessionStorage.setItem(SAFETY_EVENTS_SESSION_KEY, JSON.stringify(compact));
+  } catch {
+    // Ignore storage full / Safari private mode
+  }
+}
+
+function loadTrippedState(): {
+  tripped: boolean;
+  reason: 'reads' | 'writes' | null;
+  pageName: string;
+  trippedAt: number | null;
+} {
+  if (inMemoryTrippedState) return inMemoryTrippedState;
+  const fallback = { tripped: false, reason: null, pageName: currentUsagePageName, trippedAt: null };
+  if (typeof window === 'undefined') {
+    inMemoryTrippedState = fallback;
+    return fallback;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(SAFETY_TRIPPED_SESSION_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.tripped === 'boolean') {
+        inMemoryTrippedState = {
+          tripped: Boolean(parsed.tripped),
+          reason: parsed.reason === 'reads' || parsed.reason === 'writes' ? parsed.reason : null,
+          pageName: typeof parsed.pageName === 'string' && parsed.pageName ? parsed.pageName : currentUsagePageName,
+          trippedAt: typeof parsed.trippedAt === 'number' ? parsed.trippedAt : null,
+        };
+        return inMemoryTrippedState;
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+  inMemoryTrippedState = fallback;
+  return fallback;
+}
+
+function persistTrippedState(next: {
+  tripped: boolean;
+  reason: 'reads' | 'writes' | null;
+  pageName: string;
+  trippedAt: number | null;
+}): void {
+  inMemoryTrippedState = next;
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(SAFETY_TRIPPED_SESSION_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function pruneAndAggregateUsage(now = Date.now()): {
+  events: UsageEventRecord[];
+  readsLast10m: number;
+  writesLast10m: number;
+  topSources: Array<{ source: string; reads: number; writes: number }>;
+} {
+  const cutoff = now - SAFETY_BRAKE_WINDOW_MS;
+  const raw = loadUsageEvents();
+  const events = raw.filter((e) => e.ts >= cutoff);
+  if (events.length !== raw.length) {
+    saveUsageEvents(events);
+  }
+  let readsLast10m = 0;
+  let writesLast10m = 0;
+  const bySrc = new Map<string, { reads: number; writes: number }>();
+  for (const e of events) {
+    readsLast10m += e.r || 0;
+    writesLast10m += e.w || 0;
+    const prev = bySrc.get(e.src) || { reads: 0, writes: 0 };
+    prev.reads += e.r || 0;
+    prev.writes += e.w || 0;
+    bySrc.set(e.src, prev);
+  }
+  const topSources = Array.from(bySrc.entries())
+    .map(([source, v]) => ({ source, reads: v.reads, writes: v.writes }))
+    .sort((a, b) => b.reads + b.writes - (a.reads + a.writes))
+    .slice(0, 8);
+  return { events, readsLast10m, writesLast10m, topSources };
+}
+
+export function setCurrentUsagePageName(pageName: string): void {
+  const clean = (pageName || '').trim();
+  if (clean) {
+    currentUsagePageName = clean;
+  }
+}
+
+export function getSessionSafetyBrakeInfo(): SessionSafetyBrakeInfo {
+  const now = Date.now();
+  const state = loadTrippedState();
+  const { readsLast10m, writesLast10m, topSources } = pruneAndAggregateUsage(now);
+
+  // Auto-reset brake only if 10 full minutes have passed since it tripped AND rolling totals are below limits
+  if (
+    state.tripped &&
+    state.trippedAt &&
+    now - state.trippedAt >= SAFETY_BRAKE_WINDOW_MS &&
+    readsLast10m < SAFETY_BRAKE_MAX_READS_10M &&
+    writesLast10m < SAFETY_BRAKE_MAX_WRITES_10M
+  ) {
+    const cleared = { tripped: false, reason: null, pageName: currentUsagePageName, trippedAt: null };
+    persistTrippedState(cleared);
+    return {
+      tripped: false,
+      reason: null,
+      readsLast10m,
+      writesLast10m,
+      pageName: currentUsagePageName,
+      trippedAt: null,
+      topSources,
+    };
+  }
+
+  return {
+    tripped: state.tripped,
+    reason: state.reason,
+    readsLast10m,
+    writesLast10m,
+    pageName: state.tripped ? state.pageName : currentUsagePageName,
+    trippedAt: state.trippedAt,
+    topSources,
+  };
+}
+
+export function isSessionSafetyBrakeTripped(): boolean {
+  return getSessionSafetyBrakeInfo().tripped;
+}
+
+export function subscribeSafetyBrake(listener: SafetyBrakeListener): () => void {
+  safetyBrakeListeners.add(listener);
+  return () => {
+    safetyBrakeListeners.delete(listener);
+  };
+}
+
+function notifySafetyBrakeListeners(info: SessionSafetyBrakeInfo): void {
+  safetyBrakeListeners.forEach((fn) => {
+    try {
+      fn(info);
+    } catch {
+      // Never break caller
+    }
+  });
+}
+
+function recordSessionUsage(reads: number, writes: number, source: string): void {
+  const safeReads = Math.max(0, Math.round(reads));
+  const safeWrites = Math.max(0, Math.round(writes));
+  if (safeReads === 0 && safeWrites === 0) return;
+
+  const now = Date.now();
+  const { events } = pruneAndAggregateUsage(now);
+  events.push({
+    ts: now,
+    r: safeReads,
+    w: safeWrites,
+    src: (source || currentUsagePageName || 'app').slice(0, 60),
+  });
+  saveUsageEvents(events);
+
+  const agg = pruneAndAggregateUsage(now);
+  const prevState = loadTrippedState();
+
+  const exceededReads = agg.readsLast10m >= SAFETY_BRAKE_MAX_READS_10M;
+  const exceededWrites = agg.writesLast10m >= SAFETY_BRAKE_MAX_WRITES_10M;
+
+  if (!prevState.tripped && (exceededReads || exceededWrites)) {
+    const reason: 'reads' | 'writes' = exceededReads ? 'reads' : 'writes';
+    const nextState = {
+      tripped: true,
+      reason,
+      pageName: currentUsagePageName || 'App',
+      trippedAt: now,
+    };
+    persistTrippedState(nextState);
+    const fullInfo: SessionSafetyBrakeInfo = {
+      ...nextState,
+      readsLast10m: agg.readsLast10m,
+      writesLast10m: agg.writesLast10m,
+      topSources: agg.topSources,
+    };
+    console.warn(`[Heinfinity Safety Brake] High usage detected on ${fullInfo.pageName}`, {
+      reason: fullInfo.reason,
+      readsLast10m: fullInfo.readsLast10m,
+      writesLast10m: fullInfo.writesLast10m,
+      maxReads10m: SAFETY_BRAKE_MAX_READS_10M,
+      maxWrites10m: SAFETY_BRAKE_MAX_WRITES_10M,
+      pageName: fullInfo.pageName,
+      topSources: fullInfo.topSources,
+    });
+    notifySafetyBrakeListeners(fullInfo);
+  }
+}
+
+export function recordSessionReadUnits(units: number, source = 'query'): void {
+  recordSessionUsage(units, 0, source);
+}
+
+export function recordSessionWriteUnits(units: number, source = 'write'): void {
+  recordSessionUsage(0, units, source);
+}
+
+/**
+ * Estimates Firestore Enterprise read units (1 unit per 4 KiB per document, min 1 per doc).
+ * Avoids heavy serialization by sampling/estimating size safely.
+ */
+export function estimateSnapshotReadUnits<T>(snap: QuerySnapshot<T>, defaultUnitsPerDoc = 1): number {
+  if (!snap || snap.empty) return 1;
+  // Ignore reads served purely from local IndexedDB cache
+  if (snap.metadata?.fromCache) return 0;
+  let total = 0;
+  const sampleCount = Math.min(snap.docs.length, 6);
+  let sampleBytes = 0;
+  for (let i = 0; i < sampleCount; i += 1) {
+    try {
+      sampleBytes += JSON.stringify(snap.docs[i].data()).length;
+    } catch {
+      sampleBytes += defaultUnitsPerDoc * 4096;
+    }
+  }
+  const avgUnits =
+    sampleCount > 0
+      ? Math.max(defaultUnitsPerDoc, Math.ceil(sampleBytes / sampleCount / 4096))
+      : defaultUnitsPerDoc;
+  total = Math.max(1, snap.docs.length * avgUnits);
+  return total;
+}
+
+export function estimateDocReadUnits<T>(snap: DocumentSnapshot<T>, defaultUnits = 1): number {
+  if (!snap) return 0;
+  if (snap.metadata?.fromCache) return 0;
+  if (!snap.exists()) return 1;
+  try {
+    const bytes = JSON.stringify(snap.data()).length;
+    return Math.max(defaultUnits, Math.ceil(bytes / 4096));
+  } catch {
+    return defaultUnits;
+  }
+}
+
+export function estimatePayloadWriteUnits(payload: unknown): number {
+  try {
+    const bytes = JSON.stringify(payload).length;
+    return Math.max(1, Math.ceil(bytes / 1024));
+  } catch {
+    return 1;
+  }
+}
+
+/**
+ * Helper for automatic background operations (loading, refreshing, live listeners, online presence).
+ * Returns true if either daily quota is paused OR the 10-minute session safety brake is tripped.
+ * NEVER use this to block explicit student work submissions!
+ */
+export function isAutomaticFirestorePaused(): boolean {
+  return isQuotaPaused() || isSessionSafetyBrakeTripped();
+}
+
+// ==========================================
+// Bounded Retry Helper (Max 3 retries with exponential backoff)
+// ==========================================
+
+export async function withExponentialBackoff<T>(
+  operation: () => Promise<T>,
+  options?: {
+    maxRetries?: number;
+    baseDelayMs?: number;
+    context?: string;
+    retryOnSafetyBrake?: boolean;
+  }
+): Promise<T> {
+  const maxRetries = Math.min(3, Math.max(0, options?.maxRetries ?? 3));
+  const baseDelayMs = Math.max(250, options?.baseDelayMs ?? 800);
+
+  let attempt = 0;
+  let lastError: unknown;
+
+  while (attempt <= maxRetries) {
+    try {
+      return await operation();
+    } catch (err) {
+      lastError = err;
+      // Never retry quota errors or permission denials
+      if (isFirestoreQuotaError(err)) {
+        markQuotaExceeded();
+        throw err;
+      }
+      if (isFirestorePermissionError(err)) {
+        throw err;
+      }
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'invalid-argument' || code === 'not-found' || code === 'failed-precondition') {
+        throw err;
+      }
+      if (!options?.retryOnSafetyBrake && isSessionSafetyBrakeTripped()) {
+        throw err;
+      }
+      if (attempt >= maxRetries) {
+        throw err;
+      }
+      const delay = baseDelayMs * Math.pow(2, attempt); // 800ms -> 1600ms -> 3200ms
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  throw lastError;
+}
 
 type StudentSaveErrorReporter = (info: {
   context: string;
@@ -57,7 +439,7 @@ export function logStudentSaveError(context: string, err: unknown): void {
     path: e?.path || undefined,
     message: safeMsg,
   });
-  if (studentSaveErrorReporter && !isFirestoreQuotaError(err)) {
+  if (studentSaveErrorReporter && !isFirestoreQuotaError(err) && !isSessionSafetyBrakeTripped()) {
     try {
       studentSaveErrorReporter({
         context,
@@ -74,12 +456,14 @@ export function logStudentSaveError(context: string, err: unknown): void {
 
 /**
  * Reads a Firestore query with automatic fallback to Firestore's on-device persistent IndexedDB cache
- * whenever quota is paused or a quota/network error occurs, so pages still show cached data.
+ * whenever quota is paused, safety brake is tripped, or a quota/network error occurs.
+ * Counts estimated Enterprise read units and retries transient errors at most 3 times with backoff.
  */
 export async function getDocsWithCacheFallback<T = DocumentData>(
-  q: Query<T>
+  q: Query<T>,
+  sourceLabel = 'query'
 ): Promise<QuerySnapshot<T> | null> {
-  if (isQuotaPaused()) {
+  if (isAutomaticFirestorePaused()) {
     try {
       const cached = await getDocsFromCache(q);
       return cached.empty ? null : cached;
@@ -88,7 +472,13 @@ export async function getDocsWithCacheFallback<T = DocumentData>(
     }
   }
   try {
-    return await getDocs(q);
+    const snap = await withExponentialBackoff(() => getDocs(q), {
+      maxRetries: 3,
+      baseDelayMs: 600,
+      context: sourceLabel,
+    });
+    recordSessionReadUnits(estimateSnapshotReadUnits(snap), sourceLabel);
+    return snap;
   } catch (err) {
     if (isFirestoreQuotaError(err)) {
       markQuotaExceeded();
@@ -103,9 +493,11 @@ export async function getDocsWithCacheFallback<T = DocumentData>(
 }
 
 export async function getDocWithCacheFallback<T = DocumentData>(
-  ref: DocumentReference<T>
+  ref: DocumentReference<T>,
+  sourceLabel?: string
 ): Promise<DocumentSnapshot<T> | null> {
-  if (isQuotaPaused()) {
+  const label = sourceLabel || ref.path || 'doc';
+  if (isAutomaticFirestorePaused()) {
     try {
       return await getDocFromCache(ref);
     } catch {
@@ -113,7 +505,13 @@ export async function getDocWithCacheFallback<T = DocumentData>(
     }
   }
   try {
-    return await getDoc(ref);
+    const snap = await withExponentialBackoff(() => getDoc(ref), {
+      maxRetries: 3,
+      baseDelayMs: 600,
+      context: label,
+    });
+    recordSessionReadUnits(estimateDocReadUnits(snap), label);
+    return snap;
   } catch (err) {
     if (isFirestoreQuotaError(err)) {
       markQuotaExceeded();
@@ -293,8 +691,8 @@ export async function loadScopedQuestionBank(params: {
     }
   }
 
-  if (isQuotaPaused()) {
-    // Serve any stale on-device cache when quota is paused
+  if (isAutomaticFirestorePaused()) {
+    // Serve any stale on-device cache when quota is paused or safety brake tripped
     if (typeof window !== 'undefined') {
       try {
         const raw = window.localStorage.getItem(storageKey);
@@ -318,7 +716,11 @@ export async function loadScopedQuestionBank(params: {
     }
     constraints.push(limit(Math.max(1, Math.min(100, pageSize))));
 
-    const snap = await getDocs(query(collection(db, 'questionBank'), ...constraints));
+    const snap = await withExponentialBackoff(
+      () => getDocs(query(collection(db, 'questionBank'), ...constraints)),
+      { maxRetries: 3, baseDelayMs: 600, context: `questionBank:${scopeKey}` }
+    );
+    recordSessionReadUnits(estimateSnapshotReadUnits(snap), `questionBank:${scopeKey}`);
     let items = snap.docs.map((d) => d.data() as QuestionBankItem);
     if (unitNumber && !lessonCode) {
       items = items.filter((q) => Number(q.unitNumber || 0) === Number(unitNumber));
@@ -360,17 +762,23 @@ export async function loadScopedQuestionBank(params: {
 
 /**
  * Lightweight count helper using Firestore server-side aggregation (1 read unit per 1,000 entries).
- * Skips Firestore completely if quota is currently paused.
+ * Skips Firestore completely if quota is paused or safety brake is tripped.
  */
 export async function safeGetCollectionCount(
   colName: string,
   constraints: QueryConstraint[] = []
 ): Promise<number | null> {
-  if (isQuotaPaused()) return null;
+  if (isAutomaticFirestorePaused()) return null;
   try {
     const q = constraints.length > 0 ? query(collection(db, colName), ...constraints) : collection(db, colName);
-    const snap = await getCountFromServer(q);
-    return snap.data().count;
+    const snap = await withExponentialBackoff(() => getCountFromServer(q), {
+      maxRetries: 3,
+      baseDelayMs: 600,
+      context: `count:${colName}`,
+    });
+    const count = snap.data().count;
+    recordSessionReadUnits(Math.max(1, Math.ceil(count / 1000)), `count:${colName}`);
+    return count;
   } catch (err) {
     if (isFirestoreQuotaError(err)) {
       markQuotaExceeded();
@@ -388,6 +796,8 @@ export type PendingStudentWorkItem =
       kind: 'quiz_attempt';
       id: string; // deterministic attemptId
       createdAt: string;
+      retryCount?: number;
+      nextRetryAt?: number;
       payload: {
         attemptId: string;
         attempt: Omit<QuizAttempt, 'id' | 'submittedAt'> & { submittedAt?: string };
@@ -399,6 +809,8 @@ export type PendingStudentWorkItem =
       kind: 'submission';
       id: string; // deterministic submissionId
       createdAt: string;
+      retryCount?: number;
+      nextRetryAt?: number;
       payload: Omit<Submission, 'id' | 'submittedAt' | 'status'> & {
         id: string;
         status?: Submission['status'];
@@ -408,6 +820,8 @@ export type PendingStudentWorkItem =
       kind: 'mastery';
       id: string; // studentId
       createdAt: string;
+      retryCount?: number;
+      nextRetryAt?: number;
       payload: StudentMasteryDoc;
     };
 
@@ -444,7 +858,7 @@ export function enqueueStudentWork(uid: string, item: PendingStudentWorkItem): P
   const existing = getPendingStudentWork(uid);
   const next = [
     ...existing.filter((x) => !(x.kind === item.kind && x.id === item.id)),
-    item,
+    { ...item, retryCount: 0, nextRetryAt: 0 },
   ];
   setPendingStudentWork(uid, next);
   return next;
@@ -467,9 +881,13 @@ export interface FlushStudentWorkHandlers {
   sendMastery: (payload: StudentMasteryDoc) => Promise<void>;
 }
 
+const MAX_AUTO_QUEUE_RETRIES = 3;
+
 /**
  * Attempts to send queued student work using the original deterministic attemptId / submissionId.
- * Respects the 15-minute quota pause so it never spams Firestore while quota is exceeded.
+ * - Respects the 15-minute quota pause and safety brake for automatic background flushes.
+ * - Manual student retries (`ignoreQuotaPause: true`) ALWAYS run so students can always submit work.
+ * - Caps automatic retries per failed item to 3 attempts with exponential backoff (2m -> 6m -> 18m).
  */
 export async function flushPendingStudentWork(
   uid: string,
@@ -480,14 +898,26 @@ export async function flushPendingStudentWork(
   if (queue.length === 0) {
     return { sentCount: 0, remainingCount: 0, pausedForQuota: false };
   }
-  if (!options?.ignoreQuotaPause && isQuotaPaused()) {
+  const isManual = Boolean(options?.ignoreQuotaPause);
+  if (!isManual && isAutomaticFirestorePaused()) {
     return { sentCount: 0, remainingCount: queue.length, pausedForQuota: true };
   }
 
   let sentCount = 0;
   let remaining = [...queue];
+  const now = Date.now();
 
   for (const item of queue) {
+    if (!isManual) {
+      const retries = item.retryCount || 0;
+      if (retries >= MAX_AUTO_QUEUE_RETRIES) {
+        continue;
+      }
+      if (item.nextRetryAt && now < item.nextRetryAt) {
+        continue;
+      }
+    }
+
     try {
       if (item.kind === 'quiz_attempt') {
         await handlers.sendQuizAttempt(item.payload);
@@ -508,7 +938,14 @@ export async function flushPendingStudentWork(
           pausedForQuota: true,
         };
       }
-      // Keep item queued for next retry if transient network error
+      const nextRetryCount = (item.retryCount || 0) + 1;
+      const backoffMs = 2 * 60 * 1000 * Math.pow(3, Math.min(nextRetryCount - 1, 2)); // 2m -> 6m -> 18m
+      remaining = remaining.map((entry) =>
+        entry.kind === item.kind && entry.id === item.id
+          ? { ...entry, retryCount: nextRetryCount, nextRetryAt: Date.now() + backoffMs }
+          : entry
+      );
+      setPendingStudentWork(uid, remaining);
       console.warn('[StudentWorkQueue] Could not send queued item yet:', item.kind, item.id, err);
     }
   }

@@ -17,7 +17,13 @@ import {
   TestBlueprintDoc,
 } from '../types/hq';
 import { getMyanmarTodayIso, sanitizeId } from './myanmar';
-import { uploadFileToFirestoreChunks } from './firestoreAssetStorage';
+import {
+  getBlockedFirestoreFileMessage,
+  isBlockedFirestoreMediaFile,
+  MAX_INLINE_IMAGE_BYTES,
+  MAX_VOICE_RECORDING_BYTES,
+  uploadFileToFirestoreChunks,
+} from './firestoreAssetStorage';
 
 let firebaseStorageUnavailable = false;
 
@@ -1183,9 +1189,26 @@ export async function uploadLessonAssetFile(params: {
   storagePath: string;
 }> {
   const { file, lessonId, classId, onProgress } = params;
-  if (file.size > MAX_LESSON_ASSET_BYTES) {
-    throw new Error(`File "${file.name}" exceeds the 20 MB maximum size limit.`);
+  // Never store new PDFs, slides, or videos in Firestore — ask for a Google Drive or YouTube link
+  const blockedKind = isBlockedFirestoreMediaFile(file);
+  if (blockedKind) {
+    throw new Error(getBlockedFirestoreFileMessage(blockedKind));
   }
+
+  const mime = (file.type || '').toLowerCase();
+  const isAudio = mime.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|aac|webm)$/i.test(file.name.toLowerCase());
+  const isImage = mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file.name.toLowerCase());
+
+  if (!isAudio && !isImage) {
+    throw new Error(getBlockedFirestoreFileMessage('other'));
+  }
+  if (isAudio && file.size > MAX_VOICE_RECORDING_BYTES) {
+    throw new Error(`Audio file "${file.name}" exceeds the 2 MB limit. Please use a shorter clip or paste a Google Drive link.`);
+  }
+  if (isImage && file.size > MAX_INLINE_IMAGE_BYTES) {
+    throw new Error(`Image "${file.name}" exceeds the 1.5 MB limit. Please use a smaller image or paste a Google Drive link.`);
+  }
+
   const safeLessonId = sanitizeId(lessonId || 'lesson');
   const safeClassId = classId ? sanitizeId(classId) : '';
   const cleanFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');

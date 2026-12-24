@@ -406,10 +406,28 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
 
   const handleFileUpload = async (file: File) => {
     if (!selectedHomework) return;
-    if (file.size > 20 * 1024 * 1024) {
+    const mimeLower = (file.type || '').toLowerCase();
+    const nameLower = (file.name || '').toLowerCase();
+    const isAudio = mimeLower.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|webm)$/i.test(nameLower);
+    const isImage = mimeLower.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(nameLower);
+    if (!isAudio && !isImage) {
       setSubmitNotice({
         type: 'err',
-        text: t('homework.fileTooLarge', 'File must be under 20 MB.'),
+        text: 'For PDFs, slides, documents, or videos, please paste a Google Drive or YouTube link in the link box above.',
+      });
+      return;
+    }
+    if (isAudio && file.size > 2 * 1024 * 1024) {
+      setSubmitNotice({
+        type: 'err',
+        text: 'Voice recordings must be under 2 MB. Please record a shorter clip or paste a Google Drive link above.',
+      });
+      return;
+    }
+    if (isImage && file.size > 1.5 * 1024 * 1024) {
+      setSubmitNotice({
+        type: 'err',
+        text: 'Photos must be under 1.5 MB. Please choose a smaller image or paste a Google Drive link above.',
       });
       return;
     }
@@ -443,12 +461,16 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
     setSubmitNotice(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm')
-        ? 'audio/webm'
-        : MediaRecorder.isTypeSupported('audio/mp4')
-          ? 'audio/mp4'
-          : '';
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : MediaRecorder.isTypeSupported('audio/mp4')
+            ? 'audio/mp4'
+            : '';
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32000 })
+        : new MediaRecorder(stream);
       recordChunksRef.current = [];
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
@@ -1062,7 +1084,7 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
             {/* File / Photo / PDF / Audio Upload + Voice Recording */}
             <div className="space-y-2">
               <label className="block text-xs font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                {t('homework.uploadLabel', 'Upload a photo, PDF, or audio recording (optional)')}
+                {t('homework.uploadLabel', 'Upload a photo (max 1.5 MB) or voice recording (max 2 MB), or paste a Google Drive / YouTube link above')}
               </label>
 
               <div className="flex flex-wrap items-center gap-2.5">
@@ -1070,10 +1092,10 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
                   <Upload className="w-4 h-4 text-[#8A1F31]" />
                   {uploadingFile
                     ? t('homework.uploading', 'Uploading...')
-                    : t('homework.chooseFileBtn', 'Choose photo / PDF / audio')}
+                    : t('homework.chooseFileBtn', 'Choose photo / audio')}
                   <input
                     type="file"
-                    accept="image/*,application/pdf,audio/*,.doc,.docx"
+                    accept="image/*,audio/*"
                     className="hidden"
                     disabled={uploadingFile}
                     onChange={(e) => {
