@@ -52,7 +52,8 @@ export async function getDocsWithCacheFallback<T = DocumentData>(
 ): Promise<QuerySnapshot<T> | null> {
   if (isQuotaPaused()) {
     try {
-      return await getDocsFromCache(q);
+      const cached = await getDocsFromCache(q);
+      return cached.empty ? null : cached;
     } catch {
       return null;
     }
@@ -64,7 +65,8 @@ export async function getDocsWithCacheFallback<T = DocumentData>(
       markQuotaExceeded();
     }
     try {
-      return await getDocsFromCache(q);
+      const cached = await getDocsFromCache(q);
+      return cached.empty ? null : cached;
     } catch {
       return null;
     }

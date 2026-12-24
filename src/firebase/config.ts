@@ -40,6 +40,7 @@ try {
     isBrowser
       ? {
           ignoreUndefinedProperties: true,
+          experimentalAutoDetectLongPolling: true,
           localCache: persistentLocalCache({
             tabManager: persistentMultipleTabManager(),
           }),
@@ -48,7 +49,19 @@ try {
     firebaseConfig.firestoreDatabaseId
   );
 } catch {
-  // Already initialized in current session
+  // Fallback cleanly if persistent IndexedDB cache is unavailable (e.g., restricted iframe) or already initialized
+  try {
+    initializeFirestore(
+      app,
+      {
+        ignoreUndefinedProperties: true,
+        experimentalAutoDetectLongPolling: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    // Already initialized in current session
+  }
 }
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
@@ -211,6 +224,16 @@ export let firestoreConnectionStatus: 'checking' | 'connected' | 'offline' = 'ch
 
 async function testConnection() {
   try {
+    const pausedAtRaw = window.localStorage.getItem('heinfinity_firestore_quota_paused_at_v1');
+    const pausedAt = pausedAtRaw ? Number(pausedAtRaw) : 0;
+    if (pausedAt && Date.now() - pausedAt < 15 * 60 * 1000) {
+      firestoreConnectionStatus = 'connected';
+      return;
+    }
+  } catch {
+    // Ignore storage error
+  }
+  try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     firestoreConnectionStatus = 'connected';
   } catch (error) {
@@ -223,7 +246,7 @@ async function testConnection() {
       firestoreConnectionStatus = 'connected';
     } else if (error instanceof Error && error.message.includes('the client is offline')) {
       firestoreConnectionStatus = 'offline';
-      console.error('Please check your Firebase configuration.');
+      console.warn('[Firestore] Client is temporarily offline or quota-throttled; cached data will be used.');
     } else {
       // Permission denied on test/connection confirms live server round-trip
       firestoreConnectionStatus = 'connected';
