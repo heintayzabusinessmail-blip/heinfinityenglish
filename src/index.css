@@ -414,10 +414,33 @@
   font-variant-numeric: tabular-nums;
 }
 
+@keyframes hq-warm-light-glow {
+  0%, 100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 0.96;
+  }
+}
+
+.hq-seasonal-light {
+  animation-name: hq-warm-light-glow;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+.dark .hq-seasonal-light {
+  filter: brightness(0.86);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+  .hq-seasonal-light {
+    animation: none !important;
+    opacity: 0.8 !important;
   }
 }
 

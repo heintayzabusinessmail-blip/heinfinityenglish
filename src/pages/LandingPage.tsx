@@ -83,6 +83,13 @@ import {
 } from '../components/WorldTimeComponents';
 import liveClassroomImg from '../assets/images/heinfinity_live_classroom_1795795245998.jpg';
 import practiceDeskImg from '../assets/images/heinfinity_practice_desk_1795795245315.jpg';
+import { getSeasonalThemeState } from '../config/seasonalTheme';
+import {
+  PineSprigHeroBottomLeft,
+  PineSprigHeroTopRight,
+  PineSprigSmall,
+  SeasonalWarmLightsRow,
+} from '../components/SeasonalDecor';
 
 const LEGACY_INVENTED_TESTIMONIAL_IDS = new Set(['test_01', 'test_02', 'test_03', 'test_04']);
 
@@ -194,7 +201,8 @@ export const LandingPage: React.FC = () => {
     darkMode,
     toggleDarkMode,
   } = useAuth();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const seasonalTheme = getSeasonalThemeState();
   const navigate = useNavigate();
   const { joinCode: pathJoinCode } = useParams<{ joinCode?: string }>();
   const [searchParams] = useSearchParams();
@@ -550,7 +558,7 @@ export const LandingPage: React.FC = () => {
     : 'KBZPay · WavePay · AYA Pay · CB Pay · Myanmar Bank Transfer';
 
   return (
-    <div className="min-h-screen bg-[#FAF5F4] dark:bg-[#141113] text-[#1F1A1C] dark:text-[#F4EDEF] antialiased selection:bg-[#8A1F31]/15 selection:text-[#8A1F31]">
+    <div className="min-h-screen overflow-x-clip bg-[#FAF5F4] dark:bg-[#141113] text-[#1F1A1C] dark:text-[#F4EDEF] antialiased selection:bg-[#8A1F31]/15 selection:text-[#8A1F31]">
       {/* Optional Owner-Controlled Announcement Strip */}
       {landing.announcementEnabled && landing.announcementText?.trim() && (
         <div className="bg-[#8A1F31] text-white text-xs sm:text-[13px] py-2.5 px-4 text-center">
@@ -709,10 +717,22 @@ export const LandingPage: React.FC = () => {
         )}
       </header>
 
+      {/* Thin row of calm warm lights under the homepage menu bar (seasonal only) */}
+      {seasonalTheme.isActive && (
+        <SeasonalWarmLightsRow language={i18n.language || language} />
+      )}
+
       <main className="max-w-[1200px] mx-auto px-5 sm:px-8">
         {/* SECTION 2: HERO (2-COLUMN SPLIT, BALANCED VERTICAL ALIGNMENT) */}
-        <section className="pt-10 sm:pt-14 pb-12 sm:pb-16">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+        <section className="relative overflow-hidden pt-8 sm:pt-12 pb-12 sm:pb-16">
+          {/* Natural pine sprigs sitting quietly behind hero content (never covering text, photo, or buttons) */}
+          {seasonalTheme.isActive && (
+            <>
+              <PineSprigHeroTopRight className="absolute -top-1 -right-2 z-0 w-28 sm:w-44 lg:w-56 opacity-60 sm:opacity-75 dark:opacity-50" />
+              <PineSprigHeroBottomLeft className="hidden sm:block absolute bottom-1 -left-2 z-0 w-36 lg:w-44 opacity-55 dark:opacity-40" />
+            </>
+          )}
+          <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
             {/* Left Copy & Conversion Column */}
             <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
               <div className="space-y-4">
@@ -747,10 +767,16 @@ export const LandingPage: React.FC = () => {
               </div>
 
               {/* Returning Student / Teacher Sign-in Strip (clean, no public demo links) */}
-              <div
-                id="signin"
-                className="rounded-2xl bg-white dark:bg-[#1E191C] border border-[#EFE5E3] dark:border-[#2E272B] p-5 space-y-3.5 shadow-[0_4px_20px_rgba(31,26,28,0.04)]"
-              >
+              <div>
+                {seasonalTheme.isActive && (
+                  <div className="flex justify-center mb-1.5" aria-hidden="true">
+                    <PineSprigSmall className="w-20 sm:w-24 h-5 sm:h-6 opacity-85 dark:opacity-75" />
+                  </div>
+                )}
+                <div
+                  id="signin"
+                  className="rounded-2xl bg-white dark:bg-[#1E191C] border border-[#EFE5E3] dark:border-[#2E272B] p-5 space-y-3.5 shadow-[0_4px_20px_rgba(31,26,28,0.04)]"
+                >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-medium text-[#5C5256] dark:text-[#C4B9BD]">
                     {t('landing.alreadyEnrolled')}
@@ -880,6 +906,7 @@ export const LandingPage: React.FC = () => {
                     )}
                   </form>
                 )}
+              </div>
               </div>
             </div>
 

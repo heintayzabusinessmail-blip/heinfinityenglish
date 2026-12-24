@@ -35,6 +35,8 @@ import { GlobalSearchItem, GlobalSearchModal } from './GlobalSearchModal';
 import { PageHelpDrawer, PageHelpSection } from './UxPrimitives';
 import { FirstSignInTimeZoneBanner, ProfileTimeZoneModal } from './WorldTimeComponents';
 import { LanguageSwitch } from './LanguageSwitch';
+import { getSeasonalThemeState } from '../config/seasonalTheme';
+import { PineSprigTiny } from './SeasonalDecor';
 
 interface NavItem {
   label: string;
@@ -191,6 +193,7 @@ export const Layout: React.FC<{
   fullWidth?: boolean;
   topBarExtra?: React.ReactNode;
   onOpenGuide?: () => void;
+  showSeasonalSidebarSprig?: boolean;
 }> = ({
   children,
   portalSubtitle,
@@ -205,6 +208,7 @@ export const Layout: React.FC<{
   fullWidth = false,
   topBarExtra,
   onOpenGuide,
+  showSeasonalSidebarSprig = false,
 }) => {
   const {
     firebaseUser,
@@ -716,13 +720,18 @@ export const Layout: React.FC<{
           onClick={() => setMobileDrawerOpen(false)}
           className="flex items-center gap-3 min-w-0 group"
         >
-          <div className="w-10 h-10 rounded-full overflow-hidden ring-1 ring-[#EFE5E3] dark:ring-[#352D31] bg-[#F9ECEE] shrink-0">
-            <img
-              src={TEACHER_HEIN_AVATAR}
-              alt="Teacher Hein — Heinfinity English"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-top"
-            />
+          <div className="relative w-10 h-10 shrink-0">
+            <div className="w-10 h-10 rounded-full overflow-hidden ring-1 ring-[#EFE5E3] dark:ring-[#352D31] bg-[#F9ECEE]">
+              <img
+                src={TEACHER_HEIN_AVATAR}
+                alt="Teacher Hein — Heinfinity English"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover object-top"
+              />
+            </div>
+            {showSeasonalSidebarSprig && getSeasonalThemeState().isActive && (
+              <PineSprigTiny className="absolute -top-2 -right-2 w-5 h-5" />
+            )}
           </div>
           <div className="min-w-0 leading-tight">
             <div className="font-brand text-[15px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] truncate">
@@ -1066,12 +1075,17 @@ export const Layout: React.FC<{
               >
                 <Menu className="w-5 h-5" strokeWidth={1.75} />
               </button>
-              <img
-                src={TEACHER_HEIN_AVATAR}
-                alt="Heinfinity English"
-                referrerPolicy="no-referrer"
-                className="w-7 h-7 rounded-full object-cover object-top shrink-0"
-              />
+              <div className="relative w-7 h-7 shrink-0">
+                <img
+                  src={TEACHER_HEIN_AVATAR}
+                  alt="Heinfinity English"
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-full object-cover object-top"
+                />
+                {showSeasonalSidebarSprig && getSeasonalThemeState().isActive && (
+                  <PineSprigTiny className="absolute -top-1.5 -right-1.5 w-3.5 h-3.5" />
+                )}
+              </div>
               <span className="font-brand text-sm font-semibold truncate">
                 Heinfinity <span className="text-[#8A1F31] dark:text-[#E0596F]">English</span>
               </span>

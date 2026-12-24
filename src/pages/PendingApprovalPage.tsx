@@ -7,6 +7,8 @@ import { redeemJoinCode } from '../services/firestoreService';
 import { formatJoinCodeInput, isJoinCodeComplete } from '../utils/myanmar';
 import { Layout } from '../components/Layout';
 import { StatusChip } from '../components/StatusChip';
+import { getSeasonalThemeState } from '../config/seasonalTheme';
+import { PineSprigSmall } from '../components/SeasonalDecor';
 
 export const PendingApprovalPage: React.FC = () => {
   const { profile, effectiveRole } = useAuth();
@@ -75,10 +77,18 @@ export const PendingApprovalPage: React.FC = () => {
     await executeJoinCodeRedeem(code);
   };
 
+  const seasonalActive = getSeasonalThemeState().isActive;
+
   return (
     <Layout>
       <div className="max-w-xl mx-auto py-8 space-y-6">
-        <div className="hq-card p-6 sm:p-8 space-y-5">
+        <div>
+          {seasonalActive && (
+            <div className="flex justify-center mb-2" aria-hidden="true">
+              <PineSprigSmall className="w-24 h-6 opacity-85 dark:opacity-75" />
+            </div>
+          )}
+          <div className="hq-card p-6 sm:p-8 space-y-5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="inline-flex items-center gap-2 text-[#8A1F31] dark:text-[#E0596F] font-medium text-sm">
               <Clock className="w-5 h-5" />
@@ -154,6 +164,7 @@ export const PendingApprovalPage: React.FC = () => {
             </a>
             .
           </div>
+        </div>
         </div>
       </div>
     </Layout>

@@ -4650,6 +4650,7 @@ export const AdminDashboard: React.FC = () => {
         activeTab === 'student_monitor' ||
         activeTab === 'website_courses'
       }
+      showSeasonalSidebarSprig={activeTab === 'overview'}
       onOpenGuide={() => selectAdminTab('guide')}
       topBarExtra={
         <AdminTimeZoneSwitcher
