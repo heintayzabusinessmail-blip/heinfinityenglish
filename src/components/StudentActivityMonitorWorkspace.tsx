@@ -67,6 +67,11 @@ import {
   TeacherNoteEntry,
 } from '../utils/studentActivityAnalytics';
 import {
+  loadMarkingDrafts,
+  MarkingDraftRecord,
+  subscribeMarkingDrafts,
+} from '../utils/markingQueue';
+import {
   ListDensity,
   ListSortKey,
   ListStatusFilter,
@@ -1148,6 +1153,15 @@ export const StudentActivityMonitorWorkspace: React.FC<
     return [...messages, ...extras];
   }, [messages, localSentMessages]);
 
+  const [markingDrafts, setMarkingDrafts] = useState<Record<string, MarkingDraftRecord>>(() =>
+    loadMarkingDrafts(viewerUid)
+  );
+
+  useEffect(() => {
+    setMarkingDrafts(loadMarkingDrafts(viewerUid));
+    return subscribeMarkingDrafts(() => setMarkingDrafts(loadMarkingDrafts(viewerUid)));
+  }, [viewerUid]);
+
   // Compute unified rows for every visible student
   const studentRows = useMemo<ComputedStudentRow[]>(() => {
     // Depend on structureTick so once Empower CSV finishes loading, lesson totals (e.g. 48 for B1) recompute
@@ -1174,6 +1188,9 @@ export const StudentActivityMonitorWorkspace: React.FC<
         lessonItems,
         sessions,
         studentMastery,
+        allUsers: users,
+        markingDrafts,
+        extraStaffUids: viewerUid ? [viewerUid] : [],
         nowMs,
         teacherTimeZone,
       });
@@ -1195,6 +1212,9 @@ export const StudentActivityMonitorWorkspace: React.FC<
     lessonItems,
     sessions,
     studentMastery,
+    users,
+    markingDrafts,
+    viewerUid,
     nowMs,
     teacherTimeZone,
   ]);
@@ -1239,9 +1259,7 @@ export const StudentActivityMonitorWorkspace: React.FC<
           studentId: r.student.uid,
           studentName: r.student.displayName,
           type: 'newMarking',
-          text: `${r.pendingMarkingCount} ${
-            r.pendingMarkingCount === 1 ? 'item' : 'items'
-          } waiting for marking`,
+          text: `${r.pendingMarkingCount} to mark`,
           severity: 'amber',
         });
       }

@@ -644,85 +644,50 @@ export function buildDeduplicatedWritingSpeakingItems(params: {
   submissions: Submission[];
   quizAttempts: QuizAttempt[];
   classes: ClassCohort[];
+  users?: UserProfile[];
+  drafts?: Record<string, import('./markingQueue').MarkingDraftRecord>;
+  extraStaffUids?: string[];
   studentId?: string | null;
-}): { items: CleanWritingSpeakingItem[]; pending: CleanWritingSpeakingItem[]; marked: CleanWritingSpeakingItem[]; duplicatesRemoved: number } {
-  const rawItems = buildUnifiedMarkingItems({
+}): {
+  items: CleanWritingSpeakingItem[];
+  pending: CleanWritingSpeakingItem[];
+  drafts: CleanWritingSpeakingItem[];
+  marked: CleanWritingSpeakingItem[];
+  duplicatesRemoved: number;
+} {
+  const unified = buildUnifiedMarkingItems({
     submissions: params.submissions.filter((s) => !s.isDemoPart7),
     quizAttempts: params.quizAttempts.filter((a) => !a.isDemoPart7),
     classes: params.classes,
+    users: params.users,
+    drafts: params.drafts,
+    includeTestWork: false,
+    extraStaffUids: params.extraStaffUids,
     studentId: params.studentId,
   });
 
-  // Sort newest first; prefer dedicated Submission docs over QuizAttempt duplicates when merging
-  const sorted = [...rawItems].sort((a, b) => {
-    const tDiff = parseTimestampMs(b.submittedAt) - parseTimestampMs(a.submittedAt);
-    if (Math.abs(tDiff) > 120000) return tDiff;
-    if (a.kind !== b.kind) return a.kind === 'submission' ? -1 : 1;
-    return tDiff;
-  });
-
-  const groups: UnifiedMarkingItem[][] = [];
-  for (const item of sorted) {
-    const itemMs = parseTimestampMs(item.submittedAt);
-    const normCode = extractCanonicalLessonCode(item.lessonCode || item.title) || (item.lessonCode || '').toUpperCase();
-    const normTitle = (item.title || '').toLowerCase().replace(/\s+/g, ' ').trim();
-    const normContent = (item.contentText || item.linkUrl || '').trim().slice(0, 140).toLowerCase();
-
-    const matched = groups.find((grp) => {
-      const head = grp[0];
-      if (head.studentId !== item.studentId) return false;
-      if (head.rubricType !== item.rubricType) return false;
-      if (head.status !== item.status) return false;
-
-      const headCode = extractCanonicalLessonCode(head.lessonCode || head.title) || (head.lessonCode || '').toUpperCase();
-      const headTitle = (head.title || '').toLowerCase().replace(/\s+/g, ' ').trim();
-      const headContent = (head.contentText || head.linkUrl || '').trim().slice(0, 140).toLowerCase();
-      const headMs = parseTimestampMs(head.submittedAt);
-
-      // Same lesson/title & same content or within 5 minutes -> duplicate save / Submission+QuizAttempt mirror
-      const sameTask =
-        (normCode && headCode && normCode === headCode) ||
-        normTitle === headTitle ||
-        (head.submission?.quizId && item.attempt?.quizId && head.submission.quizId === item.attempt.quizId) ||
-        (head.attempt?.quizId && item.submission?.quizId && head.attempt.quizId === item.submission.quizId);
-
-      if (!sameTask) return false;
-      if (normContent && headContent && normContent === headContent) return true;
-      if (Math.abs(headMs - itemMs) <= 5 * 60 * 1000) return true;
-      return false;
-    });
-
-    if (matched) {
-      matched.push(item);
-    } else {
-      groups.push([item]);
-    }
-  }
-
   let duplicatesRemoved = 0;
-  const cleaned: CleanWritingSpeakingItem[] = groups.map((grp) => {
-    if (grp.length > 1) duplicatesRemoved += grp.length - 1;
-    // Prefer submission doc or item with audio/text
-    const primary =
-      grp.find((g) => g.kind === 'submission' && (g.linkUrl || g.contentText)) ||
-      grp.find((g) => Boolean(g.linkUrl || g.contentText)) ||
-      grp[0];
+  const cleaned: CleanWritingSpeakingItem[] = unified.map((primary) => {
+    if (primary.duplicateSaveCount > 1) {
+      duplicatesRemoved += primary.duplicateSaveCount - 1;
+    }
 
     const firstPrompt =
+      primary.taskInstructions ||
       primary.reviewAnswers?.[0]?.questionPrompt ||
       (primary.contentText ? primary.contentText.split('\n')[0] : '') ||
       primary.title;
 
     const markerName =
+      primary.markedByName ||
       primary.submission?.markedBy ||
       primary.attempt?.overriddenBy ||
       undefined;
 
     return {
       ...primary,
-      // Explicitly strip autoScoreSummary for pending teacher-marked items (Rule: never show "Auto-graded 12/12" next to Waiting for marking)
       autoScoreSummary: primary.status === 'pending' ? undefined : primary.autoScoreSummary,
-      duplicateCount: grp.length,
+      duplicateCount: primary.duplicateSaveCount,
       promptPreview: (firstPrompt || primary.title || '').trim(),
       markerName,
     };
@@ -732,8 +697,9 @@ export function buildDeduplicatedWritingSpeakingItems(params: {
 
   return {
     items: cleaned,
-    pending: cleaned.filter((i) => i.status === 'pending'),
-    marked: cleaned.filter((i) => i.status === 'graded'),
+    pending: cleaned.filter((i) => i.displayStatus === 'to_mark'),
+    drafts: cleaned.filter((i) => i.displayStatus === 'draft'),
+    marked: cleaned.filter((i) => i.displayStatus === 'returned'),
     duplicatesRemoved,
   };
 }
@@ -746,8 +712,9 @@ export type LessonProgressStatus = 'Completed' | 'In progress' | 'Not started';
 export type LessonWritingSpeakingStatus =
   | 'Not required'
   | 'To submit'
-  | 'Waiting for marking'
-  | 'Marked';
+  | 'To mark'
+  | 'Draft'
+  | 'Returned';
 
 export interface StudentLessonRow {
   id: string;
@@ -904,8 +871,9 @@ export function buildStudentLessonProgress(params: {
       return false;
     });
 
-    const hasPendingWs = matchingWs.some((i) => i.status === 'pending');
-    const hasMarkedWs = matchingWs.some((i) => i.status === 'graded');
+    const hasPendingWs = matchingWs.some((i) => i.displayStatus === 'to_mark');
+    const hasDraftWs = matchingWs.some((i) => i.displayStatus === 'draft');
+    const hasMarkedWs = matchingWs.some((i) => i.displayStatus === 'returned');
 
     const quizRequiresWs = Boolean(
       lessonQuiz?.questions?.some(
@@ -914,8 +882,9 @@ export function buildStudentLessonProgress(params: {
     );
 
     let writingSpeakingStatus: LessonWritingSpeakingStatus = 'Not required';
-    if (hasPendingWs) writingSpeakingStatus = 'Waiting for marking';
-    else if (hasMarkedWs) writingSpeakingStatus = 'Marked';
+    if (hasPendingWs) writingSpeakingStatus = 'To mark';
+    else if (hasDraftWs) writingSpeakingStatus = 'Draft';
+    else if (hasMarkedWs) writingSpeakingStatus = 'Returned';
     else if (quizRequiresWs) writingSpeakingStatus = 'To submit';
 
     const scoredPcts = matchingAttempts
@@ -1606,6 +1575,7 @@ export interface ComputedStudentRow {
   writingSpeaking: {
     items: CleanWritingSpeakingItem[];
     pending: CleanWritingSpeakingItem[];
+    drafts: CleanWritingSpeakingItem[];
     marked: CleanWritingSpeakingItem[];
     duplicatesRemoved: number;
   };
@@ -1650,6 +1620,9 @@ export function computeStudentRow(params: {
   lessonItems: LessonItem[];
   sessions: ClassSession[];
   studentMastery: StudentMasteryDoc[];
+  allUsers?: UserProfile[];
+  markingDrafts?: Record<string, import('./markingQueue').MarkingDraftRecord>;
+  extraStaffUids?: string[];
   nowMs: number;
   teacherTimeZone: string;
 }): ComputedStudentRow {
@@ -1668,6 +1641,9 @@ export function computeStudentRow(params: {
     lessonItems,
     sessions,
     studentMastery,
+    allUsers,
+    markingDrafts,
+    extraStaffUids,
     nowMs,
     teacherTimeZone,
   } = params;
@@ -1701,6 +1677,9 @@ export function computeStudentRow(params: {
     submissions: stuSubmissions,
     quizAttempts: stuAttempts,
     classes: stuClasses,
+    users: allUsers,
+    drafts: markingDrafts,
+    extraStaffUids,
     studentId: student.uid,
   });
 
@@ -1891,7 +1870,7 @@ export function downloadStudentReportPdf(params: {
     { label: 'Average score', value: row.averageScorePct !== null ? `${row.averageScorePct}%` : 'No data' },
     { label: 'Practice this week', value: `${row.weekMinutes} min` },
     { label: 'Attendance rate', value: row.attendancePct !== null ? `${row.attendancePct}%` : 'No data' },
-    { label: 'Waiting for marking', value: String(row.pendingMarkingCount) },
+    { label: 'To mark', value: String(row.pendingMarkingCount) },
   ];
   const boxW = (pageWidth - margin * 2 - 8) / 5;
   kpis.forEach((kpi, idx) => {

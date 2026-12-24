@@ -277,7 +277,7 @@ export function resolveSpeakingStatusForQuiz(params: {
       hasSpeaking: true,
       isOptional: optional,
       state: 'waiting_teacher',
-      label: optional ? 'Optional · Waiting for teacher' : 'Waiting for teacher',
+      label: optional ? 'Optional · To mark' : 'To mark',
       maxScore: pendingSub.maxScore,
     };
   }
@@ -291,7 +291,7 @@ export function resolveSpeakingStatusForQuiz(params: {
       hasSpeaking: true,
       isOptional: optional,
       state: 'waiting_teacher',
-      label: optional ? 'Optional · Waiting for teacher' : 'Waiting for teacher',
+      label: optional ? 'Optional · To mark' : 'To mark',
       maxScore: latestWithSpeaking.optionalSpeakingMaxScore,
     };
   }

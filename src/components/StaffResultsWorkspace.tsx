@@ -45,6 +45,7 @@ import {
   resolveSpeakingStatusForQuiz,
 } from '../utils/quizEngine';
 import { StudentPracticeLevelsCard } from './StudentPracticeLevelsCard';
+import { buildUnifiedMarkingItems, MarkingDraftRecord } from '../utils/markingQueue';
 
 interface StaffResultsWorkspaceProps {
   role: 'owner' | 'admin' | 'teacher';
@@ -58,6 +59,8 @@ interface StaffResultsWorkspaceProps {
   unitProgress: UnitProgress[];
   submissions: Submission[];
   masteryDocs: StudentMasteryDoc[];
+  allUsers?: UserProfile[];
+  markingDrafts?: Record<string, MarkingDraftRecord>;
   onAssignWeakTagPractice: (params: {
     tag: string;
     levelId: string;
@@ -112,6 +115,8 @@ export const StaffResultsWorkspace: React.FC<StaffResultsWorkspaceProps> = ({
   unitProgress,
   submissions,
   masteryDocs,
+  allUsers,
+  markingDrafts = {},
   onAssignWeakTagPractice,
   onUpdateQuizReleaseMode,
   onUpdateQuizSpeakingMode,
@@ -193,15 +198,21 @@ export const StaffResultsWorkspace: React.FC<StaffResultsWorkspaceProps> = ({
     });
   }, [attempts, filterLevel, filterClass, filterUnit, filterSkill, dateCutoff, scopedStudentSet]);
 
-  const pendingMarkingCount = useMemo(
-    () =>
-      submissions.filter(
-        (s) =>
-          s.status === 'Submitted' &&
-          (filterClass === 'ALL' || s.classId === filterClass || scopedStudentSet.has(s.studentId))
-      ).length,
-    [submissions, filterClass, scopedStudentSet]
-  );
+  const pendingMarkingCount = useMemo(() => {
+    const items = buildUnifiedMarkingItems({
+      submissions,
+      quizAttempts: attempts,
+      classes,
+      users: allUsers || students,
+      drafts: markingDrafts,
+      includeTestWork: false,
+      extraStaffUids: actor.uid ? [actor.uid] : [],
+    }).filter((item) => item.displayStatus === 'to_mark');
+    if (filterClass === 'ALL') return items.length;
+    return items.filter(
+      (item) => item.classId === filterClass || scopedStudentSet.has(item.studentId)
+    ).length;
+  }, [submissions, attempts, classes, allUsers, students, markingDrafts, actor.uid, filterClass, scopedStudentSet]);
 
   // All-Levels Summary (A1, A2, B1, B1+, B2, C1) for Admin/Owner dashboard
   const allLevelsSummary = useMemo(() => {
@@ -723,7 +734,7 @@ export const StaffResultsWorkspace: React.FC<StaffResultsWorkspaceProps> = ({
                 onOpenMarkingQueue ? 'cursor-pointer hover:border-[#8A1F31]' : ''
               }`}
             >
-              <p className="text-xs text-[#6E6468]">Marking Queue (W/S)</p>
+              <p className="text-xs text-[#6E6468]">To mark</p>
               <p className="font-heading text-2xl font-bold mt-1 tabular-nums text-[#8A1F31]">
                 {pendingMarkingCount}
               </p>
@@ -1464,11 +1475,11 @@ export const StaffResultsWorkspace: React.FC<StaffResultsWorkspaceProps> = ({
                             <span className="tabular-nums shrink-0">
                               {sub.assessmentType === 'Speaking' && sub.isOptional !== false
                                 ? sub.status === 'Graded'
-                                  ? `Optional · ${sub.score}/${sub.maxScore}`
-                                  : 'Optional · Waiting for teacher'
+                                  ? `Optional · Returned · ${sub.score}/${sub.maxScore}`
+                                  : 'Optional · To mark'
                                 : sub.status === 'Graded'
-                                  ? `${sub.score}/${sub.maxScore}`
-                                  : 'Waiting for teacher'}
+                                  ? `Returned · ${sub.score}/${sub.maxScore}`
+                                  : 'To mark'}
                             </span>
                           </div>
                           {sub.approvedFeedback && (

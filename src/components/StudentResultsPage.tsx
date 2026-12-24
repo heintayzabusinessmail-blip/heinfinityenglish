@@ -319,13 +319,20 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
       });
     myAttempts.forEach((a) => {
       a.answers
-        .filter((ans) => ans.teacherComment)
+        .filter(
+          (ans) =>
+            ans.teacherComment &&
+            (ans.status === 'Approved' || a.status === 'Graded')
+        )
         .forEach((ans, idx) => {
           items.push({
             id: `${a.id}_${idx}`,
             title: a.quizTitle,
-            date: a.submittedAt.slice(0, 10),
-            scoreLabel: `${a.scorePct}%`,
+            date: (a.overriddenAt || a.submittedAt).slice(0, 10),
+            scoreLabel:
+              typeof ans.teacherScore === 'number'
+                ? `${ans.teacherScore}/${a.optionalSpeakingMaxScore || 20}`
+                : `${a.scorePct}%`,
             feedback: ans.teacherComment || '',
           });
         });
@@ -480,7 +487,7 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
                     {bar.pct !== null
                       ? `${bar.pct}% (${bar.attempts} items)`
                       : bar.pendingSpeaking
-                        ? 'Optional · Waiting for teacher'
+                        ? 'Optional · To mark'
                         : 'Not practised yet'}
                   </span>
                 </div>
@@ -713,7 +720,7 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
                         onClick={() => cell.quiz && launchQuizSafely(cell.quiz, cell.quiz.title)}
                         title={
                           cell.waitingForTeacher
-                            ? 'Waiting for Teacher Hein'
+                            ? 'To mark'
                             : cell.bestPct !== null
                               ? `${cell.skill}: best ${cell.bestPct}%`
                               : cell.quiz
@@ -725,7 +732,7 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
                         )} ${cell.quiz ? 'cursor-pointer hover:opacity-85' : 'cursor-default opacity-60'}`}
                       >
                         {cell.waitingForTeacher
-                          ? 'Pending'
+                          ? 'To mark'
                           : cell.bestPct !== null
                             ? `${cell.bestPct}%`
                             : '—'}
@@ -854,9 +861,9 @@ export const StudentResultsPage: React.FC<StudentResultsPageProps> = ({
                       </td>
                       <td className="py-2.5 text-xs whitespace-nowrap">
                         {att.teacherReviewNeeded && att.status === 'Waiting for teacher' ? (
-                          <span className="text-[#B7791F] font-medium">Waiting for Teacher Hein</span>
+                          <span className="text-[#B7791F] font-medium">To mark</span>
                         ) : (
-                          <span className="text-[#2E8B57] font-medium">Done</span>
+                          <span className="text-[#2E8B57] font-medium">Returned</span>
                         )}
                       </td>
                     </tr>

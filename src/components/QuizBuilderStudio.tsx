@@ -2853,7 +2853,7 @@ export const QuizBuilderStudio: React.FC<QuizBuilderStudioProps> = ({
                           </td>
                           <td className="py-2.5 px-3">
                             <StatusChip
-                              label={att.teacherReviewNeeded ? 'Waiting for teacher' : 'Graded'}
+                              label={att.teacherReviewNeeded ? 'To mark' : 'Returned'}
                               tone={att.teacherReviewNeeded ? 'warning' : 'success'}
                             />
                           </td>

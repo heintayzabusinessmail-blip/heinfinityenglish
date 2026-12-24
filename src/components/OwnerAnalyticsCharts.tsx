@@ -15,9 +15,11 @@ import {
   Invoice,
   Lead,
   PaymentProof,
+  QuizAttempt,
   Submission,
   UserProfile,
 } from '../types/hq';
+import { buildUnifiedMarkingItems, MarkingDraftRecord } from '../utils/markingQueue';
 import { formatMmk, getMyanmarTodayIso } from '../utils/myanmar';
 import { countryCodeToFlag, findCountryByCode } from '../utils/worldTime';
 import { StatusChip } from './StatusChip';
@@ -30,6 +32,9 @@ interface OwnerAnalyticsChartsProps {
   attendance: AttendanceRecord[];
   grades: Grade[];
   submissions: Submission[];
+  quizAttempts?: QuizAttempt[];
+  markingDrafts?: Record<string, MarkingDraftRecord>;
+  pendingMarkingCount?: number;
   invoices: Invoice[];
   payments: PaymentProof[];
   expenses: ExpenseRecord[];
@@ -43,6 +48,9 @@ export const OwnerAnalyticsCharts: React.FC<OwnerAnalyticsChartsProps> = ({
   attendance,
   grades,
   submissions,
+  quizAttempts = [],
+  markingDrafts = {},
+  pendingMarkingCount,
   invoices,
   payments,
   expenses,
@@ -249,14 +257,37 @@ export const OwnerAnalyticsCharts: React.FC<OwnerAnalyticsChartsProps> = ({
     [leads, today]
   );
 
+  // Unified To mark items (excludes drafts and Owner/Admin/Teacher test work)
+  const toMarkItems = useMemo(
+    () =>
+      buildUnifiedMarkingItems({
+        submissions,
+        quizAttempts,
+        classes,
+        users,
+        drafts: markingDrafts,
+        includeTestWork: false,
+      }).filter((item) => item.displayStatus === 'to_mark'),
+    [submissions, quizAttempts, classes, users, markingDrafts]
+  );
+
+  const effectiveToMarkCount =
+    typeof pendingMarkingCount === 'number' ? pendingMarkingCount : toMarkItems.length;
+
   // Marking queue per teacher
   const markingQueuePerTeacher = useMemo(() => {
-    const pending = submissions.filter((s) => s.status === 'Submitted');
     return teachers.map((t) => ({
       teacher: t,
-      count: pending.filter((s) => s.teacherIds.includes(t.uid)).length,
+      count: toMarkItems.filter((item) => {
+        const tIds =
+          item.submission?.teacherIds ||
+          item.attempt?.teacherIds ||
+          classes.find((c) => c.id === item.classId)?.teacherIds ||
+          [];
+        return tIds.includes(t.uid);
+      }).length,
     }));
-  }, [submissions, teachers]);
+  }, [toMarkItems, teachers, classes]);
 
   const maxOf = (arr: { value: number }[]) => Math.max(1, ...arr.map((a) => a.value));
 
@@ -313,7 +344,7 @@ export const OwnerAnalyticsCharts: React.FC<OwnerAnalyticsChartsProps> = ({
           { label: 'Avg Grade Score', val: `${avgScorePct}%`, sub: `${filteredGrades.length} grades` },
           { label: 'Expenses Logged', val: formatMmk(totalExpensesMmk), sub: `${expenses.length} entries` },
           { label: 'Follow-ups Due', val: String(followUpsDue.length), sub: 'Today & overdue', highlight: followUpsDue.length > 0 ? 'danger' : undefined },
-          { label: 'Marking Queue', val: String(submissions.filter((s) => s.status === 'Submitted').length), sub: 'Waiting teacher grade' },
+          { label: 'Marking Queue', val: String(effectiveToMarkCount), sub: 'To mark' },
         ].map((kpi) => (
           <div key={kpi.label} className="hq-card p-4">
             <div className="text-[11px] font-bold text-[#6E6468] dark:text-neutral-400">{kpi.label}</div>
@@ -376,7 +407,7 @@ export const OwnerAnalyticsCharts: React.FC<OwnerAnalyticsChartsProps> = ({
                     {teacher.isVolunteer ? 'Volunteer Teacher (0 Ks/hr)' : 'Lead Instructor'}
                   </div>
                 </div>
-                <StatusChip label={`${count} ungraded`} tone={count > 0 ? 'warning' : 'success'} />
+                <StatusChip label={`${count} to mark`} tone={count > 0 ? 'warning' : 'success'} />
               </div>
             ))}
           </div>

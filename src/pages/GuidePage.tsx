@@ -148,7 +148,7 @@ export const GuidePage: React.FC = () => {
                 <strong>Build Practice Quizzes, Print Worksheets & Check Mastery:</strong> Open <em>Quizzes & Tests</em> to pick questions from the Bank (or pull <em>Random 10</em>), print clean Student worksheets or Teacher Answer Keys, run Quality Check, and spot which grammar/vocabulary tags your class needs to revise next.
               </li>
               <li>
-                <strong>Faster Marking with AI Draft Suggestions & #Comment Bank:</strong> Inside <em>Marking Queue</em>, open any Writing, Speaking, or Short Answer submission to review the pre-drafted score and 3-point highlights (Good point · One thing to fix · Next step). Type <code>#</code> (such as <code>#tense</code> or <code>#fluency</code>) to insert saved comments, edit as needed, and approve—or click <strong>Approve all opened</strong> once you have reviewed them.
+                <strong>Clear, Safe Marking &amp; #Comment Bank:</strong> Inside <em>Marking Queue</em>, review Writing and Speaking items one by one. All rubric scores start empty so nothing is published by accident, drafts auto-save privately while you mark, and typing <code>#</code> inserts saved comments. Click <strong>Return to student</strong> when every rubric criterion is scored.
               </li>
               <li>
                 <strong>Content Studio, CSV Import &amp; Approval Workflow:</strong> Open <em>Content Studio</em> (<code>/teach</code>) to build block-based lessons and unit assessments, view or duplicate Teacher Hein’s published lessons as your own editable draft, or bulk-import questions/lessons via CSV/Excel. Submit your finished drafts as <em>Waiting for approval</em> so Teacher Hein can review and publish them (if Teacher Hein enables <strong>Trusted teacher</strong> for your account, you can publish your own drafts directly). Click <strong>Help</strong> inside the Studio anytime for shortcuts and CSV column rules.
@@ -164,10 +164,10 @@ export const GuidePage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
               <div className="rounded-2xl border border-dashed border-[#8A1F31]/30 bg-[#FFF2EC] dark:bg-[#1F1A1D] p-4 text-center">
                 <div className="text-xs font-semibold text-[#8A1F31] dark:text-[#E0596F]">
-                  [ Screenshot Placeholder · Marking Queue with AI Draft & #Comments ]
+                  [ Screenshot Placeholder · Marking Queue with Rubric &amp; #Comments ]
                 </div>
                 <p className="text-[11px] text-[#6E6468] dark:text-neutral-400 mt-1">
-                  Shows 3-point feedback highlights, rubric sliders, #shortcut chips, and Approve all opened button.
+                  Shows To mark / Drafts / Returned tabs, empty-start rubric buttons, #shortcut chips, and Return to student.
                 </p>
               </div>
               <div className="rounded-2xl border border-dashed border-[#8A1F31]/30 bg-[#FFF2EC] dark:bg-[#1F1A1D] p-4 text-center">

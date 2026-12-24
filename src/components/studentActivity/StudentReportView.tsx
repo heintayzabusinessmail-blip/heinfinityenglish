@@ -740,23 +740,28 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
           </button>
 
           <div className="flex items-center gap-3 shrink-0">
-            {isPending ? (
+            {item.displayStatus === 'to_mark' ? (
               <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#9A6314]">
                 <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Teacher mark pending</span>
+                <span>To mark</span>
+              </span>
+            ) : item.displayStatus === 'draft' ? (
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#5C5356] dark:text-[#B9AFB3]">
+                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Draft</span>
               </span>
             ) : (
               <div className="text-right">
                 <div className="text-[14px] font-semibold text-[#1E6B43] tabular-nums">
                   {typeof item.score === 'number'
-                    ? `${item.score}/${item.maxScore}`
-                    : 'Marked'}
+                    ? `Returned · ${item.score}/${item.maxScore}`
+                    : 'Returned'}
                 </div>
                 <div className="text-[12px] text-[#6E6468] tabular-nums">
                   {item.gradedAt
                     ? formatDateOnlyInTz(parseTimestampMs(item.gradedAt), teacherTimeZone)
                     : ''}
-                  {item.markerName ? ` · ${item.markerName}` : ''}
+                  {item.markerName ? ` · by ${item.markerName}` : ''}
                 </div>
               </div>
             )}
@@ -1009,7 +1014,7 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
             </div>
 
             <div className="px-4 py-3">
-              <div className="text-[12px] text-[#6E6468]">Items waiting for marking</div>
+              <div className="text-[12px] text-[#6E6468]">To mark</div>
               <div
                 className={`text-[16px] font-semibold tabular-nums mt-0.5 ${
                   row.pendingMarkingCount > 0
@@ -1568,12 +1573,14 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
                                       : '—'}
                                   </td>
                                   <td className="py-2.5 pl-3 pr-4 whitespace-nowrap text-[12px]">
-                                    {ls.writingSpeakingStatus === 'Waiting for marking' ? (
+                                    {ls.writingSpeakingStatus === 'To mark' ? (
                                       <span className="text-[#9A6314] font-semibold">
-                                        Waiting for marking
+                                        To mark
                                       </span>
-                                    ) : ls.writingSpeakingStatus === 'Marked' ? (
-                                      <span className="text-[#1E6B43] font-semibold">Marked</span>
+                                    ) : ls.writingSpeakingStatus === 'Draft' ? (
+                                      <span className="text-[#5C5356] font-semibold">Draft</span>
+                                    ) : ls.writingSpeakingStatus === 'Returned' ? (
+                                      <span className="text-[#1E6B43] font-semibold">Returned</span>
                                     ) : ls.writingSpeakingStatus === 'To submit' ? (
                                       <span className="text-[#6E6468]">To submit</span>
                                     ) : (
@@ -2020,11 +2027,11 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
             </div>
           )}
 
-          {/* Waiting for marking */}
+          {/* To mark */}
           <section className="rounded-[8px] bg-white dark:bg-[#1F1A1D] border border-[#E8DCDD] dark:border-[#2E272B] overflow-hidden">
             <div className="px-4 py-3 border-b border-[#E8DCDD] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#191518] flex items-center justify-between">
               <h2 className="text-[16px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                Waiting for marking
+                To mark
               </h2>
               <span className="text-[12px] text-[#6E6468] tabular-nums">
                 {row.writingSpeaking.pending.length}
@@ -2032,18 +2039,33 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
             </div>
             {row.writingSpeaking.pending.length === 0 ? (
               <div className="p-6 text-[14px] text-[#6E6468]">
-                No writing or speaking items are waiting for marking.
+                No writing or speaking items to mark.
               </div>
             ) : (
               <div>{row.writingSpeaking.pending.map(renderWritingSpeakingRow)}</div>
             )}
           </section>
 
-          {/* Marked */}
+          {/* Drafts */}
+          {row.writingSpeaking.drafts.length > 0 && (
+            <section className="rounded-[8px] bg-white dark:bg-[#1F1A1D] border border-[#E8DCDD] dark:border-[#2E272B] overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#E8DCDD] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#191518] flex items-center justify-between">
+                <h2 className="text-[16px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Drafts
+                </h2>
+                <span className="text-[12px] text-[#6E6468] tabular-nums">
+                  {row.writingSpeaking.drafts.length}
+                </span>
+              </div>
+              <div>{row.writingSpeaking.drafts.map(renderWritingSpeakingRow)}</div>
+            </section>
+          )}
+
+          {/* Returned */}
           <section className="rounded-[8px] bg-white dark:bg-[#1F1A1D] border border-[#E8DCDD] dark:border-[#2E272B] overflow-hidden">
             <div className="px-4 py-3 border-b border-[#E8DCDD] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#191518] flex items-center justify-between">
               <h2 className="text-[16px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
-                Marked
+                Returned
               </h2>
               <span className="text-[12px] text-[#6E6468] tabular-nums">
                 {row.writingSpeaking.marked.length}
@@ -2051,7 +2073,7 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
             </div>
             {row.writingSpeaking.marked.length === 0 ? (
               <div className="p-6 text-[14px] text-[#6E6468]">
-                No marked writing or speaking submissions yet.
+                No returned writing or speaking items yet.
               </div>
             ) : (
               <div>{row.writingSpeaking.marked.map(renderWritingSpeakingRow)}</div>

@@ -1,7 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  DocumentData,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  QueryDocumentSnapshot,
+  where,
+} from 'firebase/firestore';
 import {
   Video,
   ClipboardCheck,
@@ -92,6 +103,9 @@ import {
   confirmSessionAttendance,
   deleteLessonItem,
   deleteQuiz,
+  fetchMarkingQueueServerCounts,
+  fetchMarkingQuizAttemptsPage,
+  fetchMarkingSubmissionsPage,
   gradeQuizAttemptReview,
   gradeSubmission,
   issueCertificate,
@@ -163,7 +177,12 @@ import { StatusChip } from '../components/StatusChip';
 import { JoinCodeCard } from '../components/JoinCodeCard';
 import { LessonViewerModal } from '../components/LessonViewerModal';
 import { MarkingQueueWorkspace } from '../components/MarkingQueueWorkspace';
-import { countPendingMarkingItems } from '../utils/markingQueue';
+import {
+  countPendingMarkingItems,
+  loadMarkingDrafts,
+  MarkingDraftRecord,
+  subscribeMarkingDrafts,
+} from '../utils/markingQueue';
 import { QuizBuilderCard } from '../components/QuizBuilderCard';
 import { GradebookWorkspace } from '../components/GradebookWorkspace';
 import { PrintablePayslip } from '../components/PrintablePayslip';
@@ -413,6 +432,161 @@ export const TeacherPortal: React.FC = () => {
   const demoDataRef = useRef(demoData);
   demoDataRef.current = demoData;
   const loadedTeacherGroupsRef = useRef<Set<string>>(new Set());
+  const pendingSubsCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const gradedSubsCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const pendingQaCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const gradedQaCursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [markingLoading, setMarkingLoading] = useState(false);
+  const [markingLoadError, setMarkingLoadError] = useState(false);
+  const [markingServerConfirmed, setMarkingServerConfirmed] = useState(false);
+  const [hasMoreToMark, setHasMoreToMark] = useState(false);
+  const [loadingMoreToMark, setLoadingMoreToMark] = useState(false);
+  const [hasMoreReturned, setHasMoreReturned] = useState(false);
+  const [loadingMoreReturned, setLoadingMoreReturned] = useState(false);
+  const [markingDrafts, setMarkingDrafts] = useState<Record<string, MarkingDraftRecord>>(() =>
+    loadMarkingDrafts(teacherUid)
+  );
+
+  useEffect(() => {
+    setMarkingDrafts(loadMarkingDrafts(teacherUid));
+    return subscribeMarkingDrafts(() => setMarkingDrafts(loadMarkingDrafts(teacherUid)));
+  }, [teacherUid]);
+
+  const mergeRecordsById = <T extends { id: string }>(prev: T[], incoming: T[]): T[] => {
+    const map = new Map<string, T>();
+    prev.forEach((item) => {
+      if (item?.id) map.set(item.id, item);
+    });
+    incoming.forEach((item) => {
+      if (item?.id) map.set(item.id, item);
+    });
+    return Array.from(map.values());
+  };
+
+  const loadTeacherMarkingQueueInitial = async (force = false) => {
+    if (useLocalDemo || !teacherUid) return;
+    if (!force && loadedTeacherGroupsRef.current.has('marking_queue_initial')) return;
+    loadedTeacherGroupsRef.current.add('marking_queue_initial');
+    setMarkingLoading(true);
+    setMarkingLoadError(false);
+    try {
+      const [subPending, subGraded, qaPage, countsRes] = await Promise.all([
+        fetchMarkingSubmissionsPage({ status: 'Submitted', teacherUid, pageSize: 25 }),
+        fetchMarkingSubmissionsPage({ status: 'Graded', teacherUid, pageSize: 25 }),
+        fetchMarkingQuizAttemptsPage({ mode: 'pending', teacherUid, pageSize: 25 }),
+        fetchMarkingQueueServerCounts({ teacherUid }),
+      ]);
+
+      const primaryFailed = subPending.failed && qaPage.failed;
+      if (primaryFailed) {
+        loadedTeacherGroupsRef.current.delete('marking_queue_initial');
+        setMarkingLoadError(true);
+        setMarkingServerConfirmed(false);
+        return;
+      }
+
+      pendingSubsCursorRef.current = subPending.lastDoc;
+      gradedSubsCursorRef.current = subGraded.lastDoc;
+      pendingQaCursorRef.current = qaPage.lastDoc;
+      gradedQaCursorRef.current = qaPage.lastDoc;
+
+      setHasMoreToMark(subPending.hasMore || qaPage.hasMore);
+      setHasMoreReturned(subGraded.hasMore || qaPage.hasMore);
+      setMarkingServerConfirmed(countsRes.confirmed || (!subPending.failed && !qaPage.failed));
+
+      const incomingSubs = [...subPending.items, ...subGraded.items];
+      setSubmissions((prev) => mergeRecordsById(prev, incomingSubs));
+      setQuizAttempts((prev) =>
+        mergeRecordsById(prev, qaPage.items).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
+      );
+    } catch {
+      loadedTeacherGroupsRef.current.delete('marking_queue_initial');
+      setMarkingLoadError(true);
+      setMarkingServerConfirmed(false);
+    } finally {
+      setMarkingLoading(false);
+    }
+  };
+
+  const loadMoreToMark = async () => {
+    if (loadingMoreToMark || !hasMoreToMark || useLocalDemo || !teacherUid || isQuotaPaused()) return;
+    setLoadingMoreToMark(true);
+    try {
+      const [subPage, qaPage] = await Promise.all([
+        pendingSubsCursorRef.current
+          ? fetchMarkingSubmissionsPage({
+              status: 'Submitted',
+              teacherUid,
+              pageSize: 25,
+              cursor: pendingSubsCursorRef.current,
+            })
+          : Promise.resolve({ items: [] as Submission[], lastDoc: null, hasMore: false, failed: false }),
+        pendingQaCursorRef.current
+          ? fetchMarkingQuizAttemptsPage({
+              mode: 'pending',
+              teacherUid,
+              pageSize: 25,
+              cursor: pendingQaCursorRef.current,
+            })
+          : Promise.resolve({ items: [] as QuizAttempt[], lastDoc: null, hasMore: false, failed: false }),
+      ]);
+      if (subPage.lastDoc) pendingSubsCursorRef.current = subPage.lastDoc;
+      else if (!subPage.hasMore) pendingSubsCursorRef.current = null;
+      if (qaPage.lastDoc) pendingQaCursorRef.current = qaPage.lastDoc;
+      else if (!qaPage.hasMore) pendingQaCursorRef.current = null;
+      setHasMoreToMark(subPage.hasMore || qaPage.hasMore);
+      if (subPage.items.length > 0) {
+        setSubmissions((prev) => mergeRecordsById(prev, subPage.items));
+      }
+      if (qaPage.items.length > 0) {
+        setQuizAttempts((prev) =>
+          mergeRecordsById(prev, qaPage.items).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
+        );
+      }
+    } finally {
+      setLoadingMoreToMark(false);
+    }
+  };
+
+  const loadMoreReturned = async () => {
+    if (loadingMoreReturned || !hasMoreReturned || useLocalDemo || !teacherUid || isQuotaPaused()) return;
+    setLoadingMoreReturned(true);
+    try {
+      const [subPage, qaPage] = await Promise.all([
+        gradedSubsCursorRef.current
+          ? fetchMarkingSubmissionsPage({
+              status: 'Graded',
+              teacherUid,
+              pageSize: 25,
+              cursor: gradedSubsCursorRef.current,
+            })
+          : Promise.resolve({ items: [] as Submission[], lastDoc: null, hasMore: false, failed: false }),
+        gradedQaCursorRef.current
+          ? fetchMarkingQuizAttemptsPage({
+              mode: 'graded',
+              teacherUid,
+              pageSize: 25,
+              cursor: gradedQaCursorRef.current,
+            })
+          : Promise.resolve({ items: [] as QuizAttempt[], lastDoc: null, hasMore: false, failed: false }),
+      ]);
+      if (subPage.lastDoc) gradedSubsCursorRef.current = subPage.lastDoc;
+      else if (!subPage.hasMore) gradedSubsCursorRef.current = null;
+      if (qaPage.lastDoc) gradedQaCursorRef.current = qaPage.lastDoc;
+      else if (!qaPage.hasMore) gradedQaCursorRef.current = null;
+      setHasMoreReturned(subPage.hasMore || qaPage.hasMore);
+      if (subPage.items.length > 0) {
+        setSubmissions((prev) => mergeRecordsById(prev, subPage.items));
+      }
+      if (qaPage.items.length > 0) {
+        setQuizAttempts((prev) =>
+          mergeRecordsById(prev, qaPage.items).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
+        );
+      }
+    } finally {
+      setLoadingMoreReturned(false);
+    }
+  };
 
   // Demo mode hydration (isolated from live Firestore listeners so demoData updates never trigger re-reads)
   useEffect(() => {
@@ -530,7 +704,7 @@ export const TeacherPortal: React.FC = () => {
         return snap ? snap.docs.map((d) => d.data() as T) : null;
       };
 
-      const [clsRaw, enrRaw, lvlRaw, subRaw, pubSnap, genSnap] = await Promise.all([
+      const [clsRaw, enrRaw, lvlRaw, pubSnap, genSnap] = await Promise.all([
         safeDocs<ClassCohort>(
           query(collection(db, 'classes'), where('teacherIds', 'array-contains', teacherUid), limit(25))
         ),
@@ -538,9 +712,6 @@ export const TeacherPortal: React.FC = () => {
           query(collection(db, 'enrollments'), where('teacherIds', 'array-contains', teacherUid), limit(50))
         ),
         safeDocs<Level>(query(collection(db, 'levels'), where('published', '==', true), limit(25))),
-        safeDocs<Submission>(
-          query(collection(db, 'submissions'), where('teacherIds', 'array-contains', teacherUid), limit(25))
-        ),
         getDocWithCacheFallback(doc(db, 'settings', 'public')),
         getDocWithCacheFallback(doc(db, 'settings', 'general')),
       ]);
@@ -549,7 +720,6 @@ export const TeacherPortal: React.FC = () => {
       if (clsRaw) setClasses(clsRaw.map((c) => normalizeClassCohort(c)));
       if (enrRaw) setEnrollments(enrRaw.map((e) => normalizeEnrollment(e)));
       if (lvlRaw) setLevels(mergeById(dd.levels || [], lvlRaw).sort((a, b) => a.order - b.order));
-      if (subRaw) setSubmissions(subRaw);
       if (pubSnap && pubSnap.exists()) {
         setPublicSiteConfig({
           ...DEFAULT_PUBLIC_SITE_CONFIG,
@@ -564,6 +734,7 @@ export const TeacherPortal: React.FC = () => {
     };
 
     void loadCore();
+    void loadTeacherMarkingQueueInitial();
 
     return () => {
       cancelled = true;
@@ -630,16 +801,13 @@ export const TeacherPortal: React.FC = () => {
         }
       }
 
-      // Results, Practice Attempts, Mastery, UnitProgress & Quizzes (results, my_students, progress, gradebook, homework, quizzes)
+      // Results, Practice Attempts, Mastery, UnitProgress & Quizzes
       if (
-        ['results', 'my_students', 'progress', 'gradebook', 'homework', 'quizzes'].includes(activeTab) &&
+        ['marking', 'results', 'my_students', 'progress', 'gradebook', 'homework', 'quizzes'].includes(activeTab) &&
         !loaded.has('results_mastery')
       ) {
         loaded.add('results_mastery');
-        const [qaRaw, masteryRaw, upRaw, quizzesRaw] = await Promise.all([
-          safeDocs<QuizAttempt>(
-            query(collection(db, 'quizAttempts'), where('teacherIds', 'array-contains', teacherUid), limit(25))
-          ),
+        const [masteryRaw, upRaw, quizzesRaw] = await Promise.all([
           safeDocs<StudentMasteryDoc>(
             query(collection(db, 'studentMastery'), where('teacherIds', 'array-contains', teacherUid), limit(25))
           ),
@@ -649,15 +817,14 @@ export const TeacherPortal: React.FC = () => {
           safeDocs<Quiz>(query(collection(db, 'quizzes'), where('published', '==', true), limit(50))),
         ]);
         if (!cancelled) {
-          if (qaRaw) setQuizAttempts(qaRaw.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)));
           if (masteryRaw) setStudentMastery(masteryRaw);
           if (upRaw) setUnitProgress(upRaw);
           if (quizzesRaw) setAllPublishedQuizzes(mergeById(dd.quizzes || [], quizzesRaw));
         }
       }
 
-      // Gradebook, Rubrics, Report Cards & Certificates (gradebook, progress)
-      if (['gradebook', 'progress'].includes(activeTab) && !loaded.has('gradebook_records')) {
+      // Gradebook, Rubrics, Report Cards & Certificates (marking, gradebook, progress)
+      if (['marking', 'gradebook', 'progress'].includes(activeTab) && !loaded.has('gradebook_records')) {
         loaded.add('gradebook_records');
         const [gRaw, rubRaw, rcRaw, certRaw] = await Promise.all([
           safeDocs<Grade>(
@@ -1315,8 +1482,14 @@ export const TeacherPortal: React.FC = () => {
   };
 
   const pendingMarkingCount = useMemo(
-    () => countPendingMarkingItems(submissions, quizAttempts),
-    [submissions, quizAttempts]
+    () =>
+      countPendingMarkingItems(submissions, quizAttempts, null, {
+        classes,
+        users: enrolledStudentProfiles,
+        drafts: markingDrafts,
+        extraStaffUids: teacherUid ? [teacherUid] : [],
+      }),
+    [submissions, quizAttempts, classes, enrolledStudentProfiles, markingDrafts, teacherUid]
   );
 
   // Phase 3: Current month teaching hours derived from teacher's own scheduled sessions
@@ -1344,6 +1517,7 @@ export const TeacherPortal: React.FC = () => {
     score: number;
     maxScore: number;
     approvedFeedback: string;
+    isEdit?: boolean;
   }) => {
     if (useLocalDemo) {
       const now = new Date().toISOString();
@@ -1385,9 +1559,44 @@ export const TeacherPortal: React.FC = () => {
         grades: [...prev.grades.filter((g) => g.id !== newGrade.id), newGrade],
       }));
     } else {
-      await gradeSubmission({ ...params, actor: teacherActor });
+      const { updatedSubmission, grade } = await gradeSubmission({ ...params, actor: teacherActor });
+      setSubmissions((prev) =>
+        prev.some((s) => s.id === updatedSubmission.id)
+          ? prev.map((s) => (s.id === updatedSubmission.id ? updatedSubmission : s))
+          : [updatedSubmission, ...prev]
+      );
+      setGrades((prev) => [...prev.filter((g) => g.id !== grade.id), grade]);
+      if (params.submission.quizId && params.submission.studentId) {
+        const now = updatedSubmission.gradedAt || new Date().toISOString();
+        setQuizAttempts((prev) =>
+          prev.map((qa) => {
+            if (qa.studentId !== params.submission.studentId || qa.quizId !== params.submission.quizId) {
+              return qa;
+            }
+            const isSpeaking =
+              params.submission.assessmentType === 'Speaking' ||
+              params.submission.rubricType === 'speaking' ||
+              qa.optionalSpeakingStatus === 'waiting_teacher';
+            return {
+              ...qa,
+              teacherReviewNeeded: false,
+              status: 'Graded',
+              ...(isSpeaking
+                ? {
+                    optionalSpeakingStatus: 'graded' as const,
+                    optionalSpeakingScore: updatedSubmission.score,
+                    optionalSpeakingMaxScore: updatedSubmission.maxScore,
+                  }
+                : {}),
+              manualOverrideReason: updatedSubmission.approvedFeedback || '',
+              overriddenBy: teacherActor.email,
+              overriddenAt: now,
+            };
+          })
+        );
+      }
     }
-    setFeedbackBanner(`Approved & published grade for ${params.submission.studentName}.`);
+    setFeedbackBanner(params.isEdit ? 'Updated' : `Returned to ${params.submission.studentName}`);
   };
 
   const handleTeacherApproveAttemptReview = async (params: {
@@ -1398,15 +1607,19 @@ export const TeacherPortal: React.FC = () => {
     score: number;
     maxScore: number;
     approvedFeedback: string;
+    isEdit?: boolean;
   }) => {
     if (useLocalDemo) {
       const now = new Date().toISOString();
       const scorePct = Math.round((params.score / Math.max(1, params.maxScore)) * 100);
       const isSpeaking =
         params.rubricType === 'speaking' ||
-        params.attempt.optionalSpeakingStatus === 'waiting_teacher';
+        params.attempt.optionalSpeakingStatus === 'waiting_teacher' ||
+        params.attempt.optionalSpeakingStatus === 'graded';
       const nextAnswers = (params.attempt.answers || []).map((ans) =>
-        ans.status === 'Waiting for teacher' || ans.needsTeacherReview
+        ans.status === 'Waiting for teacher' ||
+        ans.needsTeacherReview ||
+        (params.isEdit && ans.status === 'Approved')
           ? {
               ...ans,
               status: 'Approved' as const,
@@ -1461,9 +1674,15 @@ export const TeacherPortal: React.FC = () => {
         grades: [...prev.grades.filter((g) => g.id !== newGrade.id), newGrade],
       }));
     } else {
-      await gradeQuizAttemptReview({ ...params, actor: teacherActor });
+      const { updatedAttempt, grade } = await gradeQuizAttemptReview({ ...params, actor: teacherActor });
+      setQuizAttempts((prev) =>
+        prev.some((a) => a.id === updatedAttempt.id)
+          ? prev.map((a) => (a.id === updatedAttempt.id ? updatedAttempt : a))
+          : [updatedAttempt, ...prev]
+      );
+      setGrades((prev) => [...prev.filter((g) => g.id !== grade.id), grade]);
     }
-    setFeedbackBanner(`Approved & published feedback for ${params.attempt.studentName}.`);
+    setFeedbackBanner(params.isEdit ? 'Updated' : `Returned to ${params.attempt.studentName}`);
   };
 
   const handleTeacherSaveQuiz = async (
@@ -2176,6 +2395,7 @@ export const TeacherPortal: React.FC = () => {
             unitProgress={unitProgress}
             submissions={submissions}
             masteryDocs={studentMastery}
+            markingDrafts={markingDrafts}
             onAssignWeakTagPractice={async (params) => {
               const targetClass = classes.find((c) => c.id === params.classId) || classes[0];
               if (useLocalDemo) {
@@ -2985,14 +3205,30 @@ export const TeacherPortal: React.FC = () => {
             submissions={submissions}
             quizAttempts={quizAttempts}
             classes={classes}
+            users={enrolledStudentProfiles}
+            quizzes={allPublishedQuizzes}
+            homeworkList={homeworkList}
             rubrics={rubrics}
             commentBank={commentBank}
+            actorUid={teacherUid}
+            actorName={effectiveProfile?.displayName || 'Teacher'}
+            userTimeZone={userTimeZone}
             initialStudentId={markingStudentFilter}
             initialItemId={markingItemFilter}
             onClearStudentFilter={() => {
               setMarkingStudentFilter(null);
               setMarkingItemFilter(null);
             }}
+            isLoading={markingLoading}
+            loadError={markingLoadError}
+            serverConfirmed={useLocalDemo ? true : markingServerConfirmed}
+            onRetryLoad={() => void loadTeacherMarkingQueueInitial(true)}
+            hasMoreToMark={hasMoreToMark}
+            loadingMoreToMark={loadingMoreToMark}
+            onLoadMoreToMark={loadMoreToMark}
+            hasMoreReturned={hasMoreReturned}
+            loadingMoreReturned={loadingMoreReturned}
+            onLoadMoreReturned={loadMoreReturned}
             onApproveGrade={handleTeacherApproveSubmission}
             onApproveAttemptReview={handleTeacherApproveAttemptReview}
           />

@@ -2833,6 +2833,7 @@ export async function gradeSubmission(params: {
   approvedFeedback: string;
   corrections?: string;
   audioFeedbackUrl?: string;
+  isEdit?: boolean;
   actor: { uid: string; email: string; role: string };
 }): Promise<{ updatedSubmission: Submission; grade: Grade }> {
   const {
@@ -2843,6 +2844,7 @@ export async function gradeSubmission(params: {
     approvedFeedback,
     corrections,
     audioFeedbackUrl,
+    isEdit = false,
     actor,
   } = params;
   const now = new Date().toISOString();
@@ -2918,14 +2920,18 @@ export async function gradeSubmission(params: {
   );
   batch.set(doc(db, 'grades', gradeId), grade);
 
-  // Send in-app notification to the student when their homework / writing / speaking is marked
+  // Send in-app notification to the student when their work is returned (or updated)
   const notifId = makeId('notif');
   const notif: AppNotification = {
     id: notifId,
     recipientUid: sanitizeId(submission.studentId),
     type: 'grade_posted',
-    title: `${submission.homeworkId ? 'Homework' : submission.assessmentType} marked: ${scorePct}%`,
-    body: `${submission.title} received ${safeScore}/${safeMax} (${scorePct}%). ${cleanFeedback.slice(0, 220)}`,
+    title: isEdit
+      ? `${submission.homeworkId ? 'Homework' : submission.assessmentType} mark updated: ${safeScore}/${safeMax}`
+      : `${submission.homeworkId ? 'Homework' : submission.assessmentType} returned: ${safeScore}/${safeMax}`,
+    body: cleanFeedback
+      ? `${submission.title} received ${safeScore}/${safeMax} (${scorePct}%). ${cleanFeedback.slice(0, 220)}`
+      : `${submission.title} received ${safeScore}/${safeMax} (${scorePct}%).`,
     linkPath: submission.homeworkId
       ? `/app/homework?homeworkId=${encodeURIComponent(submission.homeworkId)}`
       : '/app?tab=results',
@@ -2937,7 +2943,7 @@ export async function gradeSubmission(params: {
   try {
     await batch.commit();
 
-    // Keep linked QuizAttempt status in sync so grading a Submission clears "Waiting for teacher" on the attempt too
+    // Keep linked QuizAttempt status in sync so returning a Submission updates the linked attempt too
     if (submission.quizId && submission.studentId) {
       try {
         const qaSnap = await getDocs(
@@ -2950,6 +2956,7 @@ export async function gradeSubmission(params: {
         for (const qaDoc of qaSnap.docs) {
           const qa = qaDoc.data() as QuizAttempt;
           const needsUpdate =
+            isEdit ||
             qa.status === 'Waiting for teacher' ||
             qa.optionalSpeakingStatus === 'waiting_teacher' ||
             qa.teacherReviewNeeded === true;
@@ -2959,7 +2966,7 @@ export async function gradeSubmission(params: {
               !submission.questionId || ans.questionId === submission.questionId;
             if (
               matchesQuestion &&
-              (ans.status === 'Waiting for teacher' || ans.needsTeacherReview)
+              (ans.status === 'Waiting for teacher' || ans.needsTeacherReview || (isEdit && ans.status === 'Approved'))
             ) {
               return stripUndefinedDeep({
                 ...ans,
@@ -3002,7 +3009,7 @@ export async function gradeSubmission(params: {
 
     await writeAuditLog(
       actor,
-      'SUBMISSION_GRADED',
+      isEdit ? 'SUBMISSION_GRADE_UPDATED' : 'SUBMISSION_GRADED',
       'grade',
       gradeId,
       submission.status,
@@ -3022,6 +3029,7 @@ export async function gradeQuizAttemptReview(params: {
   score: number;
   maxScore: number;
   approvedFeedback: string;
+  isEdit?: boolean;
   actor: { uid: string; email: string; role: string };
 }): Promise<{ updatedAttempt: QuizAttempt; grade: Grade }> {
   const {
@@ -3032,6 +3040,7 @@ export async function gradeQuizAttemptReview(params: {
     score,
     maxScore,
     approvedFeedback,
+    isEdit = false,
     actor,
   } = params;
   const now = new Date().toISOString();
@@ -3042,17 +3051,19 @@ export async function gradeQuizAttemptReview(params: {
   const isSpeaking =
     rubricType === 'speaking' ||
     attempt.optionalSpeakingStatus === 'waiting_teacher' ||
+    attempt.optionalSpeakingStatus === 'graded' ||
     attempt.skill === 'Speaking';
 
   const nextAnswers = (Array.isArray(attempt.answers) ? attempt.answers : []).map((ans) => {
-    const isPendingAnswer =
+    const isTargetAnswer =
       !ans.skipped &&
       (ans.status === 'Waiting for teacher' ||
         ans.needsTeacherReview === true ||
+        (isEdit && ans.status === 'Approved') ||
         ans.skill === 'Speaking' ||
         ans.skill === 'Writing' ||
         (ans.userAnswer || '').startsWith('data:audio/'));
-    if (!isPendingAnswer) return ans;
+    if (!isTargetAnswer) return ans;
     return stripUndefinedDeep({
       ...ans,
       status: 'Approved' as const,
@@ -3107,8 +3118,12 @@ export async function gradeQuizAttemptReview(params: {
     id: notifId,
     recipientUid: sanitizeId(attempt.studentId),
     type: 'grade_posted',
-    title: `${isSpeaking ? 'Speaking' : 'Writing'} feedback ready: ${scorePct}%`,
-    body: `${attempt.quizTitle} received ${safeScore}/${safeMax} (${scorePct}%). ${cleanFeedback.slice(0, 220)}`,
+    title: isEdit
+      ? `${isSpeaking ? 'Speaking' : 'Writing'} mark updated: ${safeScore}/${safeMax}`
+      : `${isSpeaking ? 'Speaking' : 'Writing'} returned: ${safeScore}/${safeMax}`,
+    body: cleanFeedback
+      ? `${attempt.quizTitle} received ${safeScore}/${safeMax} (${scorePct}%). ${cleanFeedback.slice(0, 220)}`
+      : `${attempt.quizTitle} received ${safeScore}/${safeMax} (${scorePct}%).`,
     linkPath: '/app?tab=results',
     read: false,
     createdAt: now,
@@ -3140,7 +3155,7 @@ export async function gradeQuizAttemptReview(params: {
     await batch.commit();
     await writeAuditLog(
       actor,
-      'QUIZ_REVIEW_APPROVED',
+      isEdit ? 'QUIZ_REVIEW_UPDATED' : 'QUIZ_REVIEW_APPROVED',
       'quizAttempt',
       attempt.id,
       attempt.status || 'Waiting for teacher',
@@ -3149,6 +3164,192 @@ export async function gradeQuizAttemptReview(params: {
     return { updatedAttempt, grade };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `quizAttempts/${attempt.id}`);
+  }
+}
+
+export interface MarkingSubmissionsPageResult {
+  items: Submission[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+  failed: boolean;
+}
+
+export async function fetchMarkingSubmissionsPage(options: {
+  status: 'Submitted' | 'Graded';
+  teacherUid?: string;
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+}): Promise<MarkingSubmissionsPageResult> {
+  const pageSize = Math.max(1, Math.min(50, options.pageSize ?? 25));
+  const { status, teacherUid, cursor = null } = options;
+
+  const runPaged = async (useStatusWhere: boolean) => {
+    const constraints = [];
+    if (teacherUid) constraints.push(where('teacherIds', 'array-contains', teacherUid));
+    if (useStatusWhere) constraints.push(where('status', '==', status));
+    if (cursor) constraints.push(startAfter(cursor));
+    constraints.push(limit(pageSize + 1));
+    const snap = await getDocs(query(collection(db, 'submissions'), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const allItems = pageDocs.map((d) => d.data() as Submission);
+    const items = useStatusWhere ? allItems : allItems.filter((s) => s.status === status);
+    const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+    return { items, lastDoc, hasMore, failed: false };
+  };
+
+  try {
+    return await runPaged(true);
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (teacherUid && code === 'failed-precondition') {
+      try {
+        return await runPaged(false);
+      } catch {
+        return { items: [], lastDoc: null, hasMore: false, failed: true };
+      }
+    }
+    return { items: [], lastDoc: null, hasMore: false, failed: true };
+  }
+}
+
+export interface MarkingQuizAttemptsPageResult {
+  items: QuizAttempt[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+  failed: boolean;
+}
+
+export async function fetchMarkingQuizAttemptsPage(options: {
+  mode: 'pending' | 'graded';
+  teacherUid?: string;
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+}): Promise<MarkingQuizAttemptsPageResult> {
+  const pageSize = Math.max(1, Math.min(50, options.pageSize ?? 25));
+  const { mode, teacherUid, cursor = null } = options;
+
+  try {
+    if (mode === 'pending' && !teacherUid) {
+      const qMain = cursor
+        ? query(
+            collection(db, 'quizAttempts'),
+            where('status', '==', 'Waiting for teacher'),
+            startAfter(cursor),
+            limit(pageSize + 1)
+          )
+        : query(
+            collection(db, 'quizAttempts'),
+            where('status', '==', 'Waiting for teacher'),
+            limit(pageSize + 1)
+          );
+      const [mainSnap, optSnap] = await Promise.all([
+        getDocs(qMain),
+        !cursor
+          ? getDocs(
+              query(
+                collection(db, 'quizAttempts'),
+                where('optionalSpeakingStatus', '==', 'waiting_teacher'),
+                limit(pageSize)
+              )
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const hasMore = mainSnap.docs.length > pageSize;
+      const pageDocs = hasMore ? mainSnap.docs.slice(0, pageSize) : mainSnap.docs;
+      const merged = new Map<string, QuizAttempt>();
+      pageDocs.forEach((d) => {
+        const qa = d.data() as QuizAttempt;
+        if (qa?.id) merged.set(qa.id, qa);
+      });
+      if (optSnap) {
+        optSnap.docs.forEach((d) => {
+          const qa = d.data() as QuizAttempt;
+          if (qa?.id && !merged.has(qa.id)) merged.set(qa.id, qa);
+        });
+      }
+      const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+      return { items: Array.from(merged.values()), lastDoc, hasMore, failed: false };
+    }
+
+    const constraints = [];
+    if (teacherUid) {
+      constraints.push(where('teacherIds', 'array-contains', teacherUid));
+    } else if (mode === 'graded') {
+      constraints.push(where('status', '==', 'Graded'));
+    }
+    if (cursor) constraints.push(startAfter(cursor));
+    constraints.push(limit(pageSize + 1));
+
+    const snap = await getDocs(query(collection(db, 'quizAttempts'), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const items = pageDocs.map((d) => d.data() as QuizAttempt);
+    const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+    return { items, lastDoc, hasMore, failed: false };
+  } catch {
+    return { items: [], lastDoc: null, hasMore: false, failed: true };
+  }
+}
+
+export interface MarkingServerCounts {
+  pendingSubmissions: number | null;
+  gradedSubmissions: number | null;
+  pendingAttempts: number | null;
+  confirmed: boolean;
+}
+
+export async function fetchMarkingQueueServerCounts(options?: {
+  teacherUid?: string;
+}): Promise<MarkingServerCounts> {
+  const teacherUid = options?.teacherUid;
+  try {
+    const { getCountFromServer } = await import('firebase/firestore');
+    if (teacherUid) {
+      const [subPendingRes, subGradedRes] = await Promise.all([
+        getCountFromServer(
+          query(
+            collection(db, 'submissions'),
+            where('teacherIds', 'array-contains', teacherUid),
+            where('status', '==', 'Submitted')
+          )
+        ).catch(() => null),
+        getCountFromServer(
+          query(
+            collection(db, 'submissions'),
+            where('teacherIds', 'array-contains', teacherUid),
+            where('status', '==', 'Graded')
+          )
+        ).catch(() => null),
+      ]);
+      return {
+        pendingSubmissions: subPendingRes ? subPendingRes.data().count : null,
+        gradedSubmissions: subGradedRes ? subGradedRes.data().count : null,
+        pendingAttempts: null,
+        confirmed: Boolean(subPendingRes || subGradedRes),
+      };
+    }
+
+    const [subPending, subGraded, qaWaiting] = await Promise.all([
+      getCountFromServer(query(collection(db, 'submissions'), where('status', '==', 'Submitted'))),
+      getCountFromServer(query(collection(db, 'submissions'), where('status', '==', 'Graded'))),
+      getCountFromServer(
+        query(collection(db, 'quizAttempts'), where('status', '==', 'Waiting for teacher'))
+      ),
+    ]);
+    return {
+      pendingSubmissions: subPending.data().count,
+      gradedSubmissions: subGraded.data().count,
+      pendingAttempts: qaWaiting.data().count,
+      confirmed: true,
+    };
+  } catch {
+    return {
+      pendingSubmissions: null,
+      gradedSubmissions: null,
+      pendingAttempts: null,
+      confirmed: false,
+    };
   }
 }
 

@@ -859,7 +859,7 @@ export const StudentListView: React.FC<StudentListViewProps> = ({
               : 'border-[#E8DCDD] dark:border-[#2E272B] hover:border-[#C9A3AA]'
           }`}
         >
-          <div className="text-[12px] text-[#6E6468] dark:text-[#A89CA0]">Waiting for marking</div>
+          <div className="text-[12px] text-[#6E6468] dark:text-[#A89CA0]">To mark</div>
           <div className="mt-1">
             <span
               className={`text-[24px] font-semibold tabular-nums leading-none ${
@@ -1056,7 +1056,7 @@ export const StudentListView: React.FC<StudentListViewProps> = ({
               { id: 'INACTIVE_7D', label: 'Inactive 7+ days' },
               { id: 'LOW_AVG_60', label: 'Average below 60%' },
               { id: 'MISSED_2', label: '2+ missed classes' },
-              { id: 'PENDING_MARKING', label: 'Waiting for marking' },
+              { id: 'PENDING_MARKING', label: 'To mark' },
             ] as Array<{ id: ListStatusFilter; label: string }>
           ).map((chip) => {
             const active = statusFilter === chip.id;

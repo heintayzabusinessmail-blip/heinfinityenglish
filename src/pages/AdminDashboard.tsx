@@ -148,6 +148,9 @@ import {
   deleteLessonItem,
   deletePricePlan,
   deleteQuiz,
+  fetchMarkingQueueServerCounts,
+  fetchMarkingQuizAttemptsPage,
+  fetchMarkingSubmissionsPage,
   gradeQuizAttemptReview,
   gradeSubmission,
   inviteStaffOrUser,
@@ -272,7 +275,12 @@ import { JoinCodeCard } from '../components/JoinCodeCard';
 import { LessonViewerModal } from '../components/LessonViewerModal';
 import { GradebookWorkspace } from '../components/GradebookWorkspace';
 import { MarkingQueueWorkspace } from '../components/MarkingQueueWorkspace';
-import { countPendingMarkingItems } from '../utils/markingQueue';
+import {
+  countPendingMarkingItems,
+  loadMarkingDrafts,
+  MarkingDraftRecord,
+  subscribeMarkingDrafts,
+} from '../utils/markingQueue';
 import { QuizBuilderCard } from '../components/QuizBuilderCard';
 import { RubricSettingsPanel } from '../components/RubricSettingsPanel';
 import { PrintableCertificate } from '../components/PrintableCertificate';
@@ -760,10 +768,24 @@ export const AdminDashboard: React.FC = () => {
   const loadedAdminGroupsRef = React.useRef<Set<string>>(new Set());
   const usersLastDocRef = React.useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const auditLastDocRef = React.useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const pendingSubsCursorRef = React.useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const gradedSubsCursorRef = React.useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const pendingQaCursorRef = React.useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const gradedQaCursorRef = React.useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [usersHasMore, setUsersHasMore] = useState(false);
   const [loadingMoreUsers, setLoadingMoreUsers] = useState(false);
   const [auditHasMore, setAuditHasMore] = useState(false);
   const [loadingMoreAudit, setLoadingMoreAudit] = useState(false);
+  const [markingLoading, setMarkingLoading] = useState(false);
+  const [markingLoadError, setMarkingLoadError] = useState(false);
+  const [markingServerConfirmed, setMarkingServerConfirmed] = useState(false);
+  const [hasMoreToMark, setHasMoreToMark] = useState(false);
+  const [loadingMoreToMark, setLoadingMoreToMark] = useState(false);
+  const [hasMoreReturned, setHasMoreReturned] = useState(false);
+  const [loadingMoreReturned, setLoadingMoreReturned] = useState(false);
+  const [markingDrafts, setMarkingDrafts] = useState<Record<string, MarkingDraftRecord>>(() =>
+    loadMarkingDrafts(effectiveProfile?.uid)
+  );
   const [collectionCounts, setCollectionCounts] = useState<{
     users?: number;
     classes?: number;
@@ -772,6 +794,145 @@ export const AdminDashboard: React.FC = () => {
     leads?: number;
   }>({});
   const [runningManualMaintenance, setRunningManualMaintenance] = useState(false);
+
+  useEffect(() => {
+    setMarkingDrafts(loadMarkingDrafts(effectiveProfile?.uid));
+    return subscribeMarkingDrafts(() => setMarkingDrafts(loadMarkingDrafts(effectiveProfile?.uid)));
+  }, [effectiveProfile?.uid]);
+
+  const mergeRecordsById = <T extends { id: string }>(prev: T[], incoming: T[]): T[] => {
+    const map = new Map<string, T>();
+    prev.forEach((item) => {
+      if (item?.id) map.set(item.id, item);
+    });
+    incoming.forEach((item) => {
+      if (item?.id) map.set(item.id, item);
+    });
+    return Array.from(map.values());
+  };
+
+  const loadMarkingQueueInitial = async (force = false) => {
+    if (useLocalDemo || !effectiveProfile?.uid) return;
+    if (!force && loadedAdminGroupsRef.current.has('marking_queue_initial')) return;
+    loadedAdminGroupsRef.current.add('marking_queue_initial');
+    setMarkingLoading(true);
+    setMarkingLoadError(false);
+    try {
+      const [subPending, subGraded, qaPending, qaGraded, countsRes] = await Promise.all([
+        fetchMarkingSubmissionsPage({ status: 'Submitted', pageSize: 25 }),
+        fetchMarkingSubmissionsPage({ status: 'Graded', pageSize: 25 }),
+        fetchMarkingQuizAttemptsPage({ mode: 'pending', pageSize: 25 }),
+        fetchMarkingQuizAttemptsPage({ mode: 'graded', pageSize: 25 }),
+        fetchMarkingQueueServerCounts(),
+      ]);
+
+      const primaryFailed = subPending.failed && qaPending.failed;
+      if (primaryFailed) {
+        loadedAdminGroupsRef.current.delete('marking_queue_initial');
+        setMarkingLoadError(true);
+        setMarkingServerConfirmed(false);
+        return;
+      }
+
+      pendingSubsCursorRef.current = subPending.lastDoc;
+      gradedSubsCursorRef.current = subGraded.lastDoc;
+      pendingQaCursorRef.current = qaPending.lastDoc;
+      gradedQaCursorRef.current = qaGraded.lastDoc;
+
+      setHasMoreToMark(subPending.hasMore || qaPending.hasMore);
+      setHasMoreReturned(subGraded.hasMore || qaGraded.hasMore);
+      setMarkingServerConfirmed(countsRes.confirmed || (!subPending.failed && !qaPending.failed));
+
+      const incomingSubs = [...subPending.items, ...subGraded.items];
+      const incomingQa = [...qaPending.items, ...qaGraded.items];
+      setSubmissions((prev) => mergeRecordsById(prev, incomingSubs));
+      setQuizAttempts((prev) =>
+        mergeRecordsById(prev, incomingQa).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
+      );
+    } catch {
+      loadedAdminGroupsRef.current.delete('marking_queue_initial');
+      setMarkingLoadError(true);
+      setMarkingServerConfirmed(false);
+    } finally {
+      setMarkingLoading(false);
+    }
+  };
+
+  const loadMoreToMark = async () => {
+    if (loadingMoreToMark || !hasMoreToMark || useLocalDemo || isQuotaPaused()) return;
+    setLoadingMoreToMark(true);
+    try {
+      const [subPage, qaPage] = await Promise.all([
+        pendingSubsCursorRef.current
+          ? fetchMarkingSubmissionsPage({
+              status: 'Submitted',
+              pageSize: 25,
+              cursor: pendingSubsCursorRef.current,
+            })
+          : Promise.resolve({ items: [] as Submission[], lastDoc: null, hasMore: false, failed: false }),
+        pendingQaCursorRef.current
+          ? fetchMarkingQuizAttemptsPage({
+              mode: 'pending',
+              pageSize: 25,
+              cursor: pendingQaCursorRef.current,
+            })
+          : Promise.resolve({ items: [] as QuizAttempt[], lastDoc: null, hasMore: false, failed: false }),
+      ]);
+      if (subPage.lastDoc) pendingSubsCursorRef.current = subPage.lastDoc;
+      else if (!subPage.hasMore) pendingSubsCursorRef.current = null;
+      if (qaPage.lastDoc) pendingQaCursorRef.current = qaPage.lastDoc;
+      else if (!qaPage.hasMore) pendingQaCursorRef.current = null;
+      setHasMoreToMark(subPage.hasMore || qaPage.hasMore);
+      if (subPage.items.length > 0) {
+        setSubmissions((prev) => mergeRecordsById(prev, subPage.items));
+      }
+      if (qaPage.items.length > 0) {
+        setQuizAttempts((prev) =>
+          mergeRecordsById(prev, qaPage.items).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
+        );
+      }
+    } finally {
+      setLoadingMoreToMark(false);
+    }
+  };
+
+  const loadMoreReturned = async () => {
+    if (loadingMoreReturned || !hasMoreReturned || useLocalDemo || isQuotaPaused()) return;
+    setLoadingMoreReturned(true);
+    try {
+      const [subPage, qaPage] = await Promise.all([
+        gradedSubsCursorRef.current
+          ? fetchMarkingSubmissionsPage({
+              status: 'Graded',
+              pageSize: 25,
+              cursor: gradedSubsCursorRef.current,
+            })
+          : Promise.resolve({ items: [] as Submission[], lastDoc: null, hasMore: false, failed: false }),
+        gradedQaCursorRef.current
+          ? fetchMarkingQuizAttemptsPage({
+              mode: 'graded',
+              pageSize: 25,
+              cursor: gradedQaCursorRef.current,
+            })
+          : Promise.resolve({ items: [] as QuizAttempt[], lastDoc: null, hasMore: false, failed: false }),
+      ]);
+      if (subPage.lastDoc) gradedSubsCursorRef.current = subPage.lastDoc;
+      else if (!subPage.hasMore) gradedSubsCursorRef.current = null;
+      if (qaPage.lastDoc) gradedQaCursorRef.current = qaPage.lastDoc;
+      else if (!qaPage.hasMore) gradedQaCursorRef.current = null;
+      setHasMoreReturned(subPage.hasMore || qaPage.hasMore);
+      if (subPage.items.length > 0) {
+        setSubmissions((prev) => mergeRecordsById(prev, subPage.items));
+      }
+      if (qaPage.items.length > 0) {
+        setQuizAttempts((prev) =>
+          mergeRecordsById(prev, qaPage.items).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
+        );
+      }
+    } finally {
+      setLoadingMoreReturned(false);
+    }
+  };
 
   const loadMoreUsers = async () => {
     if (loadingMoreUsers || !usersHasMore || !usersLastDocRef.current || isQuotaPaused()) return;
@@ -1003,23 +1164,27 @@ export const AdminDashboard: React.FC = () => {
     };
 
     const run = async () => {
+      // 0. Paginated Marking Queue load (loads To mark + Returned 25 at a time + count queries, once)
+      if (
+        ['overview', 'student_monitor', 'results', 'assessment', 'homework'].includes(activeTab) &&
+        !loaded.has('marking_queue_initial')
+      ) {
+        void loadMarkingQueueInitial();
+      }
+
       // 1. Overview & Student Monitor / Results
       if (
         ['overview', 'student_monitor', 'results'].includes(activeTab) &&
         !loaded.has('monitor_results')
       ) {
         loaded.add('monitor_results');
-        const [subsRaw, qaRaw, masteryRaw, attRaw, upRaw, quizzesRaw] = await Promise.all([
-          safeDocs<Submission>('submissions', 25),
-          safeDocs<QuizAttempt>('quizAttempts', 25),
+        const [masteryRaw, attRaw, upRaw, quizzesRaw] = await Promise.all([
           safeDocs<StudentMasteryDoc>('studentMastery', 25),
           safeDocs<AttendanceRecord>('attendance', 50),
           safeDocs<UnitProgress>('unitProgress', 50),
           safeDocs<Quiz>('quizzes', 50),
         ]);
         if (!cancelled) {
-          if (subsRaw) setSubmissions(subsRaw);
-          if (qaRaw) setQuizAttempts(qaRaw.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)));
           if (masteryRaw) setStudentMastery(masteryRaw);
           if (attRaw) setAttendance(attRaw);
           if (upRaw) setUnitProgress(upRaw);
@@ -1097,31 +1262,31 @@ export const AdminDashboard: React.FC = () => {
       }
 
       // 4. Homework
-      if (['homework', 'student_monitor'].includes(activeTab) && !loaded.has('homework_records')) {
+      if (
+        ['homework', 'student_monitor', 'assessment'].includes(activeTab) &&
+        !loaded.has('homework_records')
+      ) {
         loaded.add('homework_records');
-        const [hwRaw, cbRaw, subsRaw] = await Promise.all([
+        const [hwRaw, cbRaw] = await Promise.all([
           safeDocs<HomeworkAssignment>('homework', 25),
           safeDocs<CommentBankItem>('commentBank', 25),
-          safeDocs<Submission>('submissions', 25),
         ]);
         if (!cancelled) {
           if (hwRaw) setHomeworkList(hwRaw);
           if (cbRaw) setCommentBank(cbRaw);
-          if (subsRaw) setSubmissions(subsRaw);
         }
       }
 
       // 5. Assessment (grades, rubrics, reportCards, certificates, commentBank)
       if (activeTab === 'assessment' && !loaded.has('assessment_records')) {
         loaded.add('assessment_records');
-        const [gRaw, rubRaw, rcRaw, certRaw, cbRaw, rlRaw, subsRaw, quizzesRaw] = await Promise.all([
+        const [gRaw, rubRaw, rcRaw, certRaw, cbRaw, rlRaw, quizzesRaw] = await Promise.all([
           safeDocs<Grade>('grades', 25),
           safeDocs<RubricConfig>('rubrics', 25),
           safeDocs<ReportCard>('reportCards', 25),
           safeDocs<Certificate>('certificates', 25),
           safeDocs<CommentBankItem>('commentBank', 25),
           safeDocs<ReusableRubric>('rubricLibrary', 25),
-          safeDocs<Submission>('submissions', 25),
           safeDocs<Quiz>('quizzes', 50),
         ]);
         if (!cancelled) {
@@ -1131,7 +1296,6 @@ export const AdminDashboard: React.FC = () => {
           if (certRaw) setCertificates(certRaw);
           if (cbRaw) setCommentBank(cbRaw);
           if (rlRaw) setRubricLibrary(rlRaw);
-          if (subsRaw) setSubmissions(subsRaw);
           if (quizzesRaw) setQuizzes(mergeById(getStarterQuizzesOnly(), quizzesRaw));
         }
       }
@@ -2011,8 +2175,14 @@ export const AdminDashboard: React.FC = () => {
 
   // Phase 2 Admin Assessment Handlers
   const pendingMarkingCount = useMemo(
-    () => countPendingMarkingItems(submissions, quizAttempts),
-    [submissions, quizAttempts]
+    () =>
+      countPendingMarkingItems(submissions, quizAttempts, null, {
+        classes,
+        users,
+        drafts: markingDrafts,
+        extraStaffUids: effectiveProfile?.uid ? [effectiveProfile.uid] : [],
+      }),
+    [submissions, quizAttempts, classes, users, markingDrafts, effectiveProfile?.uid]
   );
 
   const handleAdminApproveSubmission = async (params: {
@@ -2021,6 +2191,7 @@ export const AdminDashboard: React.FC = () => {
     score: number;
     maxScore: number;
     approvedFeedback: string;
+    isEdit?: boolean;
   }) => {
     if (useLocalDemo) {
       const now = new Date().toISOString();
@@ -2062,9 +2233,44 @@ export const AdminDashboard: React.FC = () => {
         grades: [...prev.grades.filter((g) => g.id !== newGrade.id), newGrade],
       }));
     } else {
-      await gradeSubmission({ ...params, actor });
+      const { updatedSubmission, grade } = await gradeSubmission({ ...params, actor });
+      setSubmissions((prev) =>
+        prev.some((s) => s.id === updatedSubmission.id)
+          ? prev.map((s) => (s.id === updatedSubmission.id ? updatedSubmission : s))
+          : [updatedSubmission, ...prev]
+      );
+      setGrades((prev) => [...prev.filter((g) => g.id !== grade.id), grade]);
+      if (params.submission.quizId && params.submission.studentId) {
+        const now = updatedSubmission.gradedAt || new Date().toISOString();
+        setQuizAttempts((prev) =>
+          prev.map((qa) => {
+            if (qa.studentId !== params.submission.studentId || qa.quizId !== params.submission.quizId) {
+              return qa;
+            }
+            const isSpeaking =
+              params.submission.assessmentType === 'Speaking' ||
+              params.submission.rubricType === 'speaking' ||
+              qa.optionalSpeakingStatus === 'waiting_teacher';
+            return {
+              ...qa,
+              teacherReviewNeeded: false,
+              status: 'Graded',
+              ...(isSpeaking
+                ? {
+                    optionalSpeakingStatus: 'graded' as const,
+                    optionalSpeakingScore: updatedSubmission.score,
+                    optionalSpeakingMaxScore: updatedSubmission.maxScore,
+                  }
+                : {}),
+              manualOverrideReason: updatedSubmission.approvedFeedback || '',
+              overriddenBy: actor.email,
+              overriddenAt: now,
+            };
+          })
+        );
+      }
     }
-    showToast(`Published ${params.score}/${params.maxScore} for ${params.submission.studentName}.`);
+    showToast(params.isEdit ? 'Updated' : `Returned to ${params.submission.studentName}`);
   };
 
   const handleAdminApproveAttemptReview = async (params: {
@@ -2075,15 +2281,19 @@ export const AdminDashboard: React.FC = () => {
     score: number;
     maxScore: number;
     approvedFeedback: string;
+    isEdit?: boolean;
   }) => {
     if (useLocalDemo) {
       const now = new Date().toISOString();
       const scorePct = Math.round((params.score / Math.max(1, params.maxScore)) * 100);
       const isSpeaking =
         params.rubricType === 'speaking' ||
-        params.attempt.optionalSpeakingStatus === 'waiting_teacher';
+        params.attempt.optionalSpeakingStatus === 'waiting_teacher' ||
+        params.attempt.optionalSpeakingStatus === 'graded';
       const nextAnswers = (params.attempt.answers || []).map((ans) =>
-        ans.status === 'Waiting for teacher' || ans.needsTeacherReview
+        ans.status === 'Waiting for teacher' ||
+        ans.needsTeacherReview ||
+        (params.isEdit && ans.status === 'Approved')
           ? {
               ...ans,
               status: 'Approved' as const,
@@ -2138,9 +2348,15 @@ export const AdminDashboard: React.FC = () => {
         grades: [...prev.grades.filter((g) => g.id !== newGrade.id), newGrade],
       }));
     } else {
-      await gradeQuizAttemptReview({ ...params, actor });
+      const { updatedAttempt, grade } = await gradeQuizAttemptReview({ ...params, actor });
+      setQuizAttempts((prev) =>
+        prev.some((a) => a.id === updatedAttempt.id)
+          ? prev.map((a) => (a.id === updatedAttempt.id ? updatedAttempt : a))
+          : [updatedAttempt, ...prev]
+      );
+      setGrades((prev) => [...prev.filter((g) => g.id !== grade.id), grade]);
     }
-    showToast(`Published ${params.score}/${params.maxScore} for ${params.attempt.studentName}.`);
+    showToast(params.isEdit ? 'Updated' : `Returned to ${params.attempt.studentName}`);
   };
 
   const handleAdminSaveQuiz = async (
@@ -5040,6 +5256,8 @@ export const AdminDashboard: React.FC = () => {
             unitProgress={unitProgress}
             submissions={submissions}
             masteryDocs={studentMastery}
+            allUsers={users}
+            markingDrafts={markingDrafts}
             onAssignWeakTagPractice={async (params) => {
               const actor = {
                 uid: effectiveProfile?.uid || 'demo_owner_hein',
@@ -5751,6 +5969,9 @@ export const AdminDashboard: React.FC = () => {
               attendance={attendance}
               grades={grades}
               submissions={submissions}
+              quizAttempts={quizAttempts}
+              markingDrafts={markingDrafts}
+              pendingMarkingCount={pendingMarkingCount}
               invoices={invoices}
               payments={payments}
               expenses={expenses}
@@ -7920,14 +8141,30 @@ export const AdminDashboard: React.FC = () => {
                 submissions={submissions}
                 quizAttempts={quizAttempts}
                 classes={classes}
+                users={users}
+                quizzes={quizzes}
+                homeworkList={homeworkList}
                 rubrics={rubrics}
                 commentBank={commentBank}
+                actorUid={actor.uid}
+                actorName={effectiveProfile?.displayName || 'Teacher Hein'}
+                userTimeZone={activeAdminTimeZone}
                 initialStudentId={markingStudentFilter}
                 initialItemId={markingItemFilter}
                 onClearStudentFilter={() => {
                   setMarkingStudentFilter(null);
                   setMarkingItemFilter(null);
                 }}
+                isLoading={markingLoading}
+                loadError={markingLoadError}
+                serverConfirmed={useLocalDemo ? true : markingServerConfirmed}
+                onRetryLoad={() => void loadMarkingQueueInitial(true)}
+                hasMoreToMark={hasMoreToMark}
+                loadingMoreToMark={loadingMoreToMark}
+                onLoadMoreToMark={loadMoreToMark}
+                hasMoreReturned={hasMoreReturned}
+                loadingMoreReturned={loadingMoreReturned}
+                onLoadMoreReturned={loadMoreReturned}
                 onApproveGrade={handleAdminApproveSubmission}
                 onApproveAttemptReview={handleAdminApproveAttemptReview}
               />
