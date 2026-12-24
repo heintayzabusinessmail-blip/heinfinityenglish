@@ -15,9 +15,13 @@ export const PendingApprovalPage: React.FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
 
-  const [code, setCode] = useState(() =>
-    formatJoinCodeInput(sessionStorage.getItem('heinfinity_pending_join_code') || '')
-  );
+  const [code, setCode] = useState(() => {
+    try {
+      return formatJoinCodeInput(sessionStorage.getItem('heinfinity_pending_join_code') || '');
+    } catch {
+      return '';
+    }
+  });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -63,9 +67,13 @@ export const PendingApprovalPage: React.FC = () => {
   // Automatically redeem join code if student came from a class join link + Google Sign-In
   useEffect(() => {
     if (!profile || autoRedeemAttemptedRef.current) return;
-    const pendingCode = formatJoinCodeInput(
-      sessionStorage.getItem('heinfinity_pending_join_code') || ''
-    );
+    let storedCode = '';
+    try {
+      storedCode = sessionStorage.getItem('heinfinity_pending_join_code') || '';
+    } catch {
+      storedCode = '';
+    }
+    const pendingCode = formatJoinCodeInput(storedCode);
     if (pendingCode && isJoinCodeComplete(pendingCode)) {
       autoRedeemAttemptedRef.current = true;
       executeJoinCodeRedeem(pendingCode);

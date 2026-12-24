@@ -42,6 +42,12 @@
     color: #F4EDEF;
   }
 
+  button,
+  [role="tab"],
+  a {
+    touch-action: manipulation;
+  }
+
   h1, h2, h3, h4, .font-heading {
     font-family: var(--font-display);
     font-weight: 600;
@@ -414,20 +420,24 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Progressive overflow-x clipping: older iOS Safari falls back to hidden, Safari 16+ uses clip */
+.hq-overflow-x-safe {
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
 @keyframes hq-bulb-glow {
   0%, 100% {
-    opacity: 0.72;
-    filter: brightness(0.92);
+    opacity: 0.68;
   }
   50% {
     opacity: 1;
-    filter: brightness(1.14);
   }
 }
 
 @keyframes hq-window-warmth {
   0%, 100% {
-    opacity: 0.78;
+    opacity: 0.76;
   }
   50% {
     opacity: 1;
@@ -436,30 +446,38 @@
 
 @keyframes hq-snow-fall {
   0% {
+    -webkit-transform: translate3d(0, -12px, 0);
     transform: translate3d(0, -12px, 0);
   }
   50% {
+    -webkit-transform: translate3d(10px, 260px, 0);
     transform: translate3d(10px, 260px, 0);
   }
   100% {
+    -webkit-transform: translate3d(-6px, 540px, 0);
     transform: translate3d(-6px, 540px, 0);
   }
 }
 
 @keyframes hq-ornament-swing {
   0% {
+    -webkit-transform: rotate(0deg);
     transform: rotate(0deg);
   }
   25% {
+    -webkit-transform: rotate(9deg);
     transform: rotate(9deg);
   }
   55% {
+    -webkit-transform: rotate(-6deg);
     transform: rotate(-6deg);
   }
   80% {
+    -webkit-transform: rotate(3deg);
     transform: rotate(3deg);
   }
   100% {
+    -webkit-transform: rotate(0deg);
     transform: rotate(0deg);
   }
 }
@@ -481,6 +499,11 @@
   will-change: transform;
 }
 
+.hq-card-ornament {
+  -webkit-transform-origin: 50% 0%;
+  transform-origin: 50% 0%;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .group:hover .hq-card-ornament {
     animation: hq-ornament-swing 1.15s ease-in-out 1;
@@ -492,6 +515,7 @@ html.hq-seasonal-paused .hq-seasonal-bulb,
 html.hq-seasonal-paused .hq-window-glow,
 html.hq-seasonal-paused .hq-seasonal-flake,
 html.hq-seasonal-paused .hq-card-ornament {
+  -webkit-animation-play-state: paused !important;
   animation-play-state: paused !important;
 }
 
@@ -505,6 +529,7 @@ html.hq-seasonal-paused .hq-card-ornament {
   .hq-card-ornament {
     animation: none !important;
     opacity: 0.92 !important;
+    -webkit-transform: none !important;
     transform: none !important;
   }
   .hq-seasonal-flake {

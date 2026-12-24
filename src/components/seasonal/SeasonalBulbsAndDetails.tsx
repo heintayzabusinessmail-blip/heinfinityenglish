@@ -133,6 +133,8 @@ export const HomepageBulbGarland: React.FC<{ language?: string }> = ({ language 
       <div className="hidden sm:block max-w-[1200px] mx-auto px-3" aria-hidden="true">
         <svg
           viewBox="0 0 1200 48"
+          width="1200"
+          height="48"
           className="w-full h-10 md:h-11 pointer-events-none select-none overflow-visible"
           preserveAspectRatio="xMidYMin meet"
         >
@@ -165,6 +167,8 @@ export const HomepageBulbGarland: React.FC<{ language?: string }> = ({ language 
       <div className="sm:hidden w-full px-1" aria-hidden="true">
         <svg
           viewBox="0 0 420 50"
+          width="420"
+          height="50"
           className="w-full h-10 pointer-events-none select-none overflow-visible"
           preserveAspectRatio="xMidYMin meet"
         >
@@ -210,7 +214,7 @@ export const SidebarBulbGarland: React.FC<{ className?: string }> = ({ className
       aria-hidden="true"
       className={`px-3 pb-1.5 -mt-1 pointer-events-none select-none print:hidden ${className}`}
     >
-      <svg viewBox="0 0 220 38" className="w-full h-8 overflow-visible">
+      <svg viewBox="0 0 220 38" width="220" height="38" className="w-full h-8 overflow-visible">
         <path
           d="M2 5 Q110 34 218 5"
           fill="none"
@@ -242,7 +246,7 @@ export const SidebarPineTree: React.FC<{ className?: string }> = ({ className = 
       aria-hidden="true"
       className={`pointer-events-none select-none print:hidden flex justify-center pt-3 pb-1 ${className}`}
     >
-      <svg viewBox="0 0 110 74" className="w-24 h-16">
+      <svg viewBox="0 0 110 74" width="110" height="74" className="w-24 h-16">
         {/* Soft snow hill */}
         <path
           d="M8 70 Q55 56 102 70 Z"
@@ -289,6 +293,8 @@ export const PineWreathRing: React.FC<{ className?: string }> = ({ className = '
   return (
     <svg
       viewBox="0 0 100 100"
+      width="100"
+      height="100"
       aria-hidden="true"
       className={`pointer-events-none select-none print:hidden ${className}`}
       fill="none"
@@ -339,6 +345,8 @@ export const ButtonSnowCap: React.FC<{ className?: string }> = ({ className = ''
   return (
     <svg
       viewBox="0 0 120 14"
+      width="120"
+      height="14"
       aria-hidden="true"
       preserveAspectRatio="none"
       className={`pointer-events-none select-none print:hidden absolute -top-[4px] left-2 right-2 h-[9px] w-[calc(100%-1rem)] ${className}`}
@@ -371,7 +379,7 @@ export const CourseCardOrnament: React.FC<{ variant: number }> = ({ variant }) =
       aria-hidden="true"
       className="hq-card-ornament pointer-events-none select-none print:hidden absolute -top-2 right-3.5 z-10 block origin-top"
     >
-      <svg viewBox="0 0 32 42" className="w-7 h-9 overflow-visible">
+      <svg viewBox="0 0 32 42" width="32" height="42" className="w-7 h-9 overflow-visible">
         {/* Short warm gold hanging thread */}
         <line x1="16" y1="0" x2="16" y2="11" stroke="#D49526" strokeWidth="1.4" strokeLinecap="round" />
         {/* Tiny pine leaf accent at the cap */}
@@ -461,7 +469,13 @@ export const SnowSectionDivider: React.FC<{ variant?: 'a' | 'b' }> = ({ variant 
 
   return (
     <div aria-hidden="true" className="w-full overflow-hidden pointer-events-none select-none print:hidden -mb-1">
-      <svg viewBox="0 0 1200 28" preserveAspectRatio="none" className="w-full h-5 sm:h-6 block">
+      <svg
+        viewBox="0 0 1200 28"
+        width="1200"
+        height="28"
+        preserveAspectRatio="none"
+        className="w-full h-5 sm:h-6 block"
+      >
         <path d={backPath} fill="#EFE5DC" className="dark:fill-[#232D3E]" />
         <path d={frontPath} fill="#FFFDF8" className="dark:fill-[#1A2230]" />
       </svg>
@@ -479,6 +493,8 @@ export const PageTitleSprig: React.FC<{ className?: string }> = ({ className = '
   return (
     <svg
       viewBox="0 0 46 22"
+      width="46"
+      height="22"
       aria-hidden="true"
       className={`inline-block shrink-0 pointer-events-none select-none print:hidden ${className}`}
       fill="none"

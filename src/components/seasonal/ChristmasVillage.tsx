@@ -136,8 +136,10 @@ export const HeroChristmasVillage: React.FC = () => {
       {/* DESKTOP & TABLET FULL VILLAGE (6 houses, 3 snowy hill layers, decorated tree, curved path, wooden sign) */}
       <svg
         viewBox="0 0 1200 225"
-        className="hidden sm:block w-full h-auto block"
-        preserveAspectRatio="xMidYMax slice"
+        width="1200"
+        height="225"
+        className="hidden sm:block w-full h-auto aspect-[1200/225]"
+        preserveAspectRatio="xMidYMax meet"
       >
         {/* Night sky panel in dark mode only (light mode blends naturally into #FFF2EC page) */}
         <rect
@@ -146,11 +148,12 @@ export const HeroChristmasVillage: React.FC = () => {
           width="1200"
           height="225"
           rx="18"
-          className="fill-transparent dark:fill-[#1E3354]"
+          fill="none"
+          className="dark:fill-[#1E3354]"
         />
 
-        {/* Quiet stars & crescent moon (dark mode only) */}
-        <g className="hidden dark:block">
+        {/* Quiet stars & crescent moon (dark mode only — opacity works reliably on SVG <g> in Safari) */}
+        <g className="opacity-0 dark:opacity-100">
           {[
             [74, 34, 1.8],
             [162, 22, 1.4],
@@ -329,8 +332,10 @@ export const HeroChristmasVillage: React.FC = () => {
       {/* PHONE 390px SIMPLIFIED VILLAGE (3 houses, decorated tree, curved path, wooden sign) */}
       <svg
         viewBox="0 0 420 170"
-        className="sm:hidden w-full h-auto block"
-        preserveAspectRatio="xMidYMax slice"
+        width="420"
+        height="170"
+        className="sm:hidden w-full h-auto aspect-[420/170] block"
+        preserveAspectRatio="xMidYMax meet"
       >
         <rect
           x="0"
@@ -338,9 +343,10 @@ export const HeroChristmasVillage: React.FC = () => {
           width="420"
           height="170"
           rx="14"
-          className="fill-transparent dark:fill-[#1E3354]"
+          fill="none"
+          className="dark:fill-[#1E3354]"
         />
-        <g className="hidden dark:block">
+        <g className="opacity-0 dark:opacity-100">
           <circle cx="48" cy="24" r="1.6" fill="#FFFDF8" opacity="0.85" />
           <circle cx="136" cy="18" r="1.4" fill="#FFFDF8" opacity="0.8" />
           <circle cx="242" cy="26" r="1.8" fill="#FFFDF8" opacity="0.85" />
@@ -417,7 +423,13 @@ export const EveningSignInVillage: React.FC<{ className?: string }> = ({ classNa
       aria-hidden="true"
       className={`w-full overflow-hidden rounded-2xl pointer-events-none select-none print:hidden ${className}`}
     >
-      <svg viewBox="0 0 640 132" className="w-full h-auto block" preserveAspectRatio="xMidYMax slice">
+      <svg
+        viewBox="0 0 640 132"
+        width="640"
+        height="132"
+        className="w-full h-auto aspect-[640/132] block"
+        preserveAspectRatio="xMidYMax meet"
+      >
         {/* Quiet night blue sky */}
         <rect x="0" y="0" width="640" height="132" fill="#1E3354" />
         {/* A few calm stars & crescent moon */}
@@ -521,9 +533,15 @@ export const StudentHomeVillageCard: React.FC<{ language?: string }> = ({ langua
 
       {/* Compact colourful storybook village scene along bottom of the card */}
       <div aria-hidden="true" className="w-full overflow-hidden pointer-events-none select-none">
-        <svg viewBox="0 0 720 84" className="w-full h-16 sm:h-[74px] block" preserveAspectRatio="xMidYMax slice">
+        <svg
+          viewBox="0 0 720 84"
+          width="720"
+          height="84"
+          className="w-full h-16 sm:h-[74px] block"
+          preserveAspectRatio="xMidYMax slice"
+        >
           <rect x="0" y="0" width="720" height="84" fill="#FFF2EC" className="dark:fill-[#1E3354]" />
-          <g className="hidden dark:block">
+          <g className="opacity-0 dark:opacity-100">
             <circle cx="88" cy="16" r="1.4" fill="#FFFDF8" opacity="0.85" />
             <circle cx="242" cy="14" r="1.6" fill="#FFD23F" opacity="0.85" />
             <circle cx="436" cy="18" r="1.4" fill="#FFFDF8" opacity="0.8" />
@@ -578,7 +596,13 @@ export const FooterPineRow: React.FC = () => {
 
   return (
     <div aria-hidden="true" className="w-full overflow-hidden pointer-events-none select-none print:hidden">
-      <svg viewBox="0 0 1200 72" className="w-full h-12 sm:h-16 block" preserveAspectRatio="xMidYMax slice">
+      <svg
+        viewBox="0 0 1200 72"
+        width="1200"
+        height="72"
+        className="w-full h-12 sm:h-16 block"
+        preserveAspectRatio="xMidYMax slice"
+      >
         {/* Back gentle snow ridge */}
         <path d="M0 56 Q280 38 620 52 T1200 48 L1200 72 L0 72 Z" fill="#F3EAE0" className="dark:fill-[#1D2D46]" />
         {/* Varied row of storybook pines (uneven heights & spacing) */}

@@ -608,7 +608,16 @@ export const StaffHomeworkWorkspace: React.FC<StaffHomeworkWorkspaceProps> = ({
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+      const mimeType =
+        typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+          ? MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+            ? 'audio/webm;codecs=opus'
+            : MediaRecorder.isTypeSupported('audio/webm')
+              ? 'audio/webm'
+              : MediaRecorder.isTypeSupported('audio/mp4')
+                ? 'audio/mp4'
+                : ''
+          : '';
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       chunksRef.current = [];
       recorder.ondataavailable = (ev) => {
@@ -621,10 +630,12 @@ export const StaffHomeworkWorkspace: React.FC<StaffHomeworkWorkspaceProps> = ({
           timerRef.current = null;
         }
         setRecordingFeedback(false);
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        const resolvedMime = recorder.mimeType || mimeType || 'audio/mp4';
+        const ext = resolvedMime.includes('mp4') ? 'm4a' : 'webm';
+        const blob = new Blob(chunksRef.current, { type: resolvedMime });
         if (blob.size === 0) return;
-        const file = new File([blob], `teacher_feedback_${Date.now()}.webm`, {
-          type: recorder.mimeType || 'audio/webm',
+        const file = new File([blob], `teacher_feedback_${Date.now()}.${ext}`, {
+          type: resolvedMime,
         });
         await handleUploadFeedbackAudio(file);
       };

@@ -470,11 +470,15 @@ export function useStudentActivityTracker({
     if (!enabled || !student?.uid || student.uid.startsWith('demo_')) return;
     if (signedInLoggedRef.current) return;
     const key = `heinfinity_signed_in_logged_${student.uid}`;
-    if (sessionStorage.getItem(key)) {
-      signedInLoggedRef.current = true;
-      return;
+    try {
+      if (sessionStorage.getItem(key)) {
+        signedInLoggedRef.current = true;
+        return;
+      }
+      sessionStorage.setItem(key, '1');
+    } catch {
+      // Ignore Safari Private Browsing / restricted storage errors
     }
-    sessionStorage.setItem(key, '1');
     signedInLoggedRef.current = true;
     void recordActivity('signed_in', 'Signed in to Student Portal');
   }, [enabled, student?.uid, recordActivity]);

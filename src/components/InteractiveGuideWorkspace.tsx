@@ -1674,7 +1674,11 @@ export const FirstSignInTourModal: React.FC<FirstSignInTourModalProps> = ({
   useEffect(() => {
     if (!profile || !profile.uid) return;
     const sessionKey = `heinfinity_tour_prompted_${profile.uid}`;
-    if (sessionStorage.getItem(sessionKey)) return;
+    try {
+      if (sessionStorage.getItem(sessionKey)) return;
+    } catch {
+      // Ignore Safari Private Browsing / restricted storage errors
+    }
 
     const gp = profile.guideProgress;
     const badge = computeGuideBadgeText(role, gp, customGuides);
@@ -1695,13 +1699,21 @@ export const FirstSignInTourModal: React.FC<FirstSignInTourModalProps> = ({
   const dismissCount = profile.guideProgress?.tourDismissCount || 0;
 
   const handleStart = async () => {
-    sessionStorage.setItem(`heinfinity_tour_prompted_${profile.uid}`, '1');
+    try {
+      sessionStorage.setItem(`heinfinity_tour_prompted_${profile.uid}`, '1');
+    } catch {
+      // Ignore storage error
+    }
     setVisible(false);
     onStartTour();
   };
 
   const handleLater = async () => {
-    sessionStorage.setItem(`heinfinity_tour_prompted_${profile.uid}`, '1');
+    try {
+      sessionStorage.setItem(`heinfinity_tour_prompted_${profile.uid}`, '1');
+    } catch {
+      // Ignore storage error
+    }
     setVisible(false);
     const nextCount = dismissCount + 1;
     const nextProgress: UserGuideProgress = {

@@ -298,7 +298,7 @@ export function toFirestoreSessionPayload(
     ...(session.lessonNotes !== undefined ? { lessonNotes: (session.lessonNotes || '').slice(0, 2000) } : {}),
     ...(session.attendanceConfirmed !== undefined ? { attendanceConfirmed: Boolean(session.attendanceConfirmed) } : {}),
     ...(session.completedBy ? { completedBy: session.completedBy.slice(0, 128) } : {}),
-    ...(session.completedByName ? { completedByName: session.completedByName.slice(0, 140) } : {}),
+    ...(session.completedByName ? { completedByName: session.completedByName.slice(0, 120) } : {}),
     ...(session.completedByRole ? { completedByRole: session.completedByRole } : {}),
     ...(session.completedAt ? { completedAt: session.completedAt.slice(0, 40) } : {}),
     ...(session.completedEarlyConfirmed !== undefined
@@ -12808,28 +12808,58 @@ export async function updateSessionCompletionStatus(params: {
   };
 
   try {
-    if (nextStatus === 'Completed') {
-      await updateDoc(doc(db, 'sessions', session.id), {
-        status: 'Completed',
-        completedBy: actor.uid,
-        completedByName: actorName,
-        completedByRole: actor.role,
-        completedAt: nowIso,
-        completedEarlyConfirmed: Boolean(isFutureDate && earlyConfirmed),
-        statusHistory: nextHistory,
-        updatedAt: nowIso,
-      });
-    } else {
-      await updateDoc(doc(db, 'sessions', session.id), {
-        status: nextStatus,
-        completedBy: deleteField(),
-        completedByName: deleteField(),
-        completedByRole: deleteField(),
-        completedAt: deleteField(),
-        completedEarlyConfirmed: deleteField(),
-        statusHistory: nextHistory,
-        updatedAt: nowIso,
-      });
+    const runStatusUpdate = async () => {
+      if (nextStatus === 'Completed') {
+        await updateDoc(doc(db, 'sessions', session.id), {
+          status: 'Completed',
+          completedBy: actor.uid,
+          completedByName: actorName,
+          completedByRole: actor.role,
+          completedAt: nowIso,
+          completedEarlyConfirmed: Boolean(isFutureDate && earlyConfirmed),
+          statusHistory: nextHistory,
+          updatedAt: nowIso,
+        });
+      } else {
+        await updateDoc(doc(db, 'sessions', session.id), {
+          status: nextStatus,
+          completedBy: deleteField(),
+          completedByName: deleteField(),
+          completedByRole: deleteField(),
+          completedAt: deleteField(),
+          completedEarlyConfirmed: deleteField(),
+          statusHistory: nextHistory,
+          updatedAt: nowIso,
+        });
+      }
+    };
+
+    try {
+      await runStatusUpdate();
+    } catch (updateErr) {
+      const errCode = (updateErr as { code?: string })?.code || '';
+      const errMsg = updateErr instanceof Error ? updateErr.message : String(updateErr || '');
+      const isNotFound =
+        errCode === 'not-found' || /no document to update|not-found/i.test(errMsg);
+      if (!isNotFound) {
+        throw updateErr;
+      }
+      // Session was synthesized client-side or not yet persisted — materialize it cleanly
+      const enrichedSession: ClassSession = {
+        ...updatedSession,
+        teacherIds:
+          updatedSession.teacherIds && updatedSession.teacherIds.length > 0
+            ? updatedSession.teacherIds
+            : cohort?.teacherIds || [],
+        studentIds:
+          updatedSession.studentIds && updatedSession.studentIds.length > 0
+            ? updatedSession.studentIds
+            : cohort?.studentIds || [],
+        ...(cohort?.guardianIds && !updatedSession.guardianIds
+          ? { guardianIds: cohort.guardianIds }
+          : {}),
+      };
+      await setDoc(doc(db, 'sessions', session.id), toFirestoreSessionPayload(enrichedSession));
     }
 
     await writeAuditLog(

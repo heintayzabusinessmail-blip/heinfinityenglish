@@ -1053,9 +1053,9 @@ export const Layout: React.FC<{
       dismissedBannerId !== notificationBanner.id;
 
     return (
-      <div className="min-h-screen flex bg-[#FCF8F7] dark:bg-[#151214] text-[#1F1A1C] dark:text-[#F4EDEF]">
+      <div className="min-h-screen supports-[min-height:100dvh]:min-h-[100dvh] flex bg-[#FCF8F7] dark:bg-[#151214] text-[#1F1A1C] dark:text-[#F4EDEF]">
         {/* Fixed Left Sidebar (Desktop/Tablet >= lg) */}
-        <aside className="hidden lg:block w-[260px] shrink-0 border-r border-[#EFE5E3] dark:border-[#2E272B] sticky top-0 h-screen z-30">
+        <aside className="hidden lg:block w-[260px] shrink-0 border-r border-[#EFE5E3] dark:border-[#2E272B] sticky top-0 h-screen supports-[height:100dvh]:h-[100dvh] z-30">
           {renderSidebarContent(false)}
         </aside>
 
@@ -1253,7 +1253,7 @@ export const Layout: React.FC<{
                   <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] leading-tight inline-flex items-center gap-2.5 flex-wrap">
                     <span>{pageHeader.title}</span>
                     {seasonalMode === 'student_other' && getSeasonalThemeState().isActive && (
-                      <PageTitleSprig className="w-9 h-4.5" />
+                      <PageTitleSprig className="w-9 h-[18px]" />
                     )}
                   </h1>
                   <p className="text-sm text-[#6E6468] dark:text-[#A99EA2] max-w-2xl">

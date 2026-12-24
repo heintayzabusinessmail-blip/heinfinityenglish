@@ -52,6 +52,7 @@ import {
   detectDurationPreset,
   formatDurationSummaryLabel,
   formatSessionLocalTime,
+  normalizeUtcIsoString,
 } from '../utils/worldTime';
 import {
   addExtraOrMakeupSession,
@@ -66,7 +67,7 @@ import {
 } from '../services/firestoreService';
 import { evaluateBlockVisibilityForStudent } from '../utils/contentStudio';
 import { normalizeClassSessionsForStudent } from '../utils/sessionLessonResolver';
-import { doc, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, limit, query, updateDoc, where } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { getMyanmarTodayIso } from '../utils/myanmar';
 import { ClassLessonPrepareModal } from './ClassLessonPrepareModal';
@@ -589,18 +590,120 @@ export function EditClassScheduleAndLessonsModal({
   const [extraTopic, setExtraTopic] = useState('');
   const [addingExtra, setAddingExtra] = useState(false);
   const [structureTick, setStructureTick] = useState(0);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [fetchedClassSessions, setFetchedClassSessions] = useState<ClassSession[] | null>(null);
+  const [fetchedClassLessons, setFetchedClassLessons] = useState<ClassLessonDoc[] | null>(null);
+  const [localSessionOverrides, setLocalSessionOverrides] = useState<Record<string, ClassSession>>({});
+
+  // Load ALL real Firestore sessions & classLessons for this specific cohort when the modal opens
+  // so the global portal limit(50) listener never hides this class's real sessions or causes synthetic fallback docs.
+  useEffect(() => {
+    if (!open || !cohort?.id) {
+      setFetchedClassSessions(null);
+      setFetchedClassLessons(null);
+      setLocalSessionOverrides({});
+      return;
+    }
+    let cancelled = false;
+    const isAdminActor = actor.role === 'owner' || actor.role === 'admin';
+    const loadCohortRecords = async () => {
+      try {
+        const sessQuery = isAdminActor
+          ? query(collection(db, 'sessions'), where('classId', '==', cohort.id), limit(200))
+          : query(
+              collection(db, 'sessions'),
+              where('teacherIds', 'array-contains', actor.uid),
+              limit(250)
+            );
+        const classLessonsQuery = isAdminActor
+          ? query(collection(db, 'classLessons'), where('classId', '==', cohort.id), limit(200))
+          : query(
+              collection(db, 'classLessons'),
+              where('teacherIds', 'array-contains', actor.uid),
+              limit(250)
+            );
+
+        const [sessSnap, clSnap] = await Promise.all([
+          getDocs(sessQuery).catch(() => null),
+          getDocs(classLessonsQuery).catch(() => null),
+        ]);
+        if (cancelled) return;
+
+        if (sessSnap) {
+          const loaded = sessSnap.docs
+            .map((d) => {
+              const raw = d.data() as ClassSession;
+              return {
+                ...raw,
+                id: d.id,
+                startAtUtc: normalizeUtcIsoString(raw.startAtUtc),
+                endAtUtc: normalizeUtcIsoString(raw.endAtUtc),
+              } as ClassSession;
+            })
+            .filter((s) => s.classId === cohort.id);
+          setFetchedClassSessions(loaded);
+        }
+
+        if (clSnap) {
+          const loadedCl = clSnap.docs
+            .map((d) => ({ ...(d.data() as ClassLessonDoc), id: d.id }))
+            .filter((cl) => cl.classId === cohort.id);
+          setFetchedClassLessons(loadedCl);
+        }
+      } catch {
+        // Fallback cleanly to parent-supplied existingSessions/classLessonsDocs
+      }
+    };
+    void loadCohortRecords();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, cohort?.id, actor.role, actor.uid, reloadTick]);
+
+  const effectiveClassLessonsDocs = useMemo(() => {
+    const merged = new Map<string, ClassLessonDoc>();
+    for (const cl of classLessonsDocs) {
+      if (cl?.id) merged.set(cl.id, cl);
+    }
+    if (fetchedClassLessons) {
+      for (const cl of fetchedClassLessons) {
+        if (cl?.id) merged.set(cl.id, cl);
+      }
+    }
+    return Array.from(merged.values());
+  }, [classLessonsDocs, fetchedClassLessons]);
 
   const classSessions = useMemo(() => {
     if (!cohort) return [];
+    const baseSessions =
+      fetchedClassSessions !== null
+        ? fetchedClassSessions
+        : existingSessions.filter((s) => s.classId === cohort.id);
+    const mergedById = new Map<string, ClassSession>();
+    for (const s of baseSessions) {
+      mergedById.set(s.id, s);
+    }
+    for (const [sid, override] of Object.entries(localSessionOverrides)) {
+      mergedById.set(sid, override);
+    }
     return normalizeClassSessionsForStudent({
-      sessions: existingSessions.filter((s) => s.classId === cohort.id),
+      sessions: Array.from(mergedById.values()),
       classes: [cohort],
       publishedStudioLessons: contentStudioLessons,
       attendance,
+      classLessons: effectiveClassLessonsDocs,
     }).sort((a, b) =>
       `${a.date} ${a.startTimeMmt}`.localeCompare(`${b.date} ${b.startTimeMmt}`)
     );
-  }, [existingSessions, cohort, contentStudioLessons, attendance]);
+  }, [
+    fetchedClassSessions,
+    existingSessions,
+    localSessionOverrides,
+    cohort,
+    contentStudioLessons,
+    attendance,
+    effectiveClassLessonsDocs,
+  ]);
 
   useEffect(() => {
     if (!open || !cohort) return;
@@ -713,14 +816,14 @@ export function EditClassScheduleAndLessonsModal({
     return buildReorderSessionsToEmpowerPreview({
       cohort,
       sessions: classSessions,
-      classLessons: classLessonsDocs,
+      classLessons: effectiveClassLessonsDocs,
       lessonItems: existingClassLessons,
       allLessons: contentStudioLessons,
     });
   }, [
     cohort,
     classSessions,
-    classLessonsDocs,
+    effectiveClassLessonsDocs,
     existingClassLessons,
     contentStudioLessons,
     structureTick,
@@ -807,6 +910,8 @@ export function EditClassScheduleAndLessonsModal({
         // Non-fatal
       }
       setConfirmShortenRemove(false);
+      setLocalSessionOverrides({});
+      setReloadTick((t) => t + 1);
       setStatusBanner(
         `Saved schedule & dates (${startDate} to ${endDate}) ✓ Kept all lessons & quizzes in order (${res.finalSessions.length} sessions${
           res.updatedInvoicesCount > 0 ? ` · ${res.updatedInvoicesCount} unpaid invoice(s) updated` : ''
@@ -1387,7 +1492,7 @@ export function EditClassScheduleAndLessonsModal({
                           const res = await reorderClassSessionsToEmpowerOrder({
                             cohort,
                             sessions: classSessions,
-                            classLessons: classLessonsDocs,
+                            classLessons: effectiveClassLessonsDocs,
                             lessonItems: existingClassLessons,
                             allLessons: contentStudioLessons,
                             actor: {
@@ -1397,6 +1502,8 @@ export function EditClassScheduleAndLessonsModal({
                             },
                           });
                           setShowEmpowerReorderPreview(false);
+                          setLocalSessionOverrides({});
+                          setReloadTick((t) => t + 1);
                           setStatusBanner(
                             `Re-ordered ${res.updatedSessionsCount} session(s) to Empower order (Unit 1: 1A, 1B, 1C, 1D → Unit 2: 2A…) and kept ${res.relinkedClassLessonsCount} customised lesson copy/copies attached to their lesson code ✓`
                           );
@@ -1590,12 +1697,12 @@ export function EditClassScheduleAndLessonsModal({
                           const code = sess.lessonCode || `SESS-${sess.sessionNumber || idx + 1}`;
                           // Match class copy by lessonCode first when sess.lessonCode is present so custom materials stay with their lessonCode!
                           const customCopy = sess.lessonCode
-                            ? classLessonsDocs.find(
+                            ? effectiveClassLessonsDocs.find(
                                 (cl) =>
                                   cl.classId === cohort.id &&
                                   (cl.lessonCode || '').toUpperCase() === sess.lessonCode!.toUpperCase()
                               )
-                            : classLessonsDocs.find(
+                            : effectiveClassLessonsDocs.find(
                                 (cl) =>
                                   cl.classId === cohort.id &&
                                   (cl.sessionId === sess.id || cl.lessonCode === code)
@@ -1928,7 +2035,11 @@ export function EditClassScheduleAndLessonsModal({
                             role: (actor.role as 'owner' | 'admin' | 'teacher') || 'owner',
                           }}
                           compact
-                          onUpdated={(_updated, msg) => {
+                          onSessionUpdated={(updated) => {
+                            setLocalSessionOverrides((prev) => ({ ...prev, [updated.id]: updated }));
+                          }}
+                          onUpdated={(updated, msg) => {
+                            setLocalSessionOverrides((prev) => ({ ...prev, [updated.id]: updated }));
                             if (msg) setStatusBanner(msg);
                             onUpdated?.();
                           }}
@@ -2107,6 +2218,7 @@ export function EditClassScheduleAndLessonsModal({
           setStatusBanner(
             `Updated session ${pickerSession.date} -> ${assignment.lessonTitle || assignment.topic} ✓`
           );
+          setReloadTick((t) => t + 1);
           onUpdated?.();
         }}
       />
@@ -2140,13 +2252,13 @@ export function EditClassScheduleAndLessonsModal({
           }
           existingClassLesson={
             (prepareModalState.session.lessonCode
-              ? classLessonsDocs.find(
+              ? effectiveClassLessonsDocs.find(
                   (cl) =>
                     cl.classId === cohort.id &&
                     (cl.lessonCode || '').toUpperCase() ===
                       prepareModalState.session.lessonCode!.toUpperCase()
                 )
-              : classLessonsDocs.find(
+              : effectiveClassLessonsDocs.find(
                   (cl) =>
                     cl.classId === cohort.id && cl.sessionId === prepareModalState.session.id
                 )) || null
@@ -2162,6 +2274,7 @@ export function EditClassScheduleAndLessonsModal({
             setStatusBanner(
               `Prepared & synced lesson for session ${prepareModalState.session.date} live to Student Portal ✓`
             );
+            setReloadTick((t) => t + 1);
             onUpdated?.();
           }}
         />

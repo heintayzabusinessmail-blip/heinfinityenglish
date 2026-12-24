@@ -564,7 +564,7 @@ export const LandingPage: React.FC = () => {
     : 'KBZPay · WavePay · AYA Pay · CB Pay · Myanmar Bank Transfer';
 
   return (
-    <div className="min-h-screen overflow-x-clip bg-[#FAF5F4] dark:bg-[#141113] text-[#1F1A1C] dark:text-[#F4EDEF] antialiased selection:bg-[#8A1F31]/15 selection:text-[#8A1F31]">
+    <div className="min-h-screen hq-overflow-x-safe bg-[#FAF5F4] dark:bg-[#141113] text-[#1F1A1C] dark:text-[#F4EDEF] antialiased selection:bg-[#8A1F31]/15 selection:text-[#8A1F31]">
       {/* Optional Owner-Controlled Announcement Strip */}
       {landing.announcementEnabled && landing.announcementText?.trim() && (
         <div className="bg-[#8A1F31] text-white text-xs sm:text-[13px] py-2.5 px-4 text-center">
