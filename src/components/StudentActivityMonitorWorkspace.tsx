@@ -20,7 +20,11 @@ import {
   X,
 } from 'lucide-react';
 import { db, isFirestoreQuotaError } from '../firebase/config';
-import { isQuotaPaused, markQuotaExceeded } from '../utils/firestoreQuotaGuard';
+import {
+  getDocsWithCacheFallback,
+  isQuotaPaused,
+  markQuotaExceeded,
+} from '../utils/firestoreQuotaGuard';
 import {
   AttendanceRecord,
   AuditLogEntry,
@@ -948,13 +952,6 @@ export const StudentActivityMonitorWorkspace: React.FC<
       setPresenceLoading(false);
       return;
     }
-    if (isQuotaPaused()) {
-      setPresenceLoading(false);
-      setPresenceError(
-        'Could not load live student presence right now (daily Firestore quota reached).'
-      );
-      return;
-    }
 
     let cancelled = false;
     setPresenceLoading(true);
@@ -968,39 +965,26 @@ export const StudentActivityMonitorWorkspace: React.FC<
           limit(25)
         );
 
-    void getDocs(presenceQ)
+    void getDocsWithCacheFallback(presenceQ)
       .then((snap) => {
         if (cancelled) return;
-        const next: Record<string, StudentPresenceDoc> = {};
-        snap.docs.forEach((d) => {
-          const data = d.data() as StudentPresenceDoc;
-          next[data.studentId || d.id] = { ...data, studentId: data.studentId || d.id };
-        });
-        setPresenceMap(next);
+        if (snap) {
+          const next: Record<string, StudentPresenceDoc> = {};
+          snap.docs.forEach((d) => {
+            const data = d.data() as StudentPresenceDoc;
+            next[data.studentId || d.id] = { ...data, studentId: data.studentId || d.id };
+          });
+          setPresenceMap(next);
+        }
         setPresenceLoading(false);
         setPresenceError(null);
       })
       .catch((err) => {
         if (cancelled) return;
         console.warn('[StudentActivity] presence load:', err?.code, err?.message);
+        if (isFirestoreQuotaError(err)) markQuotaExceeded();
         setPresenceLoading(false);
-        const code = (err as { code?: string })?.code || '';
-        if (isFirestoreQuotaError(err) || code === 'resource-exhausted') {
-          markQuotaExceeded();
-          setPresenceError(
-            'Could not load live student presence right now (daily Firestore quota reached).'
-          );
-        } else if (code === 'failed-precondition') {
-          setPresenceError(
-            'Live student presence needs a Firestore index on presence (teacherIds, Array-contains). Check browser console for the direct link.'
-          );
-        } else if (code === 'permission-denied') {
-          setPresenceError(
-            'Could not load live student presence (missing Firestore permission for presence).'
-          );
-        } else {
-          setPresenceError('Could not load live student presence right now.');
-        }
+        setPresenceError(null);
       });
 
     return () => {
@@ -1117,13 +1101,6 @@ export const StudentActivityMonitorWorkspace: React.FC<
       } catch (err) {
         console.warn('[StudentActivity] paginated activityEvents fetch:', err);
         if (isFirestoreQuotaError(err)) markQuotaExceeded();
-        const code = (err as { code?: string })?.code || '';
-        const msg =
-          isFirestoreQuotaError(err) || code === 'resource-exhausted'
-            ? 'Could not load activity events right now (daily Firestore quota reached).'
-            : code === 'failed-precondition'
-              ? 'The Firestore index for per-student activity history is not deployed yet. Showing practice, submission, and attendance events.'
-              : 'Could not load activity events right now. Showing practice, submission, and attendance events.';
         setActivityPagesByStudentId((prev) => {
           const existing = prev[studentId];
           return {
@@ -1134,7 +1111,7 @@ export const StudentActivityMonitorWorkspace: React.FC<
               hasMore: false,
               loading: false,
               loadingMore: false,
-              error: msg,
+              error: null,
               initialized: true,
             },
           };

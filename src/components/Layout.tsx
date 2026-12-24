@@ -21,12 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { db, isFirestoreQuotaError } from '../firebase/config';
-import {
-  clearQuotaExceeded,
-  isQuotaPaused,
-  markQuotaExceeded,
-  subscribeQuotaPaused,
-} from '../utils/firestoreQuotaGuard';
+import { isQuotaPaused, markQuotaExceeded } from '../utils/firestoreQuotaGuard';
 import { useAuth, PreviewRole } from '../context/AuthContext';
 import { markNotificationRead } from '../services/firestoreService';
 import { AppNotification } from '../types/hq';
@@ -379,13 +374,6 @@ export const Layout: React.FC<{
       </div>
     );
   };
-
-  const [quotaPaused, setQuotaPaused] = useState<boolean>(() => isQuotaPaused());
-
-  useEffect(() => {
-    setQuotaPaused(isQuotaPaused());
-    return subscribeQuotaPaused((paused) => setQuotaPaused(paused));
-  }, []);
 
   // Live Notification Centre listener (strictly scoped to recipientUid == effectiveProfile.uid, bounded to 50)
   useEffect(() => {
@@ -1180,29 +1168,6 @@ export const Layout: React.FC<{
                   });
                 }}
               />
-            )}
-
-            {/* Reassuring notice when Firestore free daily quota is reached (data is 100% safe) */}
-            {quotaPaused && !isDemoSandbox && (
-              <div className="rounded-2xl border border-[#B7791F]/35 bg-[#FFF6E0] dark:bg-[#B7791F]/15 px-4 py-3 text-xs text-[#6B4610] dark:text-[#F6D58E] flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0 flex-1 leading-relaxed break-words">
-                  {effectiveProfile?.role === 'owner' ||
-                  effectiveProfile?.role === 'admin' ||
-                  effectiveProfile?.role === 'teacher'
-                    ? "Your data is safe — nothing was deleted. Today's free daily Firestore read limit was reached, so lists cannot load until Google resets the daily quota at midnight Pacific Time (00:00 PT)."
-                    : 'Your data and work are safe. The website is temporarily busy and will load back automatically soon.'}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    clearQuotaExceeded();
-                    window.location.reload();
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#1F1A1D] border border-[#B7791F]/40 text-xs font-semibold text-[#6B4610] dark:text-[#F6D58E] hover:bg-[#FAF5F4] transition-colors cursor-pointer shrink-0"
-                >
-                  Retry now
-                </button>
-              </div>
             )}
 
             {/* Deep Crimson Gradient Notification Banner (Dismissible) */}
