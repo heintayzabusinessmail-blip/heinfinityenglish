@@ -179,7 +179,7 @@ import {
   InteractiveGuideWorkspace,
   SpotlightTooltipBanner,
 } from '../components/InteractiveGuideWorkspace';
-import { StudentSeasonalGreetingCard } from '../components/SeasonalDecor';
+import { LazyStudentHomeVillageCard } from '../components/seasonal/LazyChristmasVillage';
 import {
   StudentHowToUsePage,
   StudentTabHelpBox,
@@ -3639,7 +3639,15 @@ export const StudentPortal: React.FC = () => {
       notificationBanner={studentNotificationBanner}
       searchItems={studentSearchItems}
       mobileBottomTabs={studentMobileBottomTabs}
-      showSeasonalSidebarSprig={activeTab === 'overview'}
+      seasonalMode={
+        activeQuiz || activeStudioLesson || activeStudioLessonContext || activeStudioAssessment
+          ? 'none'
+          : activeTab === 'overview'
+            ? 'student_home'
+            : ['guide', 'schedule', 'attendance', 'comms', 'profile'].includes(activeTab)
+              ? 'student_other'
+              : 'none'
+      }
       onOpenGuide={() => selectStudentTab('guide')}
       onOpenMobileDrawerRef={(fn) => {
         openMobileDrawerRef.current = fn;
@@ -3952,7 +3960,7 @@ export const StudentPortal: React.FC = () => {
         {/* TAB 1: OVERVIEW (LEARNER HOMEPAGE) */}
         {activeTab === 'overview' && (
           <div className="space-y-6">
-            <StudentSeasonalGreetingCard language={i18n.language} />
+            <LazyStudentHomeVillageCard language={i18n.language} />
 
             {/* CLASS CHOICE ON HOME (Students with 2, 3, or More Classes) */}
             {myClassCards.length > 1 && (

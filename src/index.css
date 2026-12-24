@@ -414,23 +414,85 @@
   font-variant-numeric: tabular-nums;
 }
 
-@keyframes hq-warm-light-glow {
+@keyframes hq-bulb-glow {
   0%, 100% {
-    opacity: 0.5;
+    opacity: 0.72;
+    filter: brightness(0.92);
   }
   50% {
-    opacity: 0.96;
+    opacity: 1;
+    filter: brightness(1.14);
   }
 }
 
-.hq-seasonal-light {
-  animation-name: hq-warm-light-glow;
+@keyframes hq-window-warmth {
+  0%, 100% {
+    opacity: 0.78;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes hq-snow-fall {
+  0% {
+    transform: translate3d(0, -12px, 0);
+  }
+  50% {
+    transform: translate3d(10px, 260px, 0);
+  }
+  100% {
+    transform: translate3d(-6px, 540px, 0);
+  }
+}
+
+@keyframes hq-ornament-swing {
+  0% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(9deg);
+  }
+  55% {
+    transform: rotate(-6deg);
+  }
+  80% {
+    transform: rotate(3deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+.hq-seasonal-bulb {
+  animation-name: hq-bulb-glow;
   animation-timing-function: ease-in-out;
   animation-iteration-count: infinite;
 }
 
-.dark .hq-seasonal-light {
-  filter: brightness(0.86);
+.hq-window-glow {
+  animation: hq-window-warmth 5.4s ease-in-out infinite;
+}
+
+.hq-seasonal-flake {
+  animation-name: hq-snow-fall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .group:hover .hq-card-ornament {
+    animation: hq-ornament-swing 1.15s ease-in-out 1;
+  }
+}
+
+/* Pause every seasonal animation immediately while browser tab is hidden */
+html.hq-seasonal-paused .hq-seasonal-bulb,
+html.hq-seasonal-paused .hq-window-glow,
+html.hq-seasonal-paused .hq-seasonal-flake,
+html.hq-seasonal-paused .hq-card-ornament {
+  animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -438,9 +500,16 @@
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
-  .hq-seasonal-light {
+  .hq-seasonal-bulb,
+  .hq-window-glow,
+  .hq-card-ornament {
     animation: none !important;
-    opacity: 0.8 !important;
+    opacity: 0.92 !important;
+    transform: none !important;
+  }
+  .hq-seasonal-flake {
+    animation: none !important;
+    display: none !important;
   }
 }
 

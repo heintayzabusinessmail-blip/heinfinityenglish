@@ -4650,7 +4650,23 @@ export const AdminDashboard: React.FC = () => {
         activeTab === 'student_monitor' ||
         activeTab === 'website_courses'
       }
-      showSeasonalSidebarSprig={activeTab === 'overview'}
+      seasonalMode={
+        [
+          'overview',
+          'guide',
+          'student_monitor',
+          'classes',
+          'calendar',
+          'comms',
+          'users',
+          'settings',
+          'website_courses',
+          'leads',
+          'errors',
+        ].includes(activeTab)
+          ? 'staff'
+          : 'none'
+      }
       onOpenGuide={() => selectAdminTab('guide')}
       topBarExtra={
         <AdminTimeZoneSwitcher

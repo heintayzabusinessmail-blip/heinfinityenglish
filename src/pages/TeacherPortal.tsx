@@ -2277,7 +2277,11 @@ export const TeacherPortal: React.FC = () => {
       searchItems={teacherSearchItems}
       mobileBottomTabs={teacherMobileBottomTabs}
       fullWidth={activeTab === 'content' || activeTab === 'my_students'}
-      showSeasonalSidebarSprig={activeTab === 'attendance'}
+      seasonalMode={
+        ['attendance', 'guide', 'my_students', 'schedule', 'classes', 'comms'].includes(activeTab)
+          ? 'staff'
+          : 'none'
+      }
       onOpenGuide={() => selectTeacherTab('guide')}
       onOpenMobileDrawerRef={(fn) => {
         openMobileDrawerRef.current = fn;

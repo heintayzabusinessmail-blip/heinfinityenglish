@@ -1531,6 +1531,18 @@ export function getSessionLesson(
       ? cleanUnitTitle(rawUnitNum, classLesson.unitTitle)
       : canonicalUnitTitle;
 
+  const isUnitLevelFallbackItem = (li: LessonItem): boolean => {
+    const liCodeUpper = (
+      li.lessonCode || extractCanonicalLessonCode(li.practiceSetId || li.url || li.title)
+    )
+      .trim()
+      .toUpperCase();
+    if (liCodeUpper) return false;
+    if (li.sessionId) return false;
+    if (`${li.title || ''} ${li.topic || ''}`.match(/\b(\d+[A-D])\b/i)) return false;
+    return true;
+  };
+
   const classUploadedBlocks = (classLesson?.blocks || []).filter((b) =>
     isRealTeacherUploadedOrEditedBlock(b)
   );
@@ -1545,10 +1557,19 @@ export function getSessionLesson(
       cohort?.lessonMode === 'customised_per_class' ||
       cohort?.lessonMode === 'teacher_prepared_only');
 
+  const classHasOwnSlides = classUploadedBlocks.some((b) => b.type === 'slides');
+  const filteredMasterBlocks = classHasOwnSlides
+    ? masterUploadedBlocks.filter((b) => b.type !== 'slides')
+    : masterUploadedBlocks;
+
   const rawPrimaryBlocks: LessonBlock[] =
     classUploadedBlocks.length > 0
-      ? [...classUploadedBlocks, ...masterUploadedBlocks]
+      ? [...classUploadedBlocks, ...filteredMasterBlocks]
       : [...masterUploadedBlocks];
+
+  const hasDedicatedSlides =
+    rawPrimaryBlocks.some((b) => b.type === 'slides') ||
+    matchingItems.some((li) => li.type === 'Slides' && !isUnitLevelFallbackItem(li));
 
   // 6. Synthesize blocks from session notes, matching lessonItems, and matchedPracticeQuiz
   const synthesizedBlocks: LessonBlock[] = [];
@@ -1577,6 +1598,15 @@ export function getSessionLesson(
     const visWindow: LessonBlock['visibilityWindow'] = isFutureRelease ? 'after_class' : 'always';
 
     if (li.type === 'Slides') {
+      // Never inject a generic unit-level slide deck (e.g. "Unit 1") into a lesson that is already
+      // customised for this class or already has its own lesson-specific slides.
+      if (
+        sessCodeUpper &&
+        isUnitLevelFallbackItem(li) &&
+        (classLesson?.isCustomised || classUploadedBlocks.length > 0 || hasDedicatedSlides)
+      ) {
+        return;
+      }
       synthesizedBlocks.push({
         id: `blk_li_sl_${li.id}_${idx}`,
         type: 'slides',

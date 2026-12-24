@@ -36,7 +36,12 @@ import { PageHelpDrawer, PageHelpSection } from './UxPrimitives';
 import { FirstSignInTimeZoneBanner, ProfileTimeZoneModal } from './WorldTimeComponents';
 import { LanguageSwitch } from './LanguageSwitch';
 import { getSeasonalThemeState } from '../config/seasonalTheme';
-import { PineSprigTiny } from './SeasonalDecor';
+import {
+  PageTitleSprig,
+  PineWreathRing,
+  SidebarBulbGarland,
+  SidebarPineTree,
+} from './seasonal/SeasonalBulbsAndDetails';
 
 interface NavItem {
   label: string;
@@ -193,7 +198,7 @@ export const Layout: React.FC<{
   fullWidth?: boolean;
   topBarExtra?: React.ReactNode;
   onOpenGuide?: () => void;
-  showSeasonalSidebarSprig?: boolean;
+  seasonalMode?: 'none' | 'student_home' | 'student_other' | 'staff';
 }> = ({
   children,
   portalSubtitle,
@@ -208,7 +213,7 @@ export const Layout: React.FC<{
   fullWidth = false,
   topBarExtra,
   onOpenGuide,
-  showSeasonalSidebarSprig = false,
+  seasonalMode = 'none',
 }) => {
   const {
     firebaseUser,
@@ -729,9 +734,10 @@ export const Layout: React.FC<{
                 className="w-full h-full object-cover object-top"
               />
             </div>
-            {showSeasonalSidebarSprig && getSeasonalThemeState().isActive && (
-              <PineSprigTiny className="absolute -top-2 -right-2 w-5 h-5" />
-            )}
+            {(seasonalMode === 'student_home' || seasonalMode === 'student_other') &&
+              getSeasonalThemeState().isActive && (
+                <PineWreathRing className="absolute -inset-1.5 w-[52px] h-[52px]" />
+              )}
           </div>
           <div className="min-w-0 leading-tight">
             <div className="font-brand text-[15px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF] truncate">
@@ -751,6 +757,9 @@ export const Layout: React.FC<{
           </button>
         )}
       </div>
+
+      {/* Seasonal bulbs directly under sidebar logo (Student, Teacher, and Owner on non-excluded tabs) */}
+      {seasonalMode !== 'none' && getSeasonalThemeState().isActive && <SidebarBulbGarland />}
 
       {/* Quick Search Trigger */}
       {searchItems && searchItems.length > 0 && (
@@ -775,7 +784,7 @@ export const Layout: React.FC<{
       )}
 
       {/* Grouped Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-5" aria-label="Portal navigation">
+      <nav className="flex-1 overflow-y-auto px-3 py-3 flex flex-col gap-5" aria-label="Portal navigation">
         {(sidebarGroups || []).map((group) => (
           <div key={group.title} className="space-y-1">
             <div className="px-3 pb-1 text-[12px] font-medium text-[#9A8F93]">
@@ -845,6 +854,9 @@ export const Layout: React.FC<{
             })}
           </div>
         ))}
+        {/* Small pine tree tucked into empty bottom space of Student sidebar only */}
+        {(seasonalMode === 'student_home' || seasonalMode === 'student_other') &&
+          getSeasonalThemeState().isActive && <SidebarPineTree className="mt-auto" />}
       </nav>
 
       {/* Bottom User Card + Owner "View as" Popover + Quiet Dark/Sign-out Row */}
@@ -1082,9 +1094,10 @@ export const Layout: React.FC<{
                   referrerPolicy="no-referrer"
                   className="w-7 h-7 rounded-full object-cover object-top"
                 />
-                {showSeasonalSidebarSprig && getSeasonalThemeState().isActive && (
-                  <PineSprigTiny className="absolute -top-1.5 -right-1.5 w-3.5 h-3.5" />
-                )}
+                {(seasonalMode === 'student_home' || seasonalMode === 'student_other') &&
+                  getSeasonalThemeState().isActive && (
+                    <PineWreathRing className="absolute -inset-1 w-9 h-9" />
+                  )}
               </div>
               <span className="font-brand text-sm font-semibold truncate">
                 Heinfinity <span className="text-[#8A1F31] dark:text-[#E0596F]">English</span>
@@ -1237,8 +1250,11 @@ export const Layout: React.FC<{
             {pageHeader && (
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-1">
                 <div className="space-y-1">
-                  <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] leading-tight">
-                    {pageHeader.title}
+                  <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[#1F1A1C] dark:text-[#F4EDEF] leading-tight inline-flex items-center gap-2.5 flex-wrap">
+                    <span>{pageHeader.title}</span>
+                    {seasonalMode === 'student_other' && getSeasonalThemeState().isActive && (
+                      <PageTitleSprig className="w-9 h-4.5" />
+                    )}
                   </h1>
                   <p className="text-sm text-[#6E6468] dark:text-[#A99EA2] max-w-2xl">
                     {pageHeader.summary.replace(/^In short:\s*/i, '')}

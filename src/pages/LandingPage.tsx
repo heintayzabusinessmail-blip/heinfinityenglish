@@ -85,11 +85,17 @@ import liveClassroomImg from '../assets/images/heinfinity_live_classroom_1795795
 import practiceDeskImg from '../assets/images/heinfinity_practice_desk_1795795245315.jpg';
 import { getSeasonalThemeState } from '../config/seasonalTheme';
 import {
-  PineSprigHeroBottomLeft,
-  PineSprigHeroTopRight,
-  PineSprigSmall,
-  SeasonalWarmLightsRow,
-} from '../components/SeasonalDecor';
+  ButtonSnowCap,
+  CourseCardOrnament,
+  HeroSnowfall,
+  HomepageBulbGarland,
+  PineWreathRing,
+  SnowSectionDivider,
+} from '../components/seasonal/SeasonalBulbsAndDetails';
+import {
+  LazyFooterPineRow,
+  LazyHeroChristmasVillage,
+} from '../components/seasonal/LazyChristmasVillage';
 
 const LEGACY_INVENTED_TESTIMONIAL_IDS = new Set(['test_01', 'test_02', 'test_03', 'test_04']);
 
@@ -717,21 +723,16 @@ export const LandingPage: React.FC = () => {
         )}
       </header>
 
-      {/* Thin row of calm warm lights under the homepage menu bar (seasonal only) */}
+      {/* Colourful storybook bulb garland under the homepage menu bar */}
       {seasonalTheme.isActive && (
-        <SeasonalWarmLightsRow language={i18n.language || language} />
+        <HomepageBulbGarland language={i18n.language || language} />
       )}
 
       <main className="max-w-[1200px] mx-auto px-5 sm:px-8">
         {/* SECTION 2: HERO (2-COLUMN SPLIT, BALANCED VERTICAL ALIGNMENT) */}
-        <section className="relative overflow-hidden pt-8 sm:pt-12 pb-12 sm:pb-16">
-          {/* Natural pine sprigs sitting quietly behind hero content (never covering text, photo, or buttons) */}
-          {seasonalTheme.isActive && (
-            <>
-              <PineSprigHeroTopRight className="absolute -top-1 -right-2 z-0 w-28 sm:w-44 lg:w-56 opacity-60 sm:opacity-75 dark:opacity-50" />
-              <PineSprigHeroBottomLeft className="hidden sm:block absolute bottom-1 -left-2 z-0 w-36 lg:w-44 opacity-55 dark:opacity-40" />
-            </>
-          )}
+        <section className="relative overflow-hidden pt-8 sm:pt-12 pb-6 sm:pb-10">
+          {/* Light snowfall in the hero only (<= 22 desktop / 10 phone, z-0 behind content & never over forms) */}
+          {seasonalTheme.isActive && <HeroSnowfall />}
           <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
             {/* Left Copy & Conversion Column */}
             <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
@@ -755,28 +756,30 @@ export const LandingPage: React.FC = () => {
 
                 {/* Primary & Secondary Conversion Actions */}
                 <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <Link to="/placement" className="hq-btn-primary text-sm sm:text-[15px] py-3 px-5">
+                  <Link
+                    to="/placement"
+                    className="hq-btn-primary relative overflow-visible text-sm sm:text-[15px] py-3 px-5"
+                  >
+                    {seasonalTheme.isActive && <ButtonSnowCap />}
                     <ClipboardCheck className="w-4 h-4 shrink-0" />
                     {t('landing.heroPrimaryCta')}
                   </Link>
-                  <Link to="/trial" className="hq-btn-secondary text-sm sm:text-[15px] py-3 px-5">
+                  <Link
+                    to="/trial"
+                    className="hq-btn-secondary relative overflow-visible text-sm sm:text-[15px] py-3 px-5"
+                  >
+                    {seasonalTheme.isActive && <ButtonSnowCap />}
                     <Calendar className="w-4 h-4 text-[#8A1F31] dark:text-[#E0596F] shrink-0" />
                     {t('landing.heroSecondaryCta')}
                   </Link>
                 </div>
               </div>
 
-              {/* Returning Student / Teacher Sign-in Strip (clean, no public demo links) */}
-              <div>
-                {seasonalTheme.isActive && (
-                  <div className="flex justify-center mb-1.5" aria-hidden="true">
-                    <PineSprigSmall className="w-20 sm:w-24 h-5 sm:h-6 opacity-85 dark:opacity-75" />
-                  </div>
-                )}
-                <div
-                  id="signin"
-                  className="rounded-2xl bg-white dark:bg-[#1E191C] border border-[#EFE5E3] dark:border-[#2E272B] p-5 space-y-3.5 shadow-[0_4px_20px_rgba(31,26,28,0.04)]"
-                >
+              {/* Returning Student / Teacher Sign-in Strip (plain, clear, never covered by snow) */}
+              <div
+                id="signin"
+                className="relative z-20 rounded-2xl bg-white dark:bg-[#1E191C] border border-[#EFE5E3] dark:border-[#2E272B] p-5 space-y-3.5 shadow-[0_4px_20px_rgba(31,26,28,0.04)]"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-medium text-[#5C5256] dark:text-[#C4B9BD]">
                     {t('landing.alreadyEnrolled')}
@@ -907,7 +910,6 @@ export const LandingPage: React.FC = () => {
                   </form>
                 )}
               </div>
-              </div>
             </div>
 
             {/* Right Portrait Column */}
@@ -951,6 +953,13 @@ export const LandingPage: React.FC = () => {
               )}
             </div>
           </div>
+
+          {/* Wide illustrated storybook Christmas village below headline, photo, and buttons */}
+          {seasonalTheme.isActive && (
+            <div className="relative z-10">
+              <LazyHeroChristmasVillage />
+            </div>
+          )}
         </section>
 
         {/* SECTION 3: 4-COLUMN TRUST & OUTCOME METRICS STRIP (shown only when Owner enters metrics) */}
@@ -1025,7 +1034,13 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* SECTION 5: HOW IT WORKS — THE HEINFINITY METHOD */}
-        <section id="method" className="py-16 sm:py-20 border-t border-[#E6DAD6] dark:border-[#2E272B]">
+        {seasonalTheme.isActive && <SnowSectionDivider variant="a" />}
+        <section
+          id="method"
+          className={`py-16 sm:py-20 ${
+            seasonalTheme.isActive ? '' : 'border-t border-[#E6DAD6] dark:border-[#2E272B]'
+          }`}
+        >
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
             <div className="lg:col-span-6 space-y-6">
               <div className="space-y-2.5">
@@ -1147,7 +1162,7 @@ export const LandingPage: React.FC = () => {
           />
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filteredCourses.map((course) => {
+            {filteredCourses.map((course, courseIdx) => {
               const lang: 'en' | 'my' = language === 'my' ? 'my' : 'en';
               const displayTitle =
                 lang === 'my' && course.titleMy?.trim() ? course.titleMy.trim() : course.title;
@@ -1174,10 +1189,15 @@ export const LandingPage: React.FC = () => {
               return (
                 <article
                   key={course.id}
-                  className="hq-card p-6 flex flex-col justify-between gap-5"
+                  className="hq-card relative group p-6 flex flex-col justify-between gap-5"
                 >
+                  {seasonalTheme.isActive && <CourseCardOrnament variant={courseIdx} />}
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div
+                      className={`flex items-center justify-between gap-2 flex-wrap ${
+                        seasonalTheme.isActive ? 'pr-9' : ''
+                      }`}
+                    >
                       <div className="text-xs font-medium text-[#8A1F31] dark:text-[#E0596F]">
                         <span>{course.levelLabel}</span>
                         <span aria-hidden="true" className="mx-1.5 text-[#B4A7AB]">
@@ -1333,12 +1353,19 @@ export const LandingPage: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
             <div className="lg:col-span-5 space-y-4">
               <div className="flex items-center gap-4">
-                <img
-                  src={landing.aboutPhotoUrl || TEACHER_HEIN_AVATAR}
-                  alt={landing.aboutTitle}
-                  referrerPolicy="no-referrer"
-                  className="w-20 h-20 rounded-2xl object-cover object-top ring-2 ring-[#8A1F31]/20 bg-[#F9ECEE] shrink-0"
-                />
+                <div className="relative w-20 h-20 shrink-0">
+                  <img
+                    src={landing.aboutPhotoUrl || TEACHER_HEIN_AVATAR}
+                    alt={landing.aboutTitle}
+                    referrerPolicy="no-referrer"
+                    className={`w-20 h-20 object-cover object-top ring-2 ring-[#8A1F31]/20 bg-[#F9ECEE] ${
+                      seasonalTheme.isActive ? 'rounded-full' : 'rounded-2xl'
+                    }`}
+                  />
+                  {seasonalTheme.isActive && (
+                    <PineWreathRing className="absolute -inset-2.5 w-[100px] h-[100px]" />
+                  )}
+                </div>
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
                     {t('landing.meetYourTeacher')}
@@ -1447,9 +1474,13 @@ export const LandingPage: React.FC = () => {
 
         {/* SECTION 10: TRANSPARENT TUITION & LEARNING TRACKS */}
         {landing.showPricing && (
+          <>
+          {seasonalTheme.isActive && <SnowSectionDivider variant="b" />}
           <section
             id="pricing"
-            className="py-16 sm:py-20 border-t border-[#E6DAD6] dark:border-[#2E272B] space-y-8"
+            className={`py-16 sm:py-20 space-y-8 ${
+              seasonalTheme.isActive ? '' : 'border-t border-[#E6DAD6] dark:border-[#2E272B]'
+            }`}
           >
             <div className="max-w-2xl space-y-2.5">
               <p className="text-xs font-semibold uppercase tracking-widest text-[#8A1F31] dark:text-[#E0596F]">
@@ -1531,6 +1562,7 @@ export const LandingPage: React.FC = () => {
               {paymentSummaryText}
             </div>
           </section>
+          </>
         )}
 
         {/* SECTION 11: FREE LEVEL TEST, TRIAL & QUICK INQUIRY CONVERSION BAND */}
@@ -1756,7 +1788,12 @@ export const LandingPage: React.FC = () => {
       </main>
 
       {/* SECTION 13: QUIET EDITORIAL FOOTER */}
-      <footer className="border-t border-[#E6DAD6] dark:border-[#2E272B] bg-white dark:bg-[#181417]">
+      {seasonalTheme.isActive && <LazyFooterPineRow />}
+      <footer
+        className={`${
+          seasonalTheme.isActive ? '' : 'border-t border-[#E6DAD6] dark:border-[#2E272B]'
+        } bg-white dark:bg-[#181417]`}
+      >
         <div className="max-w-[1200px] mx-auto px-5 sm:px-8 py-12 space-y-8">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 text-sm">
             <div className="space-y-2.5">
