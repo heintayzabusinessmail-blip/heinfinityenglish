@@ -1,10 +1,18 @@
 import {
   collection,
+  DocumentData,
+  DocumentReference,
+  DocumentSnapshot,
   getCountFromServer,
+  getDoc,
+  getDocFromCache,
   getDocs,
+  getDocsFromCache,
   limit,
+  Query,
   query,
   QueryConstraint,
+  QuerySnapshot,
   where,
 } from 'firebase/firestore';
 import { db, isFirestoreQuotaError } from '../firebase/config';
@@ -13,6 +21,79 @@ import type { QuestionBankItem, QuizAttempt, StudentMasteryDoc, Submission } fro
 // Exact user-requested message shown whenever Firestore quota blocks a student save
 export const QUOTA_SAVED_ON_DEVICE_MSG =
   'Your work is saved on this device. We will send it when the website is ready.';
+
+// Exact user-requested message shown to students on ANY save error (never show raw errors, user IDs or emails)
+export const STUDENT_SAVE_ERROR_MSG =
+  "We couldn't send your answers yet. They are saved on this device. Please try again in a few minutes.";
+
+/**
+ * Logs technical error details to the browser console only, with any email addresses redacted.
+ */
+export function logStudentSaveError(context: string, err: unknown): void {
+  const e = err as { code?: string; message?: string; operationType?: string; path?: string | null };
+  const safeMsg = String(e?.message || err || 'Unknown error').replace(
+    /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,
+    '[redacted-email]'
+  );
+  console.error(`[Heinfinity Save Error] ${context}`, {
+    code: e?.code || 'unknown',
+    operationType: e?.operationType || undefined,
+    path: e?.path || undefined,
+    message: safeMsg,
+  });
+}
+
+/**
+ * Reads a Firestore query with automatic fallback to Firestore's on-device persistent IndexedDB cache
+ * whenever quota is paused or a quota/network error occurs, so pages still show cached data.
+ */
+export async function getDocsWithCacheFallback<T = DocumentData>(
+  q: Query<T>
+): Promise<QuerySnapshot<T> | null> {
+  if (isQuotaPaused()) {
+    try {
+      return await getDocsFromCache(q);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return await getDocs(q);
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markQuotaExceeded();
+    }
+    try {
+      return await getDocsFromCache(q);
+    } catch {
+      return null;
+    }
+  }
+}
+
+export async function getDocWithCacheFallback<T = DocumentData>(
+  ref: DocumentReference<T>
+): Promise<DocumentSnapshot<T> | null> {
+  if (isQuotaPaused()) {
+    try {
+      return await getDocFromCache(ref);
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return await getDoc(ref);
+  } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markQuotaExceeded();
+    }
+    try {
+      return await getDocFromCache(ref);
+    } catch {
+      return null;
+    }
+  }
+}
 
 // When quota is reached, stop automatic retries except one every 15 minutes
 export const QUOTA_RETRY_INTERVAL_MS = 15 * 60 * 1000;

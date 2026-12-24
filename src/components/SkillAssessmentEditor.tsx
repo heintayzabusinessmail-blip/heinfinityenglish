@@ -36,6 +36,7 @@ import {
 } from '../types/hq';
 import { auth } from '../firebase/config';
 import { uploadFileToFirestoreChunks } from '../utils/firestoreAssetStorage';
+import { STUDENT_SAVE_ERROR_MSG, logStudentSaveError } from '../utils/firestoreQuotaGuard';
 import {
   computeAssessmentTotals,
   countPassageWords,
@@ -1390,15 +1391,19 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
   const chunksRef = useRef<Blob[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Restore autosaved answers
+  // Restore autosaved answers + attemptId so refresh preserves unsent work with the exact same ID
   useEffect(() => {
     try {
       const raw = localStorage.getItem(storageKey);
       if (raw) {
         const parsed = JSON.parse(raw);
+        if (typeof parsed.attemptId === 'string' && parsed.attemptId.trim()) {
+          attemptIdRef.current = parsed.attemptId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+        }
         if (parsed.answers) setAnswers(parsed.answers);
         if (parsed.writingTexts) setWritingTexts(parsed.writingTexts);
         if (parsed.speakingLinks) setSpeakingLinks(parsed.speakingLinks);
+        if (parsed.speakingNotes) setSpeakingNotes(parsed.speakingNotes);
       }
     } catch {
       // ignore storage errors
@@ -1412,7 +1417,13 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
       try {
         localStorage.setItem(
           storageKey,
-          JSON.stringify({ answers, writingTexts, speakingLinks })
+          JSON.stringify({
+            attemptId: attemptIdRef.current,
+            answers,
+            writingTexts,
+            speakingLinks,
+            speakingNotes,
+          })
         );
         setSavedIndicator('Saved ✓');
       } catch {
@@ -1420,7 +1431,7 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
       }
     }, 600);
     return () => clearTimeout(t);
-  }, [answers, writingTexts, speakingLinks, storageKey, submittedSummary]);
+  }, [answers, writingTexts, speakingLinks, speakingNotes, storageKey, submittedSummary]);
 
   // Reset section timer when changing section
   useEffect(() => {
@@ -1634,12 +1645,23 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
         hasTeacherItems: writingResponses.length > 0 || speakingResponses.length > 0,
       });
     } catch (err) {
-      // Preserve student answers, writing, speaking, and attemptIdRef so retry updates the same record
-      setSubmitError(
-        err instanceof Error && err.message
-          ? `Could not save your assessment (${err.message}). Your answers are still here — please try again.`
-          : 'Could not save your assessment. Your answers are still here — please try again.'
-      );
+      // Preserve student answers, writing, speaking, and attemptIdRef on device so retry sends the same record
+      try {
+        localStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            attemptId: currentAttemptId,
+            answers,
+            writingTexts,
+            speakingLinks,
+            speakingNotes,
+          })
+        );
+      } catch {
+        // ignore storage errors
+      }
+      logStudentSaveError(`AssessmentStudentRunner.submit:${assessment.id}`, err);
+      setSubmitError(STUDENT_SAVE_ERROR_MSG);
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -2246,7 +2268,7 @@ export const AssessmentStudentRunner: React.FC<AssessmentStudentRunnerProps> = (
               </div>
             </div>
             {submitError && (
-              <div className="rounded-xl border border-[#C4342D]/35 bg-[#FCEBEA] dark:bg-[#C4342D]/15 px-3.5 py-2.5 text-xs text-[#9E241E] dark:text-[#FCA5A5]">
+              <div className="rounded-xl border border-[#C4342D]/35 bg-[#FCEBEA] dark:bg-[#C4342D]/15 px-3.5 py-2.5 text-xs text-[#9E241E] dark:text-[#FCA5A5] break-words min-w-0 leading-relaxed">
                 {submitError}
               </div>
             )}

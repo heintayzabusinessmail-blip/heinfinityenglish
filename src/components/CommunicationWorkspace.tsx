@@ -26,6 +26,7 @@ import {
 } from '../services/firestoreService';
 import { buildTelegramShareUrl, renderMessageTemplate } from '../data/placementBank';
 import { StatusChip } from './StatusChip';
+import { logStudentSaveError } from '../utils/firestoreQuotaGuard';
 
 interface CommunicationWorkspaceProps {
   mode: 'owner' | 'teacher' | 'student' | 'guardian';
@@ -202,11 +203,18 @@ export const CommunicationWorkspace: React.FC<CommunicationWorkspaceProps> = ({
         readBy: [currentUser.uid],
         createdAt: new Date().toISOString(),
       });
-    } else {
-      await sendDirectMessage(msgInput);
+      setReplyText('');
+      onToast('Message sent!');
+      return;
     }
-    setReplyText('');
-    onToast('Message sent!');
+    try {
+      await sendDirectMessage(msgInput);
+      setReplyText('');
+      onToast('Message sent!');
+    } catch (err) {
+      logStudentSaveError(`CommunicationWorkspace.sendMessage:${selectedStudentUid}`, err);
+      onToast("We couldn't send your message yet. Your text is still here — please try again in a few minutes.");
+    }
   };
 
   const tplStudent = students.find((s) => s.uid === tplStudentId);

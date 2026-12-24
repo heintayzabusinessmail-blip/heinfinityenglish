@@ -2032,6 +2032,22 @@ export async function recordStudentJoinAttendance(
     await setDoc(doc(db, 'attendance', docId), record);
     return record;
   } catch (error) {
+    // Students have allow create only on attendance (not update). If they tap "Join class"
+    // a second time for the same session, treat the existing check-in as already saved.
+    const code = (error as { code?: string })?.code || '';
+    if (code === 'permission-denied') {
+      try {
+        const existingSnap = await getDoc(doc(db, 'attendance', docId));
+        if (existingSnap.exists()) {
+          const existing = existingSnap.data() as AttendanceRecord;
+          if (existing.studentId === student.uid && existing.sessionId === session.id) {
+            return { ...existing, id: existingSnap.id };
+          }
+        }
+      } catch {
+        // Fall through to standard error handler
+      }
+    }
     handleFirestoreError(error, OperationType.CREATE, `attendance/${docId}`);
   }
 }
@@ -2542,36 +2558,79 @@ export async function submitQuizAttempt(params: {
     Array.isArray(params.attempt.questionIds) && params.attempt.questionIds.length > 0
       ? params.attempt.questionIds
       : (params.attempt.answers || []).map((a) => a.questionId).filter(Boolean);
-  const attempt: QuizAttempt = {
-    ...params.attempt,
+
+  // Build Firestore payload strictly matching isValidQuizAttempt hasOnly([...]).
+  // Deliberately omit `questionIds` from the Firestore write so older deployed rules
+  // (which predate `questionIds` in hasOnly) never reject student submissions; every reader
+  // already derives questionIds from `answers.map(a => a.questionId)`.
+  const basePayload: Record<string, unknown> = {
     id: attemptId,
     quizId: sanitizeId(params.attempt.quizId),
-    quizTitle: params.attempt.quizTitle.slice(0, 180),
+    quizTitle: (params.attempt.quizTitle || 'Practice').slice(0, 180),
     studentId: sanitizeId(params.attempt.studentId),
-    studentName: params.attempt.studentName.slice(0, 120),
+    studentName: (params.attempt.studentName || 'Student').slice(0, 120),
     guardianUid: params.attempt.guardianUid || '',
     classId: params.attempt.classId ? sanitizeId(params.attempt.classId) : 'general',
-    levelId: sanitizeId(params.attempt.levelId),
+    levelId: sanitizeId(params.attempt.levelId || 'B1'),
+    ...(typeof params.attempt.unitNumber === 'number' ? { unitNumber: params.attempt.unitNumber } : {}),
+    ...(params.attempt.lessonCode ? { lessonCode: params.attempt.lessonCode.slice(0, 64) } : {}),
+    ...(params.attempt.skill ? { skill: params.attempt.skill.slice(0, 40) } : {}),
+    ...(params.attempt.mode === 'practice' || params.attempt.mode === 'test'
+      ? { mode: params.attempt.mode }
+      : {}),
+    ...(typeof params.attempt.attemptNo === 'number' ? { attemptNo: params.attempt.attemptNo } : {}),
     teacherIds: (params.attempt.teacherIds || []).slice(0, 5),
-    questionIds: Array.from(new Set(derivedQuestionIds)).slice(0, 100),
-    answers: params.attempt.answers.slice(0, 100),
-    scorePct: Math.max(0, Math.min(100, Math.round(params.attempt.scorePct))),
-    timeTakenSeconds: Math.max(0, Math.round(params.attempt.timeTakenSeconds)),
+    answers: (params.attempt.answers || []).slice(0, 100),
+    score: Math.max(0, Number(params.attempt.score) || 0),
+    maxScore: Math.max(1, Number(params.attempt.maxScore) || 1),
+    scorePct: Math.max(0, Math.min(100, Math.round(Number(params.attempt.scorePct) || 0))),
+    timeTakenSeconds: Math.max(0, Math.round(Number(params.attempt.timeTakenSeconds) || 0)),
+    ...(typeof params.attempt.stars === 'number' ? { stars: params.attempt.stars } : {}),
+    ...(typeof params.attempt.starsEarned === 'number' ? { starsEarned: params.attempt.starsEarned } : {}),
+    ...(typeof params.attempt.xpEarned === 'number' ? { xpEarned: params.attempt.xpEarned } : {}),
+    ...(typeof params.attempt.teacherReviewNeeded === 'boolean'
+      ? { teacherReviewNeeded: params.attempt.teacherReviewNeeded }
+      : {}),
+    ...(params.attempt.status &&
+    ['Graded', 'Waiting for teacher', 'Released'].includes(params.attempt.status)
+      ? { status: params.attempt.status }
+      : {}),
+    ...(params.attempt.optionalSpeakingStatus &&
+    ['none', 'not_done', 'waiting_teacher', 'graded'].includes(params.attempt.optionalSpeakingStatus)
+      ? { optionalSpeakingStatus: params.attempt.optionalSpeakingStatus }
+      : {}),
+    ...(typeof params.attempt.optionalSpeakingMaxScore === 'number'
+      ? { optionalSpeakingMaxScore: params.attempt.optionalSpeakingMaxScore }
+      : {}),
+    ...(params.attempt.isDemoPart7 ? { isDemoPart7: true } : {}),
     submittedAt: now,
   };
 
-  const cleanAttempt = stripUndefinedDeep(attempt);
+  const attempt: QuizAttempt = {
+    ...(basePayload as unknown as QuizAttempt),
+    questionIds: Array.from(new Set(derivedQuestionIds)).slice(0, 100),
+  };
+
+  const cleanAttempt = stripUndefinedDeep(basePayload);
   const attemptRef = doc(db, 'quizAttempts', attemptId);
   const batch = writeBatch(db);
   batch.set(attemptRef, cleanAttempt);
 
   try {
+    // Create directly — never call getDoc before creating a new attempt
     await batch.commit();
     return { attempt };
   } catch (error) {
-    // Idempotent retry safeguard: if the first attempt already committed before a network drop,
-    // a student retry on the same attemptId may hit allow-update denial; return the saved record cleanly.
-    if (params.attemptId) {
+    const errCode = (error as { code?: string })?.code || '';
+    const isPermErr =
+      errCode === 'permission-denied' ||
+      /missing or insufficient permissions|permission-denied/i.test(
+        error instanceof Error ? error.message : String(error || '')
+      );
+
+    // 1) Idempotent retry safeguard: if the first attempt already committed before a network drop,
+    // a student retry on the same attemptId hits allow-update denial; return the saved record cleanly.
+    if (params.attemptId && isPermErr) {
       try {
         const existingSnap = await getDoc(attemptRef);
         if (existingSnap.exists()) {
@@ -2584,9 +2643,28 @@ export async function submitQuizAttempt(params: {
           }
         }
       } catch {
-        // Fall through to standard error handler
+        // Doc does not exist yet (get rule requires existing().studentId) — proceed to compatibility fallback
       }
     }
+
+    // 2) Compatibility fallback for older deployed rules that may not yet allow optionalSpeakingStatus/MaxScore
+    if (
+      isPermErr &&
+      ('optionalSpeakingStatus' in cleanAttempt || 'optionalSpeakingMaxScore' in cleanAttempt)
+    ) {
+      const compatPayload = { ...cleanAttempt };
+      delete compatPayload.optionalSpeakingStatus;
+      delete compatPayload.optionalSpeakingMaxScore;
+      try {
+        const compatBatch = writeBatch(db);
+        compatBatch.set(attemptRef, compatPayload);
+        await compatBatch.commit();
+        return { attempt };
+      } catch (compatErr) {
+        handleFirestoreError(compatErr, OperationType.CREATE, `quizAttempts/${attemptId}`);
+      }
+    }
+
     handleFirestoreError(error, OperationType.CREATE, `quizAttempts/${attemptId}`);
   }
 }
@@ -2608,14 +2686,14 @@ export async function createSubmission(
     id,
     ...(sub.homeworkId ? { homeworkId: sanitizeId(sub.homeworkId) } : {}),
     studentId: sanitizeId(sub.studentId),
-    studentName: sub.studentName.slice(0, 120),
+    studentName: (sub.studentName || 'Student').slice(0, 120),
     guardianUid: sub.guardianUid || '',
     classId: sanitizeId(sub.classId || 'general'),
     className: (sub.className || 'General').slice(0, 140),
-    levelId: sanitizeId(sub.levelId),
-    teacherIds: sub.teacherIds.slice(0, 5),
+    levelId: sanitizeId(sub.levelId || 'B1'),
+    teacherIds: (sub.teacherIds || []).slice(0, 5),
     assessmentType: sub.assessmentType,
-    title: sub.title.trim().slice(0, 180),
+    title: (sub.title || 'Submission').trim().slice(0, 180),
     contentText: (sub.contentText || '').trim().slice(0, 10000),
     wordCount: Math.max(0, Number(sub.wordCount) || 0),
     linkUrl: (sub.linkUrl || '').trim().slice(0, 250000),
@@ -2633,10 +2711,47 @@ export async function createSubmission(
     ...(typeof sub.isOptional === 'boolean' ? { isOptional: sub.isOptional } : {}),
     submittedAt: now,
   };
+  const subRef = doc(db, 'submissions', id);
+  const cleanPayload = stripUndefinedDeep(payload);
   try {
-    await setDoc(doc(db, 'submissions', id), stripUndefinedDeep(payload));
+    // Create directly — never call getDoc before creating a new submission
+    await setDoc(subRef, cleanPayload);
     return payload;
   } catch (error) {
+    const errCode = (error as { code?: string })?.code || '';
+    const isPermErr =
+      errCode === 'permission-denied' ||
+      /missing or insufficient permissions|permission-denied/i.test(
+        error instanceof Error ? error.message : String(error || '')
+      );
+
+    // 1) Compatibility fallback if deployed rules do not yet include `isOptional` in hasOnly([...])
+    if (isPermErr && 'isOptional' in cleanPayload) {
+      const compatPayload = { ...cleanPayload } as Record<string, unknown>;
+      delete compatPayload.isOptional;
+      try {
+        await setDoc(subRef, compatPayload);
+        return payload;
+      } catch {
+        // Fall through to idempotent check / error handler
+      }
+    }
+
+    // 2) Idempotent retry safeguard if this submissionId was already saved earlier
+    if (sub.id && isPermErr) {
+      try {
+        const existingSnap = await getDoc(subRef);
+        if (existingSnap.exists()) {
+          const existingData = existingSnap.data() as Submission;
+          if (existingData.studentId === payload.studentId) {
+            return { ...existingData, id: existingSnap.id };
+          }
+        }
+      } catch {
+        // Fall through to standard error handler
+      }
+    }
+
     handleFirestoreError(error, OperationType.CREATE, `submissions/${id}`);
   }
 }
@@ -3636,16 +3751,32 @@ export async function submitPaymentProof(params: {
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'payments', payId), payload);
-  batch.update(doc(db, 'invoices', invoice.id), {
-    status: 'Proof submitted',
-    latestPaymentId: payId,
-    updatedAt: now,
-  });
+  // Per firestore.rules, students may only move invoices from ['Unpaid', 'Overdue', 'Partially paid'] -> 'Proof submitted'
+  const canUpdateInvoice = ['Unpaid', 'Overdue', 'Partially paid'].includes(invoice.status);
+  if (canUpdateInvoice) {
+    batch.update(doc(db, 'invoices', invoice.id), {
+      status: 'Proof submitted',
+      latestPaymentId: payId,
+      updatedAt: now,
+    });
+  }
 
   try {
     await batch.commit();
     return payload;
   } catch (error) {
+    // If invoice status changed concurrently to 'Proof submitted', still save the payment proof doc itself
+    if (canUpdateInvoice) {
+      const code = (error as { code?: string })?.code || '';
+      if (code === 'permission-denied') {
+        try {
+          await setDoc(doc(db, 'payments', payId), payload);
+          return payload;
+        } catch (fallbackErr) {
+          handleFirestoreError(fallbackErr, OperationType.CREATE, `payments/${payId}`);
+        }
+      }
+    }
     handleFirestoreError(error, OperationType.CREATE, `payments/${payId}`);
   }
 }
@@ -4812,21 +4943,27 @@ export async function sendDirectMessage(
 ): Promise<DirectMessage> {
   const id = makeId('msg');
   const now = new Date().toISOString();
-  const payload: DirectMessage = {
-    ...msgInput,
+  // Explicitly include ONLY the 12 fields allowed by isValidDirectMessage (never send `classId`)
+  const firestorePayload = stripUndefinedDeep({
     id,
     threadId: (msgInput.threadId || `thread_${sanitizeId(msgInput.studentId)}`).slice(0, 128),
     studentId: sanitizeId(msgInput.studentId),
-    studentName: msgInput.studentName.trim().slice(0, 120),
+    studentName: (msgInput.studentName || 'Student').trim().slice(0, 120),
+    ...(msgInput.guardianUid ? { guardianUid: msgInput.guardianUid.slice(0, 128) } : {}),
+    teacherIds: (msgInput.teacherIds || []).slice(0, 5),
     senderUid: sanitizeId(msgInput.senderUid),
-    senderName: msgInput.senderName.trim().slice(0, 120),
+    senderName: (msgInput.senderName || 'User').trim().slice(0, 120),
+    senderRole: msgInput.senderRole,
     body: msgInput.body.trim().slice(0, 3000),
     readBy: [sanitizeId(msgInput.senderUid)],
     createdAt: now,
-  };
+  });
   try {
-    await setDoc(doc(db, 'messages', id), payload);
-    return payload;
+    await setDoc(doc(db, 'messages', id), firestorePayload);
+    return {
+      ...(firestorePayload as unknown as DirectMessage),
+      ...(msgInput.classId ? { classId: msgInput.classId } : {}),
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `messages/${id}`);
   }
@@ -6578,29 +6715,54 @@ export async function logAiUsage(params: {
 export async function saveStudentMastery(mastery: StudentMasteryDoc): Promise<StudentMasteryDoc> {
   const cleanId = sanitizeId(mastery.studentId);
   const now = new Date().toISOString();
-  const payload: StudentMasteryDoc = {
-    id: cleanId,
+  const byUnitEntries = Object.values(mastery.byUnit || {});
+  const totalAttempts = byUnitEntries.reduce((sum, u) => sum + (Number(u.attempted) || 0), 0);
+  const averageScorePct =
+    byUnitEntries.length > 0
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(
+              byUnitEntries.reduce((sum, u) => sum + (Number(u.avgPct) || 0), 0) /
+                byUnitEntries.length
+            )
+          )
+        )
+      : 0;
+
+  // Strictly match isValidStudentMastery hasAll/hasOnly in firestore.rules
+  const firestorePayload = stripUndefinedDeep({
     studentId: cleanId,
     studentName: (mastery.studentName || 'Student').slice(0, 120),
-    nickname: (mastery.nickname || '').slice(0, 40),
+    nickname: (mastery.nickname || '').slice(0, 32),
     guardianUid: mastery.guardianUid ? sanitizeId(mastery.guardianUid) : '',
-    classId: mastery.classId ? sanitizeId(mastery.classId) : 'general',
     levelId: sanitizeId(mastery.levelId || 'B2'),
+    classId: mastery.classId ? sanitizeId(mastery.classId) : 'general',
     teacherIds: (mastery.teacherIds || []).slice(0, 5),
-    xp: Math.max(0, Math.round(Number(mastery.xp) || 0)),
-    streakDays: Math.max(0, Math.min(365, Math.round(Number(mastery.streakDays) || 0))),
-    lastPractisedDate: (mastery.lastPractisedDate || '').slice(0, 20),
-    practisedDates: (mastery.practisedDates || []).slice(-60),
-    weeklyMinutes: Math.max(0, Math.round(Number(mastery.weeklyMinutes) || 0)),
-    badges: (mastery.badges || []).slice(0, 24),
+    streakDays: Math.max(0, Math.min(3650, Math.round(Number(mastery.streakDays) || 0))),
+    lastPracticeDate: (mastery.lastPractisedDate || '').slice(0, 30),
+    totalXp: Math.max(0, Math.round(Number(mastery.xp) || 0)),
+    weeklyPracticeMinutes: Math.max(0, Math.round(Number(mastery.weeklyMinutes) || 0)),
+    totalAttempts: Math.max(0, Math.round(totalAttempts)),
+    averageScorePct,
+    badges: (mastery.badges || []).slice(0, 30),
     byUnit: mastery.byUnit || {},
     bySkill: mastery.bySkill || {},
     byTag: mastery.byTag || {},
     ...(mastery.isDemoPart7 ? { isDemoPart7: true } : {}),
     updatedAt: now,
+  });
+
+  const payload: StudentMasteryDoc = {
+    ...mastery,
+    id: cleanId,
+    studentId: cleanId,
+    nickname: (mastery.nickname || '').slice(0, 32),
+    updatedAt: now,
   };
   try {
-    await setDoc(doc(db, 'studentMastery', cleanId), payload);
+    await setDoc(doc(db, 'studentMastery', cleanId), firestorePayload);
     return payload;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `studentMastery/${cleanId}`);

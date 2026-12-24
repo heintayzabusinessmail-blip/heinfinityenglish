@@ -37,6 +37,8 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, isFirestoreQuotaError, OperationType } from '../firebase/config';
 import {
+  getDocsWithCacheFallback,
+  getDocWithCacheFallback,
   isQuotaPaused,
   loadScopedQuestionBank,
   markQuotaExceeded,
@@ -521,16 +523,11 @@ export const TeacherPortal: React.FC = () => {
     }
 
     // One-time core load (classes, enrollments, levels, pending submissions slice, settings)
+    // Uses Firestore's on-device cache fallback when quota is paused so teacher portal still shows cached data
     const loadCore = async () => {
-      if (isQuotaPaused()) return;
       const safeDocs = async <T,>(q: ReturnType<typeof query>): Promise<T[] | null> => {
-        try {
-          const snap = await getDocs(q);
-          return snap.docs.map((d) => d.data() as T);
-        } catch (err) {
-          if (isFirestoreQuotaError(err)) markQuotaExceeded();
-          return null;
-        }
+        const snap = await getDocsWithCacheFallback(q);
+        return snap ? snap.docs.map((d) => d.data() as T) : null;
       };
 
       const [clsRaw, enrRaw, lvlRaw, subRaw, pubSnap, genSnap] = await Promise.all([
@@ -544,8 +541,8 @@ export const TeacherPortal: React.FC = () => {
         safeDocs<Submission>(
           query(collection(db, 'submissions'), where('teacherIds', 'array-contains', teacherUid), limit(25))
         ),
-        getDoc(doc(db, 'settings', 'public')).catch(() => null),
-        getDoc(doc(db, 'settings', 'general')).catch(() => null),
+        getDocWithCacheFallback(doc(db, 'settings', 'public')),
+        getDocWithCacheFallback(doc(db, 'settings', 'general')),
       ]);
 
       if (cancelled) return;
@@ -576,7 +573,7 @@ export const TeacherPortal: React.FC = () => {
 
   // Tab-gated one-time Firestore loader: loads each group ONCE when the teacher opens that tab (limit 25/50)
   useEffect(() => {
-    if (!teacherUid || useLocalDemo || isQuotaPaused()) return;
+    if (!teacherUid || useLocalDemo) return;
     let cancelled = false;
     const loaded = loadedTeacherGroupsRef.current;
     const dd = demoDataRef.current;
@@ -593,13 +590,8 @@ export const TeacherPortal: React.FC = () => {
     };
 
     const safeDocs = async <T,>(q: ReturnType<typeof query>): Promise<T[] | null> => {
-      try {
-        const snap = await getDocs(q);
-        return snap.docs.map((d) => d.data() as T);
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) markQuotaExceeded();
-        return null;
-      }
+      const snap = await getDocsWithCacheFallback(q);
+      return snap ? snap.docs.map((d) => d.data() as T) : null;
     };
 
     const run = async () => {

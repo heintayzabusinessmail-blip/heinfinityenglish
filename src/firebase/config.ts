@@ -99,47 +99,71 @@ export function isFirestoreQuotaError(error: unknown): boolean {
   );
 }
 
+export function isFirestorePermissionError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || '';
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    code === 'permission-denied' ||
+    /missing or insufficient permissions|permission-denied/i.test(msg)
+  );
+}
+
+function redactEmails(text: string): string {
+  return text.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]');
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  const rawCode = (error as { code?: string })?.code || '';
+  const rawMsg = redactEmails(error instanceof Error ? error.message : String(error || 'Unknown error'));
+
   if (isFirestoreQuotaError(error)) {
     try {
       window.localStorage.setItem('heinfinity_firestore_quota_paused_at_v1', String(Date.now()));
     } catch {
       // Ignore storage error
     }
-    console.warn(`[Firestore Quota] Falling back to cached data for ${operationType} on ${path || 'query'}.`);
+    console.warn('[Firestore Quota]', {
+      operationType,
+      path,
+      code: rawCode || 'resource-exhausted',
+    });
     if (operationType === OperationType.LIST) {
       return undefined as never;
     }
-    throw new Error(
-      'Daily database read/write quota is temporarily full (resets at midnight Pacific Time). Cached data is shown.'
-    );
+    const quotaErr = new Error(
+      'Daily database read/write quota is temporarily full. Cached data is shown.'
+    ) as Error & { code?: string; operationType?: OperationType; path?: string | null };
+    quotaErr.code = 'resource-exhausted';
+    quotaErr.operationType = operationType;
+    quotaErr.path = path;
+    throw quotaErr;
   }
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
-    },
+
+  // Technical log to browser console only — strictly NO emails, userIds, or providerInfo
+  console.warn('[Firestore Error]', {
     operationType,
     path,
-  };
-  console.warn('Firestore Error: ', JSON.stringify(errInfo));
+    code: rawCode || (isFirestorePermissionError(error) ? 'permission-denied' : 'unknown'),
+    message: rawMsg,
+  });
+
   if (operationType === OperationType.LIST) {
     return undefined as never;
   }
-  throw new Error(JSON.stringify(errInfo));
+
+  const cleanErr = new Error(
+    isFirestorePermissionError(error)
+      ? 'Could not save right now. Please try again in a few minutes.'
+      : 'Could not complete the request. Please try again.'
+  ) as Error & { code?: string; operationType?: OperationType; path?: string | null };
+  cleanErr.code = rawCode || (isFirestorePermissionError(error) ? 'permission-denied' : 'unknown');
+  cleanErr.operationType = operationType;
+  cleanErr.path = path;
+  throw cleanErr;
 }
 
 /**

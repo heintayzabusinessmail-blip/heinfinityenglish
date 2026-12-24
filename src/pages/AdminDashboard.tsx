@@ -65,6 +65,8 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, isFirestoreQuotaError, OperationType } from '../firebase/config';
 import {
+  getDocsWithCacheFallback,
+  getDocWithCacheFallback,
   isQuotaPaused,
   loadScopedQuestionBank,
   markQuotaExceeded,
@@ -889,15 +891,7 @@ export const AdminDashboard: React.FC = () => {
     }
 
     const loadCore = async () => {
-      if (isQuotaPaused()) return;
-      const safeSnap = async (q: ReturnType<typeof query>) => {
-        try {
-          return await getDocs(q);
-        } catch (err) {
-          if (isFirestoreQuotaError(err)) markQuotaExceeded();
-          return null;
-        }
-      };
+      const safeSnap = async (q: ReturnType<typeof query>) => getDocsWithCacheFallback(q);
 
       const [
         usersSnap,
@@ -917,9 +911,9 @@ export const AdminDashboard: React.FC = () => {
         safeSnap(query(collection(db, 'classes'), limit(25))),
         safeSnap(query(collection(db, 'enrollments'), limit(25))),
         safeSnap(query(collection(db, 'levels'), limit(25))),
-        getDoc(doc(db, 'settings', 'general')).catch(() => null),
-        getDoc(doc(db, 'settings', 'finance')).catch(() => null),
-        getDoc(doc(db, 'settings', 'public')).catch(() => null),
+        getDocWithCacheFallback(doc(db, 'settings', 'general')),
+        getDocWithCacheFallback(doc(db, 'settings', 'finance')),
+        getDocWithCacheFallback(doc(db, 'settings', 'public')),
         safeGetCollectionCount('users'),
         safeGetCollectionCount('classes'),
         safeGetCollectionCount('enrollments'),
@@ -977,7 +971,7 @@ export const AdminDashboard: React.FC = () => {
 
   // Tab-gated one-time Firestore loader for Owner/Admin (25 docs at a time per list; zero background listeners!)
   useEffect(() => {
-    if (!effectiveProfile?.uid || useLocalDemo || isQuotaPaused()) return;
+    if (!effectiveProfile?.uid || useLocalDemo) return;
     let cancelled = false;
     const loaded = loadedAdminGroupsRef.current;
 
@@ -1002,13 +996,8 @@ export const AdminDashboard: React.FC = () => {
       );
 
     const safeDocs = async <T,>(col: string, maxDocs = 25): Promise<T[] | null> => {
-      try {
-        const snap = await getDocs(query(collection(db, col), limit(maxDocs)));
-        return snap.docs.map((d) => d.data() as T);
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) markQuotaExceeded();
-        return null;
-      }
+      const snap = await getDocsWithCacheFallback(query(collection(db, col), limit(maxDocs)));
+      return snap ? snap.docs.map((d) => d.data() as T) : null;
     };
 
     const run = async () => {

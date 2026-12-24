@@ -47,6 +47,7 @@ import {
   DEFAULT_SCHOOL_TIMEZONE,
   formatDeadlineInTimeZone,
 } from '../utils/worldTime';
+import { STUDENT_SAVE_ERROR_MSG, logStudentSaveError } from '../utils/firestoreQuotaGuard';
 
 interface StudentHomeworkWorkspaceProps {
   studentId: string;
@@ -560,13 +561,11 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
           : t('homework.submittedSuccess', 'Homework submitted! Your teacher will review it soon.'),
       });
     } catch (err) {
-      // Keep form answers and draftSubmissionIdRef so retrying updates the same record
+      // Keep form answers and draftSubmissionIdRef so retrying sends the same record
+      logStudentSaveError(`StudentHomeworkWorkspace.submit:${selectedHomework.id}`, err);
       setSubmitNotice({
         type: 'err',
-        text:
-          err instanceof Error
-            ? err.message
-            : t('homework.submitFailed', 'Could not submit homework. Please try again.'),
+        text: STUDENT_SAVE_ERROR_MSG,
       });
     } finally {
       submittingRef.current = false;
@@ -1164,7 +1163,7 @@ export const StudentHomeworkWorkspace: React.FC<StudentHomeworkWorkspaceProps> =
 
             {submitNotice && (
               <div
-                className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium break-words min-w-0 leading-relaxed ${
                   submitNotice.type === 'ok'
                     ? 'border-[#2E8B57]/40 bg-[#2E8B57]/10 text-[#1E633D] dark:text-[#7BE0A8]'
                     : 'border-[#C4342D]/40 bg-[#C4342D]/10 text-[#9E1F19] dark:text-[#FF948E]'

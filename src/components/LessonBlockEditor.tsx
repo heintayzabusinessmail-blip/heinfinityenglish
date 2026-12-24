@@ -57,6 +57,7 @@ import {
   UnitProgress,
   UserProfile,
 } from '../types/hq';
+import { STUDENT_SAVE_ERROR_MSG, logStudentSaveError } from '../utils/firestoreQuotaGuard';
 import {
   createBlankLessonBlock,
   evaluateBlockVisibilityForStudent,
@@ -3236,12 +3237,10 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                                 [block.id]: 'Submitted to Teacher Marking Queue!',
                               }));
                             } catch (err) {
+                              logStudentSaveError(`LessonBlockEditor.submitHomework:${block.id}`, err);
                               setHomeworkErrorMap((prev) => ({
                                 ...prev,
-                                [block.id]:
-                                  err instanceof Error && err.message
-                                    ? `Could not submit (${err.message}). Your answer is still here — please try again.`
-                                    : 'Could not submit homework. Your answer is still here — please try again.',
+                                [block.id]: STUDENT_SAVE_ERROR_MSG,
                               }));
                             } finally {
                               submittingHomeworkRef.current = null;
@@ -3257,7 +3256,7 @@ export const LessonBlockStudentView: React.FC<LessonBlockStudentViewProps> = ({
                         </button>
                       </div>
                       {homeworkErrorMap[block.id] && (
-                        <div className="text-xs font-medium text-[#C4342D]">
+                        <div className="text-xs font-medium text-[#C4342D] break-words min-w-0 leading-relaxed">
                           {homeworkErrorMap[block.id]}
                         </div>
                       )}

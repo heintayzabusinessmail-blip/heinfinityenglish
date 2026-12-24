@@ -15,6 +15,7 @@ import { FinanceSettings, GeneralSettings, Invoice } from '../types/hq';
 import { compressImageFileToDataUrl } from '../utils/finance';
 import { formatMmk, getMyanmarTodayIso } from '../utils/myanmar';
 import { countryCodeToFlag } from '../utils/worldTime';
+import { logStudentSaveError } from '../utils/firestoreQuotaGuard';
 
 interface PaymentProofModalProps {
   invoice: Invoice;
@@ -118,7 +119,8 @@ export const PaymentProofModal: React.FC<PaymentProofModalProps> = ({
       });
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not submit payment proof.');
+      logStudentSaveError(`PaymentProofModal.submit:${invoice.id}`, err);
+      setErrorMsg("We couldn't send your payment proof yet. Please check your connection and try again in a few minutes.");
     } finally {
       setSubmitting(false);
     }
@@ -289,9 +291,9 @@ export const PaymentProofModal: React.FC<PaymentProofModalProps> = ({
           </p>
 
           {errorMsg && (
-            <div className="p-3 rounded-xl bg-[#C4342D]/10 border border-[#C4342D] text-[#C4342D] text-xs font-bold flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
+            <div className="p-3 rounded-xl bg-[#C4342D]/10 border border-[#C4342D] text-[#C4342D] text-xs font-bold flex items-start gap-2 min-w-0 max-w-full">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="min-w-0 flex-1 break-words leading-relaxed">{errorMsg}</span>
             </div>
           )}
 

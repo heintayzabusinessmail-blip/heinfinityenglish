@@ -51,12 +51,16 @@ import { db, handleFirestoreError, isFirestoreQuotaError, OperationType } from '
 import {
   enqueueStudentWork,
   flushPendingStudentWork,
+  getDocsWithCacheFallback,
+  getDocWithCacheFallback,
   getPendingStudentWork,
   isQuotaPaused,
   loadScopedQuestionBank,
+  logStudentSaveError,
   markQuotaExceeded,
   QUOTA_RETRY_INTERVAL_MS,
   QUOTA_SAVED_ON_DEVICE_MSG,
+  STUDENT_SAVE_ERROR_MSG,
 } from '../utils/firestoreQuotaGuard';
 import { useAuth } from '../context/AuthContext';
 import { DEFAULT_PUBLIC_SITE_CONFIG } from '../data/placementBank';
@@ -808,16 +812,11 @@ export const StudentPortal: React.FC = () => {
     }
 
     // One-time core fetches (enrollments, classes, published levels, mastery, cached settings)
+    // Falls back to Firestore's on-device cache when quota is paused so the portal still works
     const loadCore = async () => {
-      if (isQuotaPaused()) return;
       const safeList = async <T,>(q: ReturnType<typeof query>, mapFn: (d: unknown) => T): Promise<T[] | null> => {
-        try {
-          const snap = await getDocs(q);
-          return snap.docs.map((d) => mapFn(d.data()));
-        } catch (err) {
-          if (isFirestoreQuotaError(err)) markQuotaExceeded();
-          return null;
-        }
+        const snap = await getDocsWithCacheFallback(q);
+        return snap ? snap.docs.map((d) => mapFn(d.data())) : null;
       };
 
       const [enrList, clsList, lvlList, masterySnap, genSnap, pubSnap] = await Promise.all([
@@ -838,13 +837,10 @@ export const StudentPortal: React.FC = () => {
           (d) => d as Level
         ),
         targetStudentId
-          ? getDoc(doc(db, 'studentMastery', targetStudentId)).catch((err) => {
-              if (isFirestoreQuotaError(err)) markQuotaExceeded();
-              return null;
-            })
+          ? getDocWithCacheFallback(doc(db, 'studentMastery', targetStudentId))
           : Promise.resolve(null),
-        getDoc(doc(db, 'settings', 'general')).catch(() => null),
-        getDoc(doc(db, 'settings', 'public')).catch(() => null),
+        getDocWithCacheFallback(doc(db, 'settings', 'general')),
+        getDocWithCacheFallback(doc(db, 'settings', 'public')),
       ]);
 
       if (cancelled) return;
@@ -878,21 +874,18 @@ export const StudentPortal: React.FC = () => {
   }, [effectiveProfile?.uid, isGuardian, targetStudentId, useLocalDemo]);
 
   // Tab-gated one-time Firestore loader: loads each secondary collection ONLY when its tab is opened (limit 25/50)
+  // Uses cache fallback when quota is paused so tabs still show cached records
   useEffect(() => {
-    if (!effectiveProfile?.uid || useLocalDemo || isQuotaPaused()) return;
+    if (!effectiveProfile?.uid || useLocalDemo) return;
     let cancelled = false;
     const fieldFilter = isGuardian ? 'guardianUid' : 'studentId';
     const uidToMatch = effectiveProfile.uid;
     const loaded = loadedStudentGroupsRef.current;
+    const pausedNow = isQuotaPaused();
 
     const safeDocs = async <T,>(q: ReturnType<typeof query>): Promise<T[] | null> => {
-      try {
-        const snap = await getDocs(q);
-        return snap.docs.map((d) => d.data() as T);
-      } catch (err) {
-        if (isFirestoreQuotaError(err)) markQuotaExceeded();
-        return null;
-      }
+      const snap = await getDocsWithCacheFallback(q);
+      return snap ? snap.docs.map((d) => d.data() as T) : null;
     };
 
     const run = async () => {
@@ -901,7 +894,7 @@ export const StudentPortal: React.FC = () => {
         ['overview', 'practice', 'results', 'lessons', 'work', 'grades'].includes(activeTab) &&
         !loaded.has('practice_records')
       ) {
-        loaded.add('practice_records');
+        if (!pausedNow) loaded.add('practice_records');
         const [attemptsData, subsData, upData] = await Promise.all([
           safeDocs<QuizAttempt>(
             query(collection(db, 'quizAttempts'), where(fieldFilter, '==', uidToMatch), limit(25))
@@ -2259,15 +2252,24 @@ export const StudentPortal: React.FC = () => {
         `Attendance recorded as "${status}" for ${session.className} (Asia/Yangon). Meeting link ready!`
       );
     } else {
-      try {
-        const rec = await recordStudentJoinAttendance(session, effectiveProfile);
+      const existingCheckIn = attendance.find(
+        (a) => a.sessionId === session.id && a.studentId === effectiveProfile.uid
+      );
+      if (existingCheckIn) {
         setJoinBanner(
-          `Attendance recorded automatically as "${rec.status}" for ${session.className}.`
+          `Attendance already recorded as "${existingCheckIn.status}" for ${session.className}.`
         );
-      } catch (err) {
-        setJoinBanner(
-          err instanceof Error ? err.message : 'Joined class (attendance sync pending).'
-        );
+      } else {
+        try {
+          const rec = await recordStudentJoinAttendance(session, effectiveProfile);
+          setAttendance((prev) => [...prev.filter((a) => a.id !== rec.id), rec]);
+          setJoinBanner(
+            `Attendance recorded automatically as "${rec.status}" for ${session.className}.`
+          );
+        } catch (err) {
+          logStudentSaveError(`joinClassAttendance:${session.id}`, err);
+          setJoinBanner('Opening class link. Attendance check-in will sync shortly.');
+        }
       }
     }
 
@@ -2404,24 +2406,27 @@ export const StudentPortal: React.FC = () => {
       } catch (err) {
         if (isFirestoreQuotaError(err)) {
           markQuotaExceeded();
-          const queued = enqueueStudentWork(effectiveProfile.uid, {
-            kind: 'quiz_attempt',
-            id: webAttemptId,
-            createdAt: new Date().toISOString(),
-            payload: webPayload,
-          });
-          setPendingWorkCount(queued.length);
-          setQuotaSavedNotice(true);
-          savedWebAttempt = {
-            ...webPayload.attempt,
-            id: webAttemptId,
-            submittedAt: new Date().toISOString(),
-          };
-          setQuizAttempts((prev) => [
-            savedWebAttempt!,
-            ...prev.filter((a) => a.id !== savedWebAttempt!.id),
-          ]);
+        } else {
+          logStudentSaveError(`handleSavePracticeProgress:${webAttemptId}`, err);
         }
+        // Keep unsent web practice attempt on device for later sync with the same attemptId
+        const queued = enqueueStudentWork(effectiveProfile.uid, {
+          kind: 'quiz_attempt',
+          id: webAttemptId,
+          createdAt: new Date().toISOString(),
+          payload: webPayload,
+        });
+        setPendingWorkCount(queued.length);
+        setQuotaSavedNotice(true);
+        savedWebAttempt = {
+          ...webPayload.attempt,
+          id: webAttemptId,
+          submittedAt: new Date().toISOString(),
+        };
+        setQuizAttempts((prev) => [
+          savedWebAttempt!,
+          ...prev.filter((a) => a.id !== savedWebAttempt!.id),
+        ]);
       }
     }
 
@@ -2774,6 +2779,7 @@ export const StudentPortal: React.FC = () => {
     const nowIso = new Date().toISOString();
     let savedAttempt: QuizAttempt;
     let savedLocallyForQuota = isQuotaPaused();
+    let nonQuotaSaveError: unknown = null;
 
     if (savedLocallyForQuota) {
       const queued = enqueueStudentWork(effectiveProfile.uid, {
@@ -2790,19 +2796,57 @@ export const StudentPortal: React.FC = () => {
         const res = await submitQuizAttempt(attemptPayload);
         savedAttempt = res.attempt;
       } catch (err) {
+        // For ANY save error, keep the attempt on the device with the exact same attemptId for later retry
+        const queued = enqueueStudentWork(effectiveProfile.uid, {
+          kind: 'quiz_attempt',
+          id: clientAttemptId,
+          createdAt: nowIso,
+          payload: attemptPayload,
+        });
+        setPendingWorkCount(queued.length);
         if (isFirestoreQuotaError(err)) {
           markQuotaExceeded();
           savedLocallyForQuota = true;
-          const queued = enqueueStudentWork(effectiveProfile.uid, {
-            kind: 'quiz_attempt',
-            id: clientAttemptId,
-            createdAt: nowIso,
-            payload: attemptPayload,
-          });
-          setPendingWorkCount(queued.length);
           setQuotaSavedNotice(true);
           savedAttempt = { ...attemptPayload.attempt, id: clientAttemptId, submittedAt: nowIso };
         } else {
+          logStudentSaveError(`submitQuizAttempt:${clientAttemptId}`, err);
+          // Also queue any open speaking/writing responses with their deterministic submissionIds so nothing is lost
+          for (const openItem of openResponses) {
+            const pendingSub = {
+              id: openItem.submissionId,
+              studentId: effectiveProfile.uid,
+              studentName: effectiveProfile.displayName,
+              guardianUid: effectiveProfile.guardianUid || '',
+              classId: cls?.id || 'general',
+              className: cls?.name || `Level ${quiz.levelId}`,
+              levelId: quiz.levelId,
+              teacherIds: cls?.teacherIds || quiz.teacherIds || [],
+              assessmentType: (openItem.questionType === 'speaking'
+                ? 'Speaking'
+                : openItem.questionType === 'writing'
+                  ? 'Writing'
+                  : 'Short Answer') as SubmissionAssessmentType,
+              title: `${quiz.title} — ${openItem.prompt.slice(0, 70)}`,
+              contentText: openItem.responseText,
+              linkUrl: openItem.linkUrl || '',
+              wordCount: openItem.wordCount,
+              rubricType: (openItem.questionType === 'speaking' ? 'speaking' : 'writing') as 'speaking' | 'writing',
+              maxScore: openItem.maxPoints || 20,
+              quizId: quiz.id,
+              questionId: openItem.questionId,
+              unitNumber: quiz.unitNumber,
+              lessonCode: quiz.lessonCode,
+              ...(typeof openItem.isOptional === 'boolean' ? { isOptional: openItem.isOptional } : {}),
+            };
+            const q2 = enqueueStudentWork(effectiveProfile.uid, {
+              kind: 'submission',
+              id: pendingSub.id,
+              createdAt: nowIso,
+              payload: pendingSub,
+            });
+            setPendingWorkCount(q2.length);
+          }
           throw err;
         }
       }
@@ -2853,20 +2897,22 @@ export const StudentPortal: React.FC = () => {
           const sub = await createSubmission(subPayload);
           createdSubs.push(sub);
         } catch (err) {
+          // For ANY save error, preserve the writing/speaking submission on device with the same submissionId
+          const queued = enqueueStudentWork(effectiveProfile.uid, {
+            kind: 'submission',
+            id: subPayload.id,
+            createdAt: nowIso,
+            payload: subPayload,
+          });
+          setPendingWorkCount(queued.length);
           if (isFirestoreQuotaError(err)) {
             markQuotaExceeded();
             savedLocallyForQuota = true;
-            const queued = enqueueStudentWork(effectiveProfile.uid, {
-              kind: 'submission',
-              id: subPayload.id,
-              createdAt: nowIso,
-              payload: subPayload,
-            });
-            setPendingWorkCount(queued.length);
             setQuotaSavedNotice(true);
             createdSubs.push({ ...subPayload, status: 'Submitted', submittedAt: nowIso });
           } else {
-            throw err;
+            logStudentSaveError(`createSubmission:${subPayload.id}`, err);
+            nonQuotaSaveError = err;
           }
         }
       }
@@ -2878,7 +2924,7 @@ export const StudentPortal: React.FC = () => {
       ]);
     }
 
-    // Automatically update studentMastery/{studentId}
+    // Automatically update studentMastery/{studentId} — secondary write must NEVER block or fail practice submit
     const nextMastery = computeStudentMasteryDoc({
       studentId: effectiveProfile.uid,
       studentName: effectiveProfile.displayName,
@@ -2917,8 +2963,15 @@ export const StudentPortal: React.FC = () => {
           });
           setPendingWorkCount(queued.length);
           setQuotaSavedNotice(true);
+        } else {
+          logStudentSaveError(`saveStudentMastery:${nextMastery.studentId}`, err);
         }
       });
+    }
+
+    // If an open writing/speaking submission failed after the quiz attempt saved, surface clean retry notice
+    if (nonQuotaSaveError) {
+      throw nonQuotaSaveError;
     }
   };
 
@@ -3018,33 +3071,34 @@ export const StudentPortal: React.FC = () => {
       setSubLink('');
       setWorkStatusMsg('Submitted to your teacher’s marking queue! You will see approved feedback once marked.');
     } catch (err) {
+      const nowIso = new Date().toISOString();
+      const fallbackPayload = {
+        id: draftSubmissionId,
+        studentId: effectiveProfile.uid,
+        studentName: effectiveProfile.displayName,
+        guardianUid: effectiveProfile.guardianUid || '',
+        classId: targetCls.id,
+        className: targetCls.name,
+        levelId: targetCls.levelId,
+        teacherIds: targetCls.teacherIds,
+        assessmentType: subType,
+        title: subTitle.trim(),
+        contentText: subText.trim(),
+        wordCount: wc,
+        linkUrl: subLink.trim(),
+        rubricType: rubricType as 'speaking' | 'writing',
+        maxScore,
+      };
+      // For ANY save error, preserve student's submission on device with the same draftSubmissionId
+      const queued = enqueueStudentWork(effectiveProfile.uid, {
+        kind: 'submission',
+        id: draftSubmissionId,
+        createdAt: nowIso,
+        payload: fallbackPayload,
+      });
+      setPendingWorkCount(queued.length);
       if (isFirestoreQuotaError(err)) {
         markQuotaExceeded();
-        const nowIso = new Date().toISOString();
-        const fallbackPayload = {
-          id: draftSubmissionId,
-          studentId: effectiveProfile.uid,
-          studentName: effectiveProfile.displayName,
-          guardianUid: effectiveProfile.guardianUid || '',
-          classId: targetCls.id,
-          className: targetCls.name,
-          levelId: targetCls.levelId,
-          teacherIds: targetCls.teacherIds,
-          assessmentType: subType,
-          title: subTitle.trim(),
-          contentText: subText.trim(),
-          wordCount: wc,
-          linkUrl: subLink.trim(),
-          rubricType: rubricType as 'speaking' | 'writing',
-          maxScore,
-        };
-        const queued = enqueueStudentWork(effectiveProfile.uid, {
-          kind: 'submission',
-          id: draftSubmissionId,
-          createdAt: nowIso,
-          payload: fallbackPayload,
-        });
-        setPendingWorkCount(queued.length);
         setQuotaSavedNotice(true);
         setSubmissions((prev) => [
           { ...fallbackPayload, status: 'Submitted', submittedAt: nowIso },
@@ -3057,12 +3111,9 @@ export const StudentPortal: React.FC = () => {
         setWorkStatusMsg(QUOTA_SAVED_ON_DEVICE_MSG);
         return;
       }
-      // Preserve student's inputs and draftSubmissionId so retry updates the same record
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Could not save your work right now.';
-      setWorkStatusMsg(`${msg} Your answers are saved here — please click Submit again.`);
+      logStudentSaveError(`handleCreateSubmission:${draftSubmissionId}`, err);
+      // Preserve student's inputs and draftSubmissionId so retrying sends the same record
+      setWorkStatusMsg(STUDENT_SAVE_ERROR_MSG);
     } finally {
       submittingWorkRef.current = false;
       setSubmittingWork(false);
@@ -5308,10 +5359,18 @@ export const StudentPortal: React.FC = () => {
                   setSubmissions((prev) => [savedHw, ...prev.filter((s) => s.id !== savedHw.id)]);
                 }
               } catch (err) {
+                const queued = enqueueStudentWork(effectiveProfile.uid, {
+                  kind: 'submission',
+                  id: hwSubId,
+                  createdAt: new Date().toISOString(),
+                  payload: hwPayload,
+                });
+                setPendingWorkCount(queued.length);
                 if (isFirestoreQuotaError(err)) {
                   markQuotaExceeded();
                   saveHwLocallyForQuota();
                 } else {
+                  logStudentSaveError(`submitHomework:${hwSubId}`, err);
                   throw err;
                 }
               }
@@ -6448,10 +6507,18 @@ export const StudentPortal: React.FC = () => {
                               ...prev.filter((s) => s.id !== savedBlockSub.id),
                             ]);
                           } catch (err) {
+                            const queued = enqueueStudentWork(effectiveProfile.uid, {
+                              kind: 'submission',
+                              id: resolvedBlockSubId,
+                              createdAt: new Date().toISOString(),
+                              payload: blockSubPayload,
+                            });
+                            setPendingWorkCount(queued.length);
                             if (isFirestoreQuotaError(err)) {
                               markQuotaExceeded();
                               queueBlockSub();
                             } else {
+                              logStudentSaveError(`lessonBlockSubmit:${resolvedBlockSubId}`, err);
                               throw err;
                             }
                           }
@@ -6609,22 +6676,23 @@ export const StudentPortal: React.FC = () => {
                 const res = await submitQuizAttempt(assessAttemptPayload);
                 setQuizAttempts((prev) => [res.attempt, ...prev.filter((a) => a.id !== res.attempt.id)]);
               } catch (err) {
+                const queued = enqueueStudentWork(effectiveProfile.uid, {
+                  kind: 'quiz_attempt',
+                  id: payload.attemptId,
+                  createdAt: now,
+                  payload: assessAttemptPayload,
+                });
+                setPendingWorkCount(queued.length);
                 if (isFirestoreQuotaError(err)) {
                   markQuotaExceeded();
                   assessQueued = true;
-                  const queued = enqueueStudentWork(effectiveProfile.uid, {
-                    kind: 'quiz_attempt',
-                    id: payload.attemptId,
-                    createdAt: now,
-                    payload: assessAttemptPayload,
-                  });
-                  setPendingWorkCount(queued.length);
                   setQuotaSavedNotice(true);
                   setQuizAttempts((prev) => [
                     { ...assessAttemptPayload.attempt, id: payload.attemptId, submittedAt: now },
                     ...prev.filter((a) => a.id !== payload.attemptId),
                   ]);
                 } else {
+                  logStudentSaveError(`submitAssessmentAttempt:${payload.attemptId}`, err);
                   throw err;
                 }
               }
@@ -6650,22 +6718,23 @@ export const StudentPortal: React.FC = () => {
                 const savedSub = await createSubmission(subPayload);
                 setSubmissions((prev) => [savedSub, ...prev.filter((s) => s.id !== savedSub.id)]);
               } catch (err) {
+                const queued = enqueueStudentWork(effectiveProfile.uid, {
+                  kind: 'submission',
+                  id: subPayload.id,
+                  createdAt: now,
+                  payload: subPayload,
+                });
+                setPendingWorkCount(queued.length);
                 if (isFirestoreQuotaError(err)) {
                   markQuotaExceeded();
                   assessQueued = true;
-                  const queued = enqueueStudentWork(effectiveProfile.uid, {
-                    kind: 'submission',
-                    id: subPayload.id,
-                    createdAt: now,
-                    payload: subPayload,
-                  });
-                  setPendingWorkCount(queued.length);
                   setQuotaSavedNotice(true);
                   setSubmissions((prev) => [
                     { ...subPayload, status: 'Submitted', submittedAt: now },
                     ...prev.filter((s) => s.id !== subPayload.id),
                   ]);
                 } else {
+                  logStudentSaveError(`submitAssessmentSub:${subPayload.id}`, err);
                   throw err;
                 }
               }

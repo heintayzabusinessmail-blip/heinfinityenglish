@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { Quiz, QuizAnswerRecord, QuizQuestion, SpeakingMode } from '../types/hq';
 import { getScoreTone } from '../utils/assessment';
+import { STUDENT_SAVE_ERROR_MSG, logStudentSaveError } from '../utils/firestoreQuotaGuard';
 import {
   deterministicShuffle,
   flattenQuizQuestions,
@@ -76,12 +77,12 @@ export interface QuizRunnerSubmitPayload {
 
 function makeClientDocId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
-  return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_\-+]/g, '_').slice(0, 128);
+  return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
 }
 
 function makeDeterministicSubId(attemptId: string, questionId: string): string {
-  const base = attemptId.replace(/^qa_/, 'sub_');
-  const cleanQ = questionId.replace(/[^a-zA-Z0-9_\-+]/g, '_');
+  const base = attemptId.replace(/^qa_/, 'sub_').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanQ = questionId.replace(/[^a-zA-Z0-9_-]/g, '_');
   return `${base}_${cleanQ}`.slice(0, 128);
 }
 
@@ -472,25 +473,40 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   );
 
   // Restore autosaved answers if available (only for questions in the current attempt draw)
-  const [answers, setAnswers] = useState<Record<string, unknown>>(() => {
+  const initialDraft = useMemo(() => {
     try {
       const raw = window.localStorage.getItem(storageKey);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
+          const isEnvelope =
+            'answers' in parsed &&
+            parsed.answers &&
+            typeof parsed.answers === 'object' &&
+            !Array.isArray(parsed.answers);
+          const rawAnswers = isEnvelope
+            ? (parsed.answers as Record<string, unknown>)
+            : (parsed as Record<string, unknown>);
+          const savedAttemptId =
+            isEnvelope && typeof parsed.attemptId === 'string' && parsed.attemptId.trim()
+              ? parsed.attemptId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128)
+              : null;
           const validIds = new Set(flatGradable.map((q) => q.id));
           const filtered: Record<string, unknown> = {};
-          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          for (const [k, v] of Object.entries(rawAnswers)) {
             if (validIds.has(k)) filtered[k] = v;
           }
-          return filtered;
+          return { answers: filtered, attemptId: savedAttemptId };
         }
       }
     } catch {
       // ignore storage errors
     }
-    return {};
-  });
+    return { answers: {} as Record<string, unknown>, attemptId: null as string | null };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storageKey]);
+
+  const [answers, setAnswers] = useState<Record<string, unknown>>(initialDraft.answers);
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [showReviewScreen, setShowReviewScreen] = useState(false);
@@ -505,7 +521,7 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [result, setResult] = useState<QuizRunnerSubmitPayload | null>(null);
-  const attemptIdRef = useRef<string>(makeClientDocId('qa'));
+  const attemptIdRef = useRef<string>(initialDraft.attemptId || makeClientDocId('qa'));
   const submittingRef = useRef<boolean>(false);
   const autoSubmittedRef = useRef(false);
   const questionStartMsRef = useRef<Record<string, number>>({});
@@ -521,17 +537,23 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
   const hasPerQuestionTimer =
     quiz.timeLimitMode === 'per_question' && (quiz.perQuestionSeconds || 0) > 0 && onePerPage;
 
-  // Autosave answers to localStorage every 3 seconds
+  // Autosave answers + attemptId to localStorage so refresh always restores unsent answers with the same attemptId
   useEffect(() => {
     if (result) return;
     const timer = window.setTimeout(() => {
       try {
-        window.localStorage.setItem(storageKey, JSON.stringify(answers));
+        window.localStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            attemptId: attemptIdRef.current,
+            answers,
+          })
+        );
         setSavedIndicator('Saved ✓');
       } catch {
         // ignore quota errors
       }
-    }, 1500);
+    }, 600);
     return () => window.clearTimeout(timer);
   }, [answers, result, storageKey]);
 
@@ -826,12 +848,20 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
       setShowReviewScreen(false);
       setResult(payload);
     } catch (err) {
-      // Keep answers, localStorage, and attemptIdRef intact so retrying updates the same record
-      setSubmitError(
-        err instanceof Error && err.message
-          ? `Could not save your answers (${err.message}). Your answers are still here — please try again.`
-          : 'Could not save your answers. Your answers are still here — please try again.'
-      );
+      // Immediately persist answers + attemptId on device so refresh restores unsent work with the exact same ID
+      try {
+        window.localStorage.setItem(
+          storageKey,
+          JSON.stringify({
+            attemptId: currentAttemptId,
+            answers,
+          })
+        );
+      } catch {
+        // ignore storage errors
+      }
+      logStudentSaveError(`QuizRunnerModal.submit:${quiz.id}`, err);
+      setSubmitError(STUDENT_SAVE_ERROR_MSG);
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -1773,9 +1803,9 @@ export const QuizRunnerModal: React.FC<QuizRunnerModalProps> = ({
                   })}
                 </div>
                 {submitError && (
-                  <div className="rounded-xl border border-[#C4342D]/35 bg-[#FCEBEA] dark:bg-[#C4342D]/15 px-3.5 py-2.5 text-xs text-[#9E241E] dark:text-[#FCA5A5] flex items-start gap-2">
+                  <div className="rounded-xl border border-[#C4342D]/35 bg-[#FCEBEA] dark:bg-[#C4342D]/15 px-3.5 py-2.5 text-xs text-[#9E241E] dark:text-[#FCA5A5] flex items-start gap-2 min-w-0 max-w-full">
                     <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{submitError}</span>
+                    <span className="min-w-0 flex-1 break-words leading-relaxed">{submitError}</span>
                   </div>
                 )}
               </div>
