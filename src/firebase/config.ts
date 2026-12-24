@@ -125,6 +125,20 @@ function redactEmails(text: string): string {
   return text.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]');
 }
 
+export interface ReportedFirestoreError {
+  code: string;
+  operationType: OperationType;
+  path: string | null;
+  message: string;
+}
+
+type FirestoreErrorReporter = (info: ReportedFirestoreError) => void;
+let firestoreErrorReporter: FirestoreErrorReporter | null = null;
+
+export function registerFirestoreErrorReporter(reporter: FirestoreErrorReporter): void {
+  firestoreErrorReporter = reporter;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -156,13 +170,28 @@ export function handleFirestoreError(
     throw quotaErr;
   }
 
+  const resolvedCode = rawCode || (isFirestorePermissionError(error) ? 'permission-denied' : 'unknown');
+
   // Technical log to browser console only — strictly NO emails, userIds, or providerInfo
   console.warn('[Firestore Error]', {
     operationType,
     path,
-    code: rawCode || (isFirestorePermissionError(error) ? 'permission-denied' : 'unknown'),
+    code: resolvedCode,
     message: rawMsg,
   });
+
+  if (firestoreErrorReporter && !(path && path.startsWith('errorLogs'))) {
+    try {
+      firestoreErrorReporter({
+        code: resolvedCode,
+        operationType,
+        path,
+        message: rawMsg,
+      });
+    } catch {
+      // Never let error reporting interfere with app flow
+    }
+  }
 
   if (operationType === OperationType.LIST) {
     return undefined as never;
@@ -173,7 +202,7 @@ export function handleFirestoreError(
       ? 'Could not save right now. Please try again in a few minutes.'
       : 'Could not complete the request. Please try again.'
   ) as Error & { code?: string; operationType?: OperationType; path?: string | null };
-  cleanErr.code = rawCode || (isFirestorePermissionError(error) ? 'permission-denied' : 'unknown');
+  cleanErr.code = resolvedCode;
   cleanErr.operationType = operationType;
   cleanErr.path = path;
   throw cleanErr;

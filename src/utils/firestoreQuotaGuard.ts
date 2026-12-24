@@ -26,8 +26,23 @@ export const QUOTA_SAVED_ON_DEVICE_MSG =
 export const STUDENT_SAVE_ERROR_MSG =
   "We couldn't send your answers yet. They are saved on this device. Please try again in a few minutes.";
 
+type StudentSaveErrorReporter = (info: {
+  context: string;
+  code: string;
+  operationType?: string;
+  path?: string | null;
+  message: string;
+}) => void;
+
+let studentSaveErrorReporter: StudentSaveErrorReporter | null = null;
+
+export function registerStudentSaveErrorReporter(reporter: StudentSaveErrorReporter): void {
+  studentSaveErrorReporter = reporter;
+}
+
 /**
- * Logs technical error details to the browser console only, with any email addresses redacted.
+ * Logs technical error details to the browser console only, with any email addresses redacted,
+ * and forwards non-quota errors to the Owner App Errors log (rate-limited).
  */
 export function logStudentSaveError(context: string, err: unknown): void {
   const e = err as { code?: string; message?: string; operationType?: string; path?: string | null };
@@ -35,12 +50,26 @@ export function logStudentSaveError(context: string, err: unknown): void {
     /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,
     '[redacted-email]'
   );
+  const code = e?.code || 'unknown';
   console.error(`[Heinfinity Save Error] ${context}`, {
-    code: e?.code || 'unknown',
+    code,
     operationType: e?.operationType || undefined,
     path: e?.path || undefined,
     message: safeMsg,
   });
+  if (studentSaveErrorReporter && !isFirestoreQuotaError(err)) {
+    try {
+      studentSaveErrorReporter({
+        context,
+        code,
+        operationType: e?.operationType,
+        path: e?.path,
+        message: safeMsg,
+      });
+    } catch {
+      // Never throw from error logging
+    }
+  }
 }
 
 /**
@@ -118,10 +147,31 @@ export function getQuotaPausedAtMs(): number {
   }
 }
 
+function getPacificDateKey(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(ms));
+  } catch {
+    return '';
+  }
+}
+
 export function isQuotaPaused(): boolean {
   const pausedAt = getQuotaPausedAtMs();
   if (!pausedAt) return false;
-  return Date.now() - pausedAt < QUOTA_RETRY_INTERVAL_MS;
+  const now = Date.now();
+  // Automatically clear immediately once Google's midnight Pacific Time quota reset occurs
+  const pausedDay = getPacificDateKey(pausedAt);
+  const currentDay = getPacificDateKey(now);
+  if (pausedDay && currentDay && pausedDay !== currentDay) {
+    clearQuotaExceeded();
+    return false;
+  }
+  return now - pausedAt < QUOTA_RETRY_INTERVAL_MS;
 }
 
 export function getNextQuotaRetryAtMs(): number {

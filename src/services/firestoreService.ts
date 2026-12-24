@@ -9,12 +9,30 @@ import {
   getDocs,
   query,
   where,
+  orderBy,
+  limit,
+  startAfter,
+  DocumentData,
+  QueryDocumentSnapshot,
   Timestamp,
   serverTimestamp,
   deleteField,
 } from 'firebase/firestore';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
-import { db, storage, handleFirestoreError, OperationType } from '../firebase/config';
+import {
+  auth,
+  db,
+  storage,
+  handleFirestoreError,
+  isFirestoreQuotaError,
+  OperationType,
+  registerFirestoreErrorReporter,
+} from '../firebase/config';
+import {
+  getDocsWithCacheFallback,
+  isQuotaPaused,
+  registerStudentSaveErrorReporter,
+} from '../utils/firestoreQuotaGuard';
 import {
   computeEndDateForDurationMonths,
   computeSessionUtcRange,
@@ -13275,6 +13293,45 @@ export async function applyPracticeOpenNowMigration(params: {
 // ==========================================
 
 let lastClientErrorLogAtMs = 0;
+const recentClientErrorFingerprints = new Map<string, number>();
+
+function redactEmailsFromLogText(text: string): string {
+  return String(text || '').replace(
+    /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi,
+    '[redacted-email]'
+  );
+}
+
+function resolveSignedInErrorIdentity(
+  explicitUserId?: string,
+  explicitUserRole?: string
+): { userId: string; userRole: string } {
+  const authUid = auth.currentUser?.uid || '';
+  const uid = (explicitUserId || authUid || '').trim().slice(0, 128);
+  // Firestore rules strictly require incoming().userId == request.auth.uid
+  if (!uid || !authUid || uid !== authUid) {
+    return { userId: '', userRole: 'unknown' };
+  }
+  let role = (explicitUserRole || '').trim();
+  if ((!role || role === 'unknown') && typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(`heinfinity_cached_profile_${uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { role?: string };
+        if (parsed?.role) role = String(parsed.role);
+      }
+    } catch {
+      // Ignore storage parse errors
+    }
+    if (!role || role === 'unknown') {
+      const path = window.location.pathname || '';
+      if (path.startsWith('/app')) role = 'student';
+      else if (path.startsWith('/teach')) role = 'teacher';
+      else if (path.startsWith('/admin')) role = 'owner';
+    }
+  }
+  return { userId: uid, userRole: (role || 'unknown').slice(0, 40) };
+}
 
 export async function logClientErrorToFirestore(params: {
   message: string;
@@ -13285,26 +13342,52 @@ export async function logClientErrorToFirestore(params: {
   userRole?: string;
   componentName?: string;
 }): Promise<void> {
-  const nowMs = Date.now();
-  // Client-side rate limit: at most 1 error log write every 4 seconds per tab
-  if (nowMs - lastClientErrorLogAtMs < 4000) return;
-  lastClientErrorLogAtMs = nowMs;
+  // Never write to Firestore when quota is paused or if the error itself is a quota error
+  if (isQuotaPaused()) return;
+  const rawMessage = redactEmailsFromLogText(params.message || 'Unknown client error').trim();
+  if (!rawMessage || isFirestoreQuotaError(rawMessage) || /errorLogs/i.test(rawMessage)) {
+    return;
+  }
 
-  const uid = (params.userId || '').trim().slice(0, 128);
-  // Firestore rules require an authenticated user whose uid matches userId
-  if (!uid) return;
+  const identity = resolveSignedInErrorIdentity(params.userId, params.userRole);
+  if (!identity.userId) return;
+
+  const compName = String(params.componentName || 'App').trim().slice(0, 120) || 'App';
+  const nowMs = Date.now();
+  const fingerprint = `${compName}::${rawMessage.slice(0, 180)}`;
+  const lastSameAt = recentClientErrorFingerprints.get(fingerprint) || 0;
+  // Deduplicate identical errors within 60 seconds so retry loops never spam Firestore
+  if (nowMs - lastSameAt < 60_000) return;
+  // Client-side rate limit: at most 1 error log write every 10 seconds per tab
+  if (nowMs - lastClientErrorLogAtMs < 10_000) return;
+
+  lastClientErrorLogAtMs = nowMs;
+  recentClientErrorFingerprints.set(fingerprint, nowMs);
+  if (recentClientErrorFingerprints.size > 40) {
+    const oldestKey = recentClientErrorFingerprints.keys().next().value;
+    if (oldestKey) recentClientErrorFingerprints.delete(oldestKey);
+  }
 
   const nowIso = new Date(nowMs).toISOString();
-  const id = sanitizeId(`err_${nowMs}_${uid.slice(0, 8)}_${Math.random().toString(36).slice(2, 6)}`);
+  const safeUidPart = identity.userId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8) || 'usr';
+  const id = `err_${nowMs}_${safeUidPart}_${Math.random().toString(36).slice(2, 6)}`.slice(0, 128);
+  const routeStr =
+    String(
+      params.route ||
+        (typeof window !== 'undefined' ? window.location.pathname + window.location.search : '/')
+    )
+      .trim()
+      .slice(0, 300) || '/';
+
   const entry: ErrorLogEntry = {
     id,
-    message: String(params.message || 'Unknown client error').slice(0, 600),
-    stack: String(params.stack || '').slice(0, 3500),
-    route: String(params.route || (typeof window !== 'undefined' ? window.location.pathname + window.location.search : '/')).slice(0, 300),
-    userId: uid,
-    userEmail: String(params.userEmail || '').slice(0, 200),
-    userRole: String(params.userRole || 'unknown').slice(0, 40),
-    componentName: String(params.componentName || 'ErrorBoundary').slice(0, 120),
+    message: rawMessage.slice(0, 600),
+    stack: redactEmailsFromLogText(params.stack || '').slice(0, 3500),
+    route: routeStr,
+    userId: identity.userId,
+    userEmail: '',
+    userRole: identity.userRole,
+    componentName: compName,
     createdAt: nowIso,
   };
 
@@ -13315,15 +13398,136 @@ export async function logClientErrorToFirestore(params: {
   }
 }
 
-export async function fetchRecentErrorLogs(maxCount = 30): Promise<ErrorLogEntry[]> {
+// Wire automatic quota-safe reporting for Firestore errors, Student save errors, and unhandled runtime crashes
+registerFirestoreErrorReporter(({ code, operationType, path, message }) => {
+  const pathLabel = path || 'unknown-path';
+  logClientErrorToFirestore({
+    message: `[${code}] ${operationType.toUpperCase()} on ${pathLabel}: ${message}`,
+    stack: `operationType: ${operationType}\npath: ${pathLabel}\ncode: ${code}`,
+    componentName: `Firestore:${operationType}:${pathLabel.split('/')[0] || 'db'}`.slice(0, 120),
+  }).catch(() => undefined);
+});
+
+registerStudentSaveErrorReporter(({ context, code, operationType, path, message }) => {
+  const details = [
+    operationType ? `operation: ${operationType}` : '',
+    path ? `path: ${path}` : '',
+    `code: ${code}`,
+    `context: ${context}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  logClientErrorToFirestore({
+    message: `[${code}] ${context}: ${message}`,
+    stack: details,
+    componentName: `Save:${context}`.slice(0, 120),
+  }).catch(() => undefined);
+});
+
+let globalWindowErrorHooksAttached = false;
+if (typeof window !== 'undefined' && !globalWindowErrorHooksAttached) {
+  globalWindowErrorHooksAttached = true;
+  window.addEventListener('error', (event) => {
+    const msg = event.message || event.error?.message || '';
+    // Ignore benign browser ResizeObserver / HMR WebSocket noise
+    if (!msg || /ResizeObserver loop|WebSocket/i.test(msg)) return;
+    logClientErrorToFirestore({
+      message: msg,
+      stack: event.error?.stack || `${event.filename || ''}:${event.lineno || 0}:${event.colno || 0}`,
+      componentName: 'WindowRuntimeError',
+    }).catch(() => undefined);
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason;
+    const msg =
+      reason instanceof Error
+        ? reason.message
+        : typeof reason === 'string'
+          ? reason
+          : String((reason as { message?: string })?.message || '');
+    if (!msg || /ResizeObserver loop|WebSocket|quota/i.test(msg)) return;
+    logClientErrorToFirestore({
+      message: msg,
+      stack: reason instanceof Error ? reason.stack || '' : '',
+      componentName: 'UnhandledPromiseRejection',
+    }).catch(() => undefined);
+  });
+}
+
+export interface ErrorLogsPageResult {
+  items: ErrorLogEntry[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+export async function fetchErrorLogsPage(options?: {
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+}): Promise<ErrorLogsPageResult> {
+  const pageSize = Math.max(1, Math.min(50, options?.pageSize ?? 25));
+  const cursor = options?.cursor ?? null;
+
   try {
-    const snap = await getDocs(collection(db, 'errorLogs'));
-    return snap.docs
-      .map((d) => d.data() as ErrorLogEntry)
-      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
-      .slice(0, maxCount);
+    const orderedQuery = cursor
+      ? query(
+          collection(db, 'errorLogs'),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursor),
+          limit(pageSize + 1)
+        )
+      : query(collection(db, 'errorLogs'), orderBy('createdAt', 'desc'), limit(pageSize + 1));
+
+    const snap = await getDocsWithCacheFallback(orderedQuery);
+    if (!snap) return { items: [], lastDoc: null, hasMore: false };
+
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const items = pageDocs.map((d) => d.data() as ErrorLogEntry);
+    const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+    return { items, lastDoc, hasMore };
   } catch {
-    return [];
+    // Bounded fallback if createdAt index is unavailable
+    try {
+      const fallbackSnap = await getDocsWithCacheFallback(
+        query(collection(db, 'errorLogs'), limit(pageSize))
+      );
+      if (!fallbackSnap) return { items: [], lastDoc: null, hasMore: false };
+      const items = fallbackSnap.docs
+        .map((d) => d.data() as ErrorLogEntry)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      return { items, lastDoc: null, hasMore: false };
+    } catch {
+      return { items: [], lastDoc: null, hasMore: false };
+    }
+  }
+}
+
+export async function fetchRecentErrorLogs(maxCount = 25): Promise<ErrorLogEntry[]> {
+  const page = await fetchErrorLogsPage({ pageSize: Math.max(1, Math.min(50, maxCount)) });
+  return page.items;
+}
+
+export async function deleteErrorLogEntry(logId: string): Promise<void> {
+  const cleanId = (logId || '').trim();
+  if (!cleanId) return;
+  try {
+    await deleteDoc(doc(db, 'errorLogs', cleanId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `errorLogs/${cleanId}`);
+  }
+}
+
+export async function deleteErrorLogEntries(logIds: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(logIds.map((id) => id.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    uniqueIds.slice(0, 50).forEach((id) => {
+      batch.delete(doc(db, 'errorLogs', id));
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'errorLogs');
   }
 }
 

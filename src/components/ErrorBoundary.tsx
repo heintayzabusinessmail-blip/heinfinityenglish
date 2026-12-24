@@ -79,7 +79,7 @@ export class ErrorBoundary extends React.Component<
       message: error?.message,
       stack: error?.stack,
       route,
-      ...identity,
+      userRole: identity.userRole,
       componentName: compName,
     });
 
@@ -88,7 +88,7 @@ export class ErrorBoundary extends React.Component<
       stack: `${error?.stack || ''}\n${info?.componentStack || ''}`.trim(),
       route,
       userId: identity.userId,
-      userEmail: identity.userEmail,
+      userEmail: '',
       userRole: identity.userRole,
       componentName: compName,
     }).catch(() => undefined);
@@ -191,7 +191,7 @@ export class SectionErrorBoundary extends React.Component<
       message: error?.message,
       stack: error?.stack,
       route,
-      ...identity,
+      userRole: identity.userRole,
       componentName: compName,
     });
 
@@ -200,7 +200,7 @@ export class SectionErrorBoundary extends React.Component<
       stack: `${error?.stack || ''}\n${info?.componentStack || ''}`.trim(),
       route,
       userId: identity.userId,
-      userEmail: identity.userEmail,
+      userEmail: '',
       userRole: identity.userRole,
       componentName: compName,
     }).catch(() => undefined);

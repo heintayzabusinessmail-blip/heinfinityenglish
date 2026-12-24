@@ -339,6 +339,7 @@ import { StudentActivityMonitorWorkspace } from '../components/StudentActivityMo
 import { WebsiteCoursesWorkspace } from '../components/WebsiteCoursesWorkspace';
 import { DEFAULT_WEBSITE_COURSES, isLegacySeededWebsiteCourse } from '../utils/websiteCourses';
 import { StudentPracticeLevelsCard } from '../components/StudentPracticeLevelsCard';
+import { OwnerErrorLogsWorkspace } from '../components/OwnerErrorLogsWorkspace';
 
 type AdminTab =
   | 'guide'
@@ -359,6 +360,7 @@ type AdminTab =
   | 'manual'
   | 'users'
   | 'security'
+  | 'errors'
   | 'website_courses'
   | 'settings';
 
@@ -4196,6 +4198,13 @@ export const AdminDashboard: React.FC = () => {
           onClick: () => selectAdminTab('security'),
         },
         {
+          id: 'errors',
+          label: 'App Errors',
+          icon: <AlertTriangle className="w-[18px] h-[18px]" />,
+          active: activeTab === 'errors',
+          onClick: () => selectAdminTab('errors'),
+        },
+        {
           id: 'manual',
           label: t('nav.manualControl'),
           icon: <SlidersHorizontal className="w-[18px] h-[18px]" />,
@@ -4379,6 +4388,11 @@ export const AdminDashboard: React.FC = () => {
         return {
           title: 'Audit log & security',
           summary: 'Admin PIN, auto-logout, and audit trail.',
+        };
+      case 'errors':
+        return {
+          title: 'App Errors',
+          summary: 'Student and teacher errors with plain-English causes and suggested fixes.',
         };
       case 'content':
         return {
@@ -7565,6 +7579,15 @@ export const AdminDashboard: React.FC = () => {
               )}
             </div>
           </div>
+        )}
+
+        {/* APP ERRORS & DIAGNOSTICS (Student & Teacher App Errors + Why) */}
+        {activeTab === 'errors' && (
+          <OwnerErrorLogsWorkspace
+            users={users}
+            userTimeZone={userTimeZone}
+            isDemoSandbox={useLocalDemo}
+          />
         )}
 
         {/* TAB 7: SECURITY, ADMIN PIN, PRACTICE DOMAINS & AUDIT LOG */}
