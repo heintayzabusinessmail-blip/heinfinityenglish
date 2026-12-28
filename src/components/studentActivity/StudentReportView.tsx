@@ -1201,6 +1201,9 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
                     <div className="text-[12px] text-[#6E6468]">
                       {selectedWeekBucket.rangeLabel} · {selectedWeekBucket.setsCount}{' '}
                       {selectedWeekBucket.setsCount === 1 ? 'set' : 'sets'}
+                      {selectedWeekBucket.latestPracticeLabel
+                        ? ` · Last: ${selectedWeekBucket.latestPracticeLabel}`
+                        : ''}
                     </div>
                   </div>
                 )}
@@ -1218,6 +1221,7 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
                       key={bucket.index}
                       type="button"
                       onClick={() => setSelectedWeekIndex(bucket.index)}
+                      title={`${bucket.rangeLabel}: ${bucket.minutes} min`}
                       className="flex flex-col items-center justify-end h-full gap-1.5 group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8A1F31] rounded-[6px]"
                     >
                       <span className="text-[12px] tabular-nums text-[#6E6468]">

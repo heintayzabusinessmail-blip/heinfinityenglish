@@ -1200,6 +1200,8 @@ export interface WeeklyMinutesBucket {
   endMs: number;
   minutes: number;
   setsCount: number;
+  latestPracticeMs: number;
+  latestPracticeLabel: string;
 }
 
 export function buildWeeklyMinutesSeries(
@@ -1208,34 +1210,40 @@ export function buildWeeklyMinutesSeries(
   weeksCount: number,
   timeZone: string
 ): WeeklyMinutesBucket[] {
+  const tz = timeZone || DEFAULT_TEACHER_TIMEZONE;
+  const fmtDayMonth = (ms: number) =>
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      day: 'numeric',
+      month: 'short',
+    }).format(new Date(ms));
+
   return Array.from({ length: weeksCount }, (_, idx) => {
     const endMs = nowMs - (weeksCount - 1 - idx) * 7 * 86400000;
     const startMs = endMs - 7 * 86400000;
-    const label = new Intl.DateTimeFormat('en-GB', {
-      timeZone: timeZone || DEFAULT_TEACHER_TIMEZONE,
-      day: 'numeric',
-      month: 'short',
-    }).format(new Date(startMs));
-    const endLabel = new Intl.DateTimeFormat('en-GB', {
-      timeZone: timeZone || DEFAULT_TEACHER_TIMEZONE,
-      day: 'numeric',
-      month: 'short',
-    }).format(new Date(endMs));
+    const startLabel = fmtDayMonth(startMs);
+    const endLabel = fmtDayMonth(endMs);
 
     const inBucket = dedupedAttempts.filter(
       (a) => a.submittedAtMs > startMs && a.submittedAtMs <= endMs
     );
     const totalSec = inBucket.reduce((s, a) => s + (a.primary.timeTakenSeconds || 0), 0);
     const minutes = Math.round(totalSec / 60);
+    const latestPracticeMs = inBucket.reduce(
+      (max, a) => (a.submittedAtMs > max ? a.submittedAtMs : max),
+      0
+    );
 
     return {
       index: idx,
-      label,
-      rangeLabel: `${label} – ${endLabel}`,
+      label: endLabel,
+      rangeLabel: `${startLabel} – ${endLabel}`,
       startMs,
       endMs,
       minutes,
       setsCount: inBucket.length,
+      latestPracticeMs,
+      latestPracticeLabel: latestPracticeMs > 0 ? fmtDayMonth(latestPracticeMs) : '',
     };
   });
 }
