@@ -157,6 +157,7 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
 
   // Overview state
   const [selectedWeekIndex, setSelectedWeekIndex] = useState<number>(7);
+  const [weekInspectorOpen, setWeekInspectorOpen] = useState<boolean>(false);
 
   // Lessons tab state
   const [lessonStatusFilter, setLessonStatusFilter] = useState<'ALL' | 'Completed' | 'In progress' | 'Not started'>('ALL');
@@ -1220,8 +1221,15 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
                     <button
                       key={bucket.index}
                       type="button"
-                      onClick={() => setSelectedWeekIndex(bucket.index)}
-                      title={`${bucket.rangeLabel}: ${bucket.minutes} min`}
+                      onClick={() => {
+                        if (selectedWeekIndex === bucket.index && weekInspectorOpen) {
+                          setWeekInspectorOpen(false);
+                        } else {
+                          setSelectedWeekIndex(bucket.index);
+                          setWeekInspectorOpen(true);
+                        }
+                      }}
+                      title={`${bucket.rangeLabel}: ${bucket.minutes} min — click to inspect`}
                       className="flex flex-col items-center justify-end h-full gap-1.5 group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8A1F31] rounded-[6px]"
                     >
                       <span className="text-[12px] tabular-nums text-[#6E6468]">
@@ -1250,6 +1258,81 @@ export const StudentReportView: React.FC<StudentReportViewProps> = ({
                   );
                 })}
               </div>
+
+              {weekInspectorOpen && selectedWeekBucket && (
+                <div className="mt-1 pt-3 border-t border-[#F0E6E7] dark:border-[#2A2327] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[12px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                      {selectedWeekBucket.rangeLabel} · {selectedWeekBucket.minutes} min ({selectedWeekBucket.setsCount}{' '}
+                      {selectedWeekBucket.setsCount === 1 ? 'set' : 'sets'})
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setWeekInspectorOpen(false)}
+                      className="text-[12px] font-medium text-[#6E6468] hover:text-[#1F1A1C] dark:hover:text-[#F4EDEF] cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {selectedWeekBucket.attempts.length === 0 ? (
+                    <p className="text-[13px] text-[#6E6468]">
+                      No practice sets recorded during this week.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[#F0E6E7] dark:divide-[#2A2327] max-h-48 overflow-y-auto pr-1">
+                      {selectedWeekBucket.attempts.map((item) => {
+                        const mins = Math.round((item.primary.timeTakenSeconds || 0) / 60);
+                        const durationLabel =
+                          mins > 0
+                            ? `${mins} min`
+                            : (item.primary.timeTakenSeconds || 0) > 0
+                              ? '<1 min'
+                              : '0 min';
+                        const scorePct =
+                          item.autoGradedPct !== null
+                            ? Math.min(100, Math.max(0, Math.round(item.autoGradedPct)))
+                            : null;
+                        return (
+                          <button
+                            key={item.primary.id}
+                            type="button"
+                            onClick={() => {
+                              setPracticeSubView('attempts');
+                              setPracticeDateRange('all');
+                              setPracticeLessonFilter('ALL');
+                              setPracticeUnitFilter('ALL');
+                              setPracticeSkillFilter('ALL');
+                              setPracticeScoreFilter('all');
+                              setPracticeTypeFilter('all');
+                              setActiveAttemptId(item.primary.id);
+                              onChangeTab('practice');
+                            }}
+                            className="w-full py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3 text-left hover:text-[#8A1F31] transition-colors cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-medium text-[#1F1A1C] dark:text-[#F4EDEF] truncate">
+                                {item.primary.quizTitle || item.lessonCode || 'Practice set'}
+                              </div>
+                              <div className="text-[11px] text-[#6E6468]">
+                                {formatDateTimeInTz(item.submittedAtMs, teacherTimeZone)}
+                                {item.lessonCode ? ` · ${item.lessonCode}` : ''}
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right tabular-nums">
+                              <div className="text-[12px] font-semibold text-[#1F1A1C] dark:text-[#F4EDEF]">
+                                {durationLabel}
+                              </div>
+                              {scorePct !== null && (
+                                <div className="text-[11px] text-[#6E6468]">{scorePct}%</div>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </section>
           </div>
 

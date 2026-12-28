@@ -1202,6 +1202,7 @@ export interface WeeklyMinutesBucket {
   setsCount: number;
   latestPracticeMs: number;
   latestPracticeLabel: string;
+  attempts: DeduplicatedAttempt[];
 }
 
 export function buildWeeklyMinutesSeries(
@@ -1224,15 +1225,12 @@ export function buildWeeklyMinutesSeries(
     const startLabel = fmtDayMonth(startMs);
     const endLabel = fmtDayMonth(endMs);
 
-    const inBucket = dedupedAttempts.filter(
-      (a) => a.submittedAtMs > startMs && a.submittedAtMs <= endMs
-    );
+    const inBucket = dedupedAttempts
+      .filter((a) => a.submittedAtMs > startMs && a.submittedAtMs <= endMs)
+      .sort((a, b) => b.submittedAtMs - a.submittedAtMs);
     const totalSec = inBucket.reduce((s, a) => s + (a.primary.timeTakenSeconds || 0), 0);
     const minutes = Math.round(totalSec / 60);
-    const latestPracticeMs = inBucket.reduce(
-      (max, a) => (a.submittedAtMs > max ? a.submittedAtMs : max),
-      0
-    );
+    const latestPracticeMs = inBucket.length > 0 ? inBucket[0].submittedAtMs : 0;
 
     return {
       index: idx,
@@ -1244,6 +1242,7 @@ export function buildWeeklyMinutesSeries(
       setsCount: inBucket.length,
       latestPracticeMs,
       latestPracticeLabel: latestPracticeMs > 0 ? fmtDayMonth(latestPracticeMs) : '',
+      attempts: inBucket,
     };
   });
 }
