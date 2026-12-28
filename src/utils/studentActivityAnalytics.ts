@@ -226,13 +226,16 @@ export function formatRelativeActivityInTz(
   const targetDay = getIsoDayInTz(lastMs, timeZone);
   const todayDay = getIsoDayInTz(nowMs, timeZone);
   const yesterdayDay = getIsoDayInTz(nowMs - 86400000, timeZone);
+  const dateStr = formatDateOnlyInTz(lastMs, timeZone);
   const timeStr = formatTimeOnlyInTz(lastMs, timeZone);
 
-  if (diffMin < 1) return 'Just now';
-  if (targetDay === todayDay) return `Today, ${timeStr}`;
-  if (targetDay === yesterdayDay) return `Yesterday, ${timeStr}`;
+  if (diffMin < 1) return `Just now · ${dateStr}, ${timeStr}`;
+  if (targetDay === todayDay) return `Today, ${dateStr} · ${timeStr}`;
+  if (targetDay === yesterdayDay) return `Yesterday, ${dateStr} · ${timeStr}`;
   const diffDays = Math.max(1, Math.floor(diffMs / 86400000));
-  if (diffDays < 14) return `${diffDays} days ago`;
+  if (diffDays < 14) {
+    return `${dateStr}, ${timeStr} (${diffDays} ${diffDays === 1 ? 'day' : 'days'} ago)`;
+  }
   return formatDateTimeInTz(lastMs, timeZone);
 }
 
@@ -402,7 +405,7 @@ export function computeRealStudentStatus(params: {
     studentTimeZone || 'Asia/Yangon'
   );
 
-  // Plain-language header sentence
+  // Plain-language header sentence (always includes the exact date & time)
   let headerSentence = 'No activity recorded yet';
   if (isOnlineNow) {
     const activeDetail = (presence?.currentActivity || '').trim();
@@ -414,16 +417,17 @@ export function computeRealStudentStatus(params: {
         : lastActivitySource === 'submission'
           ? 'Last submitted work'
           : 'Last active';
+    const dateStr = formatDateOnlyInTz(lastActivityMs, teacherTimeZone);
     const timeStr = formatTimeOnlyInTz(lastActivityMs, teacherTimeZone);
     const yesterdayIso = getIsoDayInTz(nowMs - 86400000, teacherTimeZone);
     if (lastDayIso === todayIso) {
-      headerSentence = `${verb} today at ${timeStr}`;
+      headerSentence = `${verb} today, ${dateStr} at ${timeStr}`;
     } else if (lastDayIso === yesterdayIso) {
-      headerSentence = `${verb} yesterday at ${timeStr}`;
+      headerSentence = `${verb} yesterday, ${dateStr} at ${timeStr}`;
     } else if (diffDays !== null && diffDays >= 7) {
-      headerSentence = `Not active for ${diffDays} days`;
+      headerSentence = `Not active for ${diffDays} days · ${verb} ${dateStr}, ${timeStr}`;
     } else {
-      headerSentence = `${verb} on ${formatDateTimeInTz(lastActivityMs, teacherTimeZone)}`;
+      headerSentence = `${verb} ${dateStr}, ${timeStr}`;
     }
   }
 

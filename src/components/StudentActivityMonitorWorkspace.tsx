@@ -223,27 +223,28 @@ export function formatLastSeenInTimeZone(
     const yesterdayIso = dayFmt.format(new Date(nowMs - 86400000));
     const targetIso = dayFmt.format(new Date(lastMs));
 
-    if (targetIso === todayIso) {
-      return isMy
-        ? `ယနေ့ ${timeStr} တွင် ဝင်ရောက်ခဲ့သည်`
-        : `Today, ${timeStr}`;
-    }
-    if (targetIso === yesterdayIso) {
-      return isMy
-        ? `မနေ့က ${timeStr} တွင် ဝင်ရောက်ခဲ့သည်`
-        : `Yesterday, ${timeStr}`;
-    }
-    if (diffDays < 14) {
-      return isMy
-        ? `${diffDays} ရက်ခန့်က ဝင်ရောက်ခဲ့သည်`
-        : `${diffDays} days ago`;
-    }
     const dateStr = new Intl.DateTimeFormat('en-GB', {
       timeZone: tz,
       day: 'numeric',
       month: 'short',
       year: 'numeric',
     }).format(new Date(lastMs));
+
+    if (targetIso === todayIso) {
+      return isMy
+        ? `ယနေ့ ${dateStr} (${timeStr}) တွင် ဝင်ရောက်ခဲ့သည်`
+        : `Today, ${dateStr} · ${timeStr}`;
+    }
+    if (targetIso === yesterdayIso) {
+      return isMy
+        ? `မနေ့က ${dateStr} (${timeStr}) တွင် ဝင်ရောက်ခဲ့သည်`
+        : `Yesterday, ${dateStr} · ${timeStr}`;
+    }
+    if (diffDays < 14) {
+      return isMy
+        ? `${dateStr} (${timeStr}) · ${diffDays} ရက်ခန့်က`
+        : `${dateStr}, ${timeStr} (${diffDays} ${diffDays === 1 ? 'day' : 'days'} ago)`;
+    }
     return isMy
       ? `${dateStr} (${timeStr}) တွင် ဝင်ရောက်ခဲ့သည်`
       : `${dateStr}, ${timeStr}`;
