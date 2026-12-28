@@ -989,7 +989,11 @@ export async function redeemJoinCode(
         for (const sDoc of sessSnap.docs) {
           const s = sDoc.data() as ClassSession;
           const sStudents = Array.from(new Set(safeList(s.studentIds)));
-          if (s.date >= todayIso && !sStudents.includes(user.uid)) {
+          if (
+            s.status !== 'Cancelled' &&
+            (s.status as string) !== 'Archived' &&
+            !sStudents.includes(user.uid)
+          ) {
             postBatch.update(sDoc.ref, {
               studentIds: [...sStudents, user.uid].slice(0, 50),
             });
@@ -12848,6 +12852,12 @@ export async function updateSessionCompletionStatus(params: {
         }),
   };
 
+  const mergedStudentIds = Array.from(
+    new Set([...(session.studentIds || []), ...(cohort?.studentIds || [])].filter(Boolean))
+  ).slice(0, 50);
+  const shouldSyncStudentIds =
+    mergedStudentIds.length > (session.studentIds || []).length;
+
   try {
     const runStatusUpdate = async () => {
       if (nextStatus === 'Completed') {
@@ -12860,6 +12870,7 @@ export async function updateSessionCompletionStatus(params: {
           completedEarlyConfirmed: Boolean(isFutureDate && earlyConfirmed),
           statusHistory: nextHistory,
           updatedAt: nowIso,
+          ...(shouldSyncStudentIds ? { studentIds: mergedStudentIds } : {}),
         });
       } else {
         await updateDoc(doc(db, 'sessions', session.id), {
@@ -12871,6 +12882,7 @@ export async function updateSessionCompletionStatus(params: {
           completedEarlyConfirmed: deleteField(),
           statusHistory: nextHistory,
           updatedAt: nowIso,
+          ...(shouldSyncStudentIds ? { studentIds: mergedStudentIds } : {}),
         });
       }
     };

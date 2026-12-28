@@ -657,9 +657,62 @@ export const StudentPortal: React.FC = () => {
   const [workStatusMsg, setWorkStatusMsg] = useState<string | null>(null);
   const [pendingWorkCount, setPendingWorkCount] = useState<number>(0);
   const [quotaSavedNotice, setQuotaSavedNotice] = useState<boolean>(false);
+  const [flushingPendingWork, setFlushingPendingWork] = useState<boolean>(false);
+  const [pendingFlushMsg, setPendingFlushMsg] = useState<string | null>(null);
   const demoDataRef = useRef(demoData);
   demoDataRef.current = demoData;
   const loadedStudentGroupsRef = useRef<Set<string>>(new Set());
+
+  const runPendingWorkFlush = async (ignoreQuotaPause = false) => {
+    const uid = effectiveProfile?.uid;
+    if (!uid || useLocalDemo || isGuardian) return;
+    if (ignoreQuotaPause) {
+      setFlushingPendingWork(true);
+      setPendingFlushMsg(null);
+    }
+    try {
+      const result = await flushPendingStudentWork(
+        uid,
+        {
+          sendQuizAttempt: async (payload) => {
+            const res = await submitQuizAttempt(payload);
+            if (res?.attempt) {
+              setQuizAttempts((prev) => [
+                res.attempt,
+                ...prev.filter((a) => a.id !== res.attempt.id),
+              ]);
+            }
+          },
+          sendSubmission: async (payload) => {
+            const saved = await createSubmission(payload);
+            setSubmissions((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
+          },
+          sendMastery: async (payload) => {
+            await saveStudentMastery(payload);
+            setStudentMasteryDoc(payload);
+          },
+        },
+        { ignoreQuotaPause }
+      );
+      setPendingWorkCount(result.remainingCount);
+      if (result.remainingCount === 0) {
+        setQuotaSavedNotice(false);
+        if (ignoreQuotaPause && result.sentCount > 0) {
+          setPendingFlushMsg('All saved work has been sent.');
+        }
+      } else if (ignoreQuotaPause) {
+        setPendingFlushMsg(
+          result.pausedForQuota
+            ? 'Still waiting for the website to be ready. Your work stays safe on this device.'
+            : 'Some items could not be sent yet. Please check your internet and try again.'
+        );
+      }
+    } finally {
+      if (ignoreQuotaPause) {
+        setFlushingPendingWork(false);
+      }
+    }
+  };
 
   // Sync queued offline/quota-protected student work count & retry at most once every 15 minutes
   useEffect(() => {
@@ -676,31 +729,7 @@ export const StudentPortal: React.FC = () => {
     };
     syncCount();
 
-    const attemptFlush = async () => {
-      const result = await flushPendingStudentWork(uid, {
-        sendQuizAttempt: async (payload) => {
-          const res = await submitQuizAttempt(payload);
-          if (res?.attempt) {
-            setQuizAttempts((prev) => [
-              res.attempt,
-              ...prev.filter((a) => a.id !== res.attempt.id),
-            ]);
-          }
-        },
-        sendSubmission: async (payload) => {
-          const saved = await createSubmission(payload);
-          setSubmissions((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)]);
-        },
-        sendMastery: async (payload) => {
-          await saveStudentMastery(payload);
-          setStudentMasteryDoc(payload);
-        },
-      });
-      setPendingWorkCount(result.remainingCount);
-      if (result.remainingCount === 0) {
-        setQuotaSavedNotice(false);
-      }
-    };
+    const attemptFlush = () => runPendingWorkFlush(false);
 
     void attemptFlush();
     const timer = window.setInterval(() => {
@@ -1303,7 +1332,9 @@ export const StudentPortal: React.FC = () => {
       ),
       (snap) => {
         recordSessionReadUnits(estimateSnapshotReadUnits(snap), 'student:sessions:live');
-        const byUser = snap.docs.map((d) => normalizeSession(d.data() as ClassSession));
+        const byUser = snap.docs.map((d) =>
+          normalizeSession({ ...(d.data() as ClassSession), id: d.id })
+        );
         setSessions((prev) => {
           const byId = new Map<string, ClassSession>();
           for (const s of prev) byId.set(s.id, s);
@@ -1318,7 +1349,8 @@ export const StudentPortal: React.FC = () => {
     return () => unsub();
   }, [useLocalDemo, effectiveProfile?.uid, isGuardian, safetyBrakeTripped]);
 
-  // One-time class-scoped session backfill (no 2nd live listener!) so class sessions are always shown
+  // One-time class-scoped session backfill (no 2nd live listener!) using per-class `classId == cid`
+  // so Firestore rules checking classes/$(resource.data.classId).studentIds succeed and include earlier sessions
   useEffect(() => {
     if (
       useLocalDemo ||
@@ -1329,18 +1361,30 @@ export const StudentPortal: React.FC = () => {
     ) {
       return;
     }
-    const classSlice = enrolledClassIds.slice(0, 10);
+    const classSlice = enrolledClassIds.slice(0, 5);
     if (classSlice.length === 0) return;
     const cacheKey = `class_sessions_${classSlice.join(',')}`;
     if (loadedStudentGroupsRef.current.has(cacheKey)) return;
     loadedStudentGroupsRef.current.add(cacheKey);
     let cancelled = false;
 
-    void getDocsWithCacheFallback(
-      query(collection(db, 'sessions'), where('classId', 'in', classSlice), limit(50))
-    ).then((snap) => {
-      if (cancelled || !snap) return;
-      const byClass = snap.docs.map((d) => normalizeSession(d.data() as ClassSession));
+    void Promise.all(
+      classSlice.map((cid) =>
+        getDocsWithCacheFallback(
+          query(collection(db, 'sessions'), where('classId', '==', cid), limit(100)),
+          `student:sessions:class:${cid}`
+        )
+      )
+    ).then((snaps) => {
+      if (cancelled) return;
+      const byClass: ClassSession[] = [];
+      for (const snap of snaps) {
+        if (!snap) continue;
+        for (const d of snap.docs) {
+          byClass.push(normalizeSession({ ...(d.data() as ClassSession), id: d.id }));
+        }
+      }
+      if (byClass.length === 0) return;
       setSessions((prev) => {
         const byId = new Map<string, ClassSession>();
         for (const s of prev) byId.set(s.id, s);
@@ -1385,7 +1429,7 @@ export const StudentPortal: React.FC = () => {
 
     const safeDocs = async <T,>(q: ReturnType<typeof query>): Promise<T[]> => {
       const snap = await getDocsWithCacheFallback(q);
-      return snap ? snap.docs.map((d) => d.data() as T) : [];
+      return snap ? snap.docs.map((d) => ({ ...(d.data() as Record<string, unknown>), id: d.id } as T)) : [];
     };
 
     const run = async () => {
@@ -1397,36 +1441,33 @@ export const StudentPortal: React.FC = () => {
         !loaded.has(lessonsKey)
       ) {
         loaded.add(lessonsKey);
+        const perClassIds = classSlice.slice(0, 5);
 
         const classLiQueries = [
           safeDocs<LessonItem>(
             query(collection(db, 'lessonItems'), where('studentIds', 'array-contains', uidToMatch), limit(50))
           ),
-          ...(classSlice.length > 0
-            ? [
-                safeDocs<LessonItem>(
-                  query(
-                    collection(db, 'lessonItems'),
-                    where('classId', 'in', classSlice),
-                    where('published', '==', true),
-                    limit(50)
-                  )
-                ),
-              ]
-            : []),
+          ...perClassIds.map((cid) =>
+            safeDocs<LessonItem>(
+              query(
+                collection(db, 'lessonItems'),
+                where('classId', '==', cid),
+                where('published', '==', true),
+                limit(50)
+              )
+            )
+          ),
         ];
 
         const classLessonQueries = [
           safeDocs<ClassLessonDoc>(
             query(collection(db, 'classLessons'), where('studentIds', 'array-contains', uidToMatch), limit(50))
           ),
-          ...(classSlice.length > 0
-            ? [
-                safeDocs<ClassLessonDoc>(
-                  query(collection(db, 'classLessons'), where('classId', 'in', classSlice), limit(50))
-                ),
-              ]
-            : []),
+          ...perClassIds.map((cid) =>
+            safeDocs<ClassLessonDoc>(
+              query(collection(db, 'classLessons'), where('classId', '==', cid), limit(100))
+            )
+          ),
         ];
 
         const [classLiBatches, classLessonBatches, unitsList, levelLiList, studioList, assessList] =
@@ -1551,17 +1592,17 @@ export const StudentPortal: React.FC = () => {
                 )
               )
             : Promise.resolve([]),
-          ...(!isGuardian && classSlice.length > 0
-            ? [
+          ...(!isGuardian
+            ? classSlice.slice(0, 5).map((cid) =>
                 safeDocs<HomeworkAssignment>(
                   query(
                     collection(db, 'homework'),
-                    where('classId', 'in', classSlice),
+                    where('classId', '==', cid),
                     where('status', '==', 'published'),
                     limit(25)
                   )
-                ),
-              ]
+                )
+              )
             : []),
         ]);
         if (!cancelled) {
@@ -3717,15 +3758,27 @@ export const StudentPortal: React.FC = () => {
           onDismiss={() => setActiveSpotlight(null)}
         />
         {!isGuardian && <StudentPrivacyNoticeBanner profile={effectiveProfile || null} />}
-        {!isGuardian && (pendingWorkCount > 0 || quotaSavedNotice) && (
+        {!isGuardian && (pendingWorkCount > 0 || quotaSavedNotice || pendingFlushMsg) && (
           <div className="rounded-2xl p-4 bg-[#FFF6E0] dark:bg-[#B7791F]/15 border border-[#B7791F]/30 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 text-sm text-[#6B460B] dark:text-[#F4C46A]">
               <Clock className="w-4 h-4 shrink-0" />
               <span className="font-medium">
-                {QUOTA_SAVED_ON_DEVICE_MSG}
-                {pendingWorkCount > 1 ? ` (${pendingWorkCount} items queued)` : ''}
+                {pendingWorkCount > 0 || quotaSavedNotice
+                  ? `${QUOTA_SAVED_ON_DEVICE_MSG}${pendingWorkCount > 1 ? ` (${pendingWorkCount} items queued)` : ''}`
+                  : pendingFlushMsg}
+                {pendingWorkCount > 0 && pendingFlushMsg ? ` — ${pendingFlushMsg}` : ''}
               </span>
             </div>
+            {pendingWorkCount > 0 && (
+              <button
+                type="button"
+                disabled={flushingPendingWork}
+                onClick={() => void runPendingWorkFlush(true)}
+                className="px-3.5 py-1.5 rounded-xl bg-[#8A1F31] hover:bg-[#701827] disabled:opacity-60 text-white text-xs font-bold transition cursor-pointer shrink-0"
+              >
+                {flushingPendingWork ? 'Sending...' : 'Send now'}
+              </button>
+            )}
           </div>
         )}
 
