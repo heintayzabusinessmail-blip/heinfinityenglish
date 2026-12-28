@@ -893,18 +893,24 @@ export async function flushPendingStudentWork(
   uid: string,
   handlers: FlushStudentWorkHandlers,
   options?: { ignoreQuotaPause?: boolean }
-): Promise<{ sentCount: number; remainingCount: number; pausedForQuota: boolean }> {
+): Promise<{
+  sentCount: number;
+  remainingCount: number;
+  pausedForQuota: boolean;
+  failedKinds: PendingStudentWorkItem['kind'][];
+}> {
   const queue = getPendingStudentWork(uid);
   if (queue.length === 0) {
-    return { sentCount: 0, remainingCount: 0, pausedForQuota: false };
+    return { sentCount: 0, remainingCount: 0, pausedForQuota: false, failedKinds: [] };
   }
   const isManual = Boolean(options?.ignoreQuotaPause);
   if (!isManual && isAutomaticFirestorePaused()) {
-    return { sentCount: 0, remainingCount: queue.length, pausedForQuota: true };
+    return { sentCount: 0, remainingCount: queue.length, pausedForQuota: true, failedKinds: [] };
   }
 
   let sentCount = 0;
   let remaining = [...queue];
+  const failedKinds: PendingStudentWorkItem['kind'][] = [];
   const now = Date.now();
 
   for (const item of queue) {
@@ -920,11 +926,25 @@ export async function flushPendingStudentWork(
 
     try {
       if (item.kind === 'quiz_attempt') {
-        await handlers.sendQuizAttempt(item.payload);
+        const normalizedPayload = {
+          ...item.payload,
+          attempt: {
+            ...item.payload.attempt,
+            studentId: uid,
+          },
+        };
+        await handlers.sendQuizAttempt(normalizedPayload);
       } else if (item.kind === 'submission') {
-        await handlers.sendSubmission(item.payload);
+        await handlers.sendSubmission({
+          ...item.payload,
+          studentId: uid,
+        });
       } else if (item.kind === 'mastery') {
-        await handlers.sendMastery(item.payload);
+        await handlers.sendMastery({
+          ...item.payload,
+          id: uid,
+          studentId: uid,
+        });
       }
       remaining = removePendingStudentWork(uid, item.kind, item.id);
       sentCount += 1;
@@ -936,8 +956,16 @@ export async function flushPendingStudentWork(
           sentCount,
           remainingCount: remaining.length,
           pausedForQuota: true,
+          failedKinds,
         };
       }
+      // `mastery` is a derived progress summary recomputed automatically — never leave it stuck blocking the banner
+      if (item.kind === 'mastery') {
+        remaining = removePendingStudentWork(uid, item.kind, item.id);
+        console.warn('[StudentWorkQueue] Dropped derived mastery cache item after send error:', err);
+        continue;
+      }
+      failedKinds.push(item.kind);
       const nextRetryCount = (item.retryCount || 0) + 1;
       const backoffMs = 2 * 60 * 1000 * Math.pow(3, Math.min(nextRetryCount - 1, 2)); // 2m -> 6m -> 18m
       remaining = remaining.map((entry) =>
@@ -950,5 +978,5 @@ export async function flushPendingStudentWork(
     }
   }
 
-  return { sentCount, remainingCount: remaining.length, pausedForQuota: false };
+  return { sentCount, remainingCount: remaining.length, pausedForQuota: false, failedKinds };
 }

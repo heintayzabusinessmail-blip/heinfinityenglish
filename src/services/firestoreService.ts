@@ -2594,23 +2594,36 @@ export async function submitQuizAttempt(params: {
   // Deliberately omit `questionIds` from the Firestore write so older deployed rules
   // (which predate `questionIds` in hasOnly) never reject student submissions; every reader
   // already derives questionIds from `answers.map(a => a.questionId)`.
+  const cleanTeacherIds = safeList(params.attempt.teacherIds)
+    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    .slice(0, 5);
+  const safeQuizId = sanitizeId(params.attempt.quizId || 'practice') || 'practice';
+  const safeStudentId = sanitizeId(params.attempt.studentId || '') || 'student';
+  const safeClassId = params.attempt.classId
+    ? (sanitizeId(params.attempt.classId).slice(0, 64) || 'general')
+    : 'general';
+  const safeLevelId = sanitizeId(params.attempt.levelId || 'B1') || 'B1';
   const basePayload: Record<string, unknown> = {
     id: attemptId,
-    quizId: sanitizeId(params.attempt.quizId),
-    quizTitle: (params.attempt.quizTitle || 'Practice').slice(0, 180),
-    studentId: sanitizeId(params.attempt.studentId),
-    studentName: (params.attempt.studentName || 'Student').slice(0, 120),
-    guardianUid: params.attempt.guardianUid || '',
-    classId: params.attempt.classId ? sanitizeId(params.attempt.classId) : 'general',
-    levelId: sanitizeId(params.attempt.levelId || 'B1'),
-    ...(typeof params.attempt.unitNumber === 'number' ? { unitNumber: params.attempt.unitNumber } : {}),
-    ...(params.attempt.lessonCode ? { lessonCode: params.attempt.lessonCode.slice(0, 64) } : {}),
-    ...(params.attempt.skill ? { skill: params.attempt.skill.slice(0, 40) } : {}),
+    quizId: safeQuizId,
+    quizTitle: ((params.attempt.quizTitle || '').trim() || 'Practice').slice(0, 180),
+    studentId: safeStudentId,
+    studentName: ((params.attempt.studentName || '').trim() || 'Student').slice(0, 120),
+    guardianUid: (params.attempt.guardianUid || '').slice(0, 128),
+    classId: safeClassId,
+    levelId: safeLevelId,
+    ...(typeof params.attempt.unitNumber === 'number' && Number.isFinite(params.attempt.unitNumber)
+      ? { unitNumber: params.attempt.unitNumber }
+      : {}),
+    ...(params.attempt.lessonCode ? { lessonCode: String(params.attempt.lessonCode).slice(0, 64) } : {}),
+    ...(params.attempt.skill ? { skill: String(params.attempt.skill).slice(0, 40) } : {}),
     ...(params.attempt.mode === 'practice' || params.attempt.mode === 'test'
       ? { mode: params.attempt.mode }
       : {}),
-    ...(typeof params.attempt.attemptNo === 'number' ? { attemptNo: params.attempt.attemptNo } : {}),
-    teacherIds: (params.attempt.teacherIds || []).slice(0, 5),
+    ...(typeof params.attempt.attemptNo === 'number' && Number.isFinite(params.attempt.attemptNo)
+      ? { attemptNo: params.attempt.attemptNo }
+      : {}),
+    teacherIds: cleanTeacherIds,
     answers: (params.attempt.answers || []).slice(0, 100),
     score: Math.max(0, Number(params.attempt.score) || 0),
     maxScore: Math.max(1, Number(params.attempt.maxScore) || 1),
@@ -2679,12 +2692,9 @@ export async function submitQuizAttempt(params: {
       }
     }
 
-    // 2) Compatibility fallback for older deployed rules that may not yet allow optionalSpeakingStatus/MaxScore
-    if (
-      isPermErr &&
-      ('optionalSpeakingStatus' in cleanAttempt || 'optionalSpeakingMaxScore' in cleanAttempt)
-    ) {
-      const compatPayload = { ...cleanAttempt };
+    // 2) Compatibility fallback for older deployed rules that may not allow newer optional fields
+    if (isPermErr) {
+      const compatPayload: Record<string, unknown> = { ...cleanAttempt };
       delete compatPayload.optionalSpeakingStatus;
       delete compatPayload.optionalSpeakingMaxScore;
       try {
@@ -2692,8 +2702,33 @@ export async function submitQuizAttempt(params: {
         compatBatch.set(attemptRef, compatPayload);
         await compatBatch.commit();
         return { attempt };
-      } catch (compatErr) {
-        handleFirestoreError(compatErr, OperationType.CREATE, `quizAttempts/${attemptId}`);
+      } catch {
+        // Minimal core schema fallback (strictly required keys only)
+        const minimalPayload: Record<string, unknown> = {
+          id: cleanAttempt.id,
+          quizId: cleanAttempt.quizId,
+          quizTitle: cleanAttempt.quizTitle,
+          studentId: cleanAttempt.studentId,
+          studentName: cleanAttempt.studentName,
+          guardianUid: cleanAttempt.guardianUid || '',
+          classId: cleanAttempt.classId || 'general',
+          levelId: cleanAttempt.levelId,
+          teacherIds: cleanAttempt.teacherIds || [],
+          answers: cleanAttempt.answers || [],
+          score: cleanAttempt.score,
+          maxScore: cleanAttempt.maxScore,
+          scorePct: cleanAttempt.scorePct,
+          timeTakenSeconds: cleanAttempt.timeTakenSeconds,
+          submittedAt: cleanAttempt.submittedAt,
+        };
+        try {
+          const minBatch = writeBatch(db);
+          minBatch.set(attemptRef, minimalPayload);
+          await minBatch.commit();
+          return { attempt };
+        } catch (minErr) {
+          handleFirestoreError(minErr, OperationType.CREATE, `quizAttempts/${attemptId}`);
+        }
       }
     }
 
@@ -2714,18 +2749,32 @@ export async function createSubmission(
 ): Promise<Submission> {
   const id = sub.id ? sanitizeId(sub.id).slice(0, 128) : makeId('sub');
   const now = new Date().toISOString();
+  const allowedAssessmentTypes: Submission['assessmentType'][] = [
+    'Weekly Reflection',
+    'Weekly Assignment',
+    'Writing',
+    'Speaking',
+    'Homework',
+    'Short Answer',
+  ];
+  const safeAssessmentType = allowedAssessmentTypes.includes(sub.assessmentType)
+    ? sub.assessmentType
+    : 'Homework';
+  const cleanSubTeacherIds = safeList(sub.teacherIds)
+    .filter((tid): tid is string => typeof tid === 'string' && tid.trim().length > 0)
+    .slice(0, 5);
   const payload: Submission = {
     id,
     ...(sub.homeworkId ? { homeworkId: sanitizeId(sub.homeworkId) } : {}),
     studentId: sanitizeId(sub.studentId),
-    studentName: (sub.studentName || 'Student').slice(0, 120),
-    guardianUid: sub.guardianUid || '',
-    classId: sanitizeId(sub.classId || 'general'),
-    className: (sub.className || 'General').slice(0, 140),
-    levelId: sanitizeId(sub.levelId || 'B1'),
-    teacherIds: (sub.teacherIds || []).slice(0, 5),
-    assessmentType: sub.assessmentType,
-    title: (sub.title || 'Submission').trim().slice(0, 180),
+    studentName: ((sub.studentName || '').trim() || 'Student').slice(0, 120),
+    guardianUid: (sub.guardianUid || '').slice(0, 128),
+    classId: sanitizeId(sub.classId || 'general').slice(0, 64) || 'general',
+    className: ((sub.className || '').trim() || 'General').slice(0, 140),
+    levelId: sanitizeId(sub.levelId || 'B1') || 'B1',
+    teacherIds: cleanSubTeacherIds,
+    assessmentType: safeAssessmentType,
+    title: ((sub.title || '').trim() || 'Submission').slice(0, 180),
     contentText: (sub.contentText || '').trim().slice(0, 10000),
     wordCount: Math.max(0, Number(sub.wordCount) || 0),
     linkUrl: (sub.linkUrl || '').trim().slice(0, 250000),
@@ -2734,12 +2783,14 @@ export async function createSubmission(
     ...(sub.attachmentMime ? { attachmentMime: sub.attachmentMime.trim().slice(0, 120) } : {}),
     ...(typeof sub.isLate === 'boolean' ? { isLate: sub.isLate } : {}),
     status: 'Submitted',
-    rubricType: sub.rubricType || (sub.assessmentType === 'Speaking' ? 'speaking' : 'writing'),
+    rubricType: sub.rubricType || (safeAssessmentType === 'Speaking' ? 'speaking' : 'writing'),
     maxScore: Math.max(1, Math.min(500, Number(sub.maxScore) || 20)),
     ...(sub.quizId ? { quizId: sanitizeId(sub.quizId) } : {}),
     ...(sub.questionId ? { questionId: sanitizeId(sub.questionId) } : {}),
-    ...(typeof sub.unitNumber === 'number' ? { unitNumber: sub.unitNumber } : {}),
-    ...(sub.lessonCode ? { lessonCode: sub.lessonCode.slice(0, 64) } : {}),
+    ...(typeof sub.unitNumber === 'number' && Number.isFinite(sub.unitNumber)
+      ? { unitNumber: sub.unitNumber }
+      : {}),
+    ...(sub.lessonCode ? { lessonCode: String(sub.lessonCode).slice(0, 64) } : {}),
     ...(typeof sub.isOptional === 'boolean' ? { isOptional: sub.isOptional } : {}),
     submittedAt: now,
   };
@@ -2758,19 +2809,7 @@ export async function createSubmission(
         error instanceof Error ? error.message : String(error || '')
       );
 
-    // 1) Compatibility fallback if deployed rules do not yet include `isOptional` in hasOnly([...])
-    if (isPermErr && 'isOptional' in cleanPayload) {
-      const compatPayload = { ...cleanPayload } as Record<string, unknown>;
-      delete compatPayload.isOptional;
-      try {
-        await setDoc(subRef, compatPayload);
-        return payload;
-      } catch {
-        // Fall through to idempotent check / error handler
-      }
-    }
-
-    // 2) Idempotent retry safeguard if this submissionId was already saved earlier
+    // 1) Idempotent retry safeguard if this submissionId was already saved earlier
     if (sub.id && isPermErr) {
       try {
         const existingSnap = await getDoc(subRef);
@@ -2781,7 +2820,43 @@ export async function createSubmission(
           }
         }
       } catch {
-        // Fall through to standard error handler
+        // Doc does not exist yet — proceed to compatibility fallback
+      }
+    }
+
+    // 2) Compatibility fallback if deployed rules do not yet include newer optional fields
+    if (isPermErr) {
+      const compatPayload = { ...cleanPayload } as Record<string, unknown>;
+      delete compatPayload.isOptional;
+      try {
+        await setDoc(subRef, compatPayload);
+        return payload;
+      } catch {
+        // Minimal core schema fallback
+        const minimalSub: Record<string, unknown> = {
+          id: cleanPayload.id,
+          studentId: cleanPayload.studentId,
+          studentName: cleanPayload.studentName,
+          guardianUid: cleanPayload.guardianUid || '',
+          classId: cleanPayload.classId,
+          className: cleanPayload.className,
+          levelId: cleanPayload.levelId,
+          teacherIds: cleanPayload.teacherIds || [],
+          assessmentType: cleanPayload.assessmentType,
+          title: cleanPayload.title,
+          contentText: cleanPayload.contentText || '',
+          wordCount: cleanPayload.wordCount || 0,
+          linkUrl: cleanPayload.linkUrl || '',
+          status: 'Submitted',
+          maxScore: cleanPayload.maxScore,
+          submittedAt: cleanPayload.submittedAt,
+        };
+        try {
+          await setDoc(subRef, minimalSub);
+          return payload;
+        } catch {
+          // Fall through to standard error handler
+        }
       }
     }
 
@@ -6966,21 +7041,27 @@ export async function saveStudentMastery(mastery: StudentMasteryDoc): Promise<St
       : 0;
 
   // Strictly match isValidStudentMastery hasAll/hasOnly in firestore.rules
+  const cleanMasteryTeachers = safeList(mastery.teacherIds)
+    .filter((tid): tid is string => typeof tid === 'string' && tid.trim().length > 0)
+    .slice(0, 5);
+  const cleanMasteryBadges = safeList(mastery.badges)
+    .filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+    .slice(0, 30);
   const firestorePayload = stripUndefinedDeep({
     studentId: cleanId,
-    studentName: (mastery.studentName || 'Student').slice(0, 120),
+    studentName: ((mastery.studentName || '').trim() || 'Student').slice(0, 120),
     nickname: (mastery.nickname || '').slice(0, 32),
     guardianUid: mastery.guardianUid ? sanitizeId(mastery.guardianUid) : '',
-    levelId: sanitizeId(mastery.levelId || 'B2'),
-    classId: mastery.classId ? sanitizeId(mastery.classId) : 'general',
-    teacherIds: (mastery.teacherIds || []).slice(0, 5),
+    levelId: sanitizeId(mastery.levelId || 'B2') || 'B2',
+    classId: mastery.classId ? (sanitizeId(mastery.classId).slice(0, 64) || 'general') : 'general',
+    teacherIds: cleanMasteryTeachers,
     streakDays: Math.max(0, Math.min(3650, Math.round(Number(mastery.streakDays) || 0))),
     lastPracticeDate: (mastery.lastPractisedDate || '').slice(0, 30),
     totalXp: Math.max(0, Math.round(Number(mastery.xp) || 0)),
     weeklyPracticeMinutes: Math.max(0, Math.round(Number(mastery.weeklyMinutes) || 0)),
     totalAttempts: Math.max(0, Math.round(totalAttempts)),
     averageScorePct,
-    badges: (mastery.badges || []).slice(0, 30),
+    badges: cleanMasteryBadges,
     byUnit: mastery.byUnit || {},
     bySkill: mastery.bySkill || {},
     byTag: mastery.byTag || {},

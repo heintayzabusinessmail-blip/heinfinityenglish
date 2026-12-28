@@ -65,6 +65,7 @@ import {
   QUOTA_SAVED_ON_DEVICE_MSG,
   recordSessionReadUnits,
   setCurrentUsagePageName,
+  setPendingStudentWork,
   STUDENT_SAVE_ERROR_MSG,
   subscribeSafetyBrake,
 } from '../utils/firestoreQuotaGuard';
@@ -659,6 +660,7 @@ export const StudentPortal: React.FC = () => {
   const [quotaSavedNotice, setQuotaSavedNotice] = useState<boolean>(false);
   const [flushingPendingWork, setFlushingPendingWork] = useState<boolean>(false);
   const [pendingFlushMsg, setPendingFlushMsg] = useState<string | null>(null);
+  const [pendingNonQuotaFailure, setPendingNonQuotaFailure] = useState<boolean>(false);
   const demoDataRef = useRef(demoData);
   demoDataRef.current = demoData;
   const loadedStudentGroupsRef = useRef<Set<string>>(new Set());
@@ -669,6 +671,7 @@ export const StudentPortal: React.FC = () => {
     if (ignoreQuotaPause) {
       setFlushingPendingWork(true);
       setPendingFlushMsg(null);
+      setPendingNonQuotaFailure(false);
     }
     try {
       const result = await flushPendingStudentWork(
@@ -697,21 +700,37 @@ export const StudentPortal: React.FC = () => {
       setPendingWorkCount(result.remainingCount);
       if (result.remainingCount === 0) {
         setQuotaSavedNotice(false);
+        setPendingNonQuotaFailure(false);
         if (ignoreQuotaPause && result.sentCount > 0) {
           setPendingFlushMsg('All saved work has been sent.');
         }
       } else if (ignoreQuotaPause) {
-        setPendingFlushMsg(
-          result.pausedForQuota
-            ? 'Still waiting for the website to be ready. Your work stays safe on this device.'
-            : 'Some items could not be sent yet. Please check your internet and try again.'
-        );
+        if (result.pausedForQuota) {
+          setPendingFlushMsg(
+            'Still waiting for the website to be ready. Your work stays safe on this device.'
+          );
+        } else {
+          setPendingNonQuotaFailure(true);
+          setPendingFlushMsg(
+            'These older saved items were rejected by the server (they may already be saved or from an earlier version).'
+          );
+        }
       }
     } finally {
       if (ignoreQuotaPause) {
         setFlushingPendingWork(false);
       }
     }
+  };
+
+  const clearStuckPendingWork = () => {
+    const uid = effectiveProfile?.uid;
+    if (!uid) return;
+    setPendingStudentWork(uid, []);
+    setPendingWorkCount(0);
+    setQuotaSavedNotice(false);
+    setPendingNonQuotaFailure(false);
+    setPendingFlushMsg(null);
   };
 
   // Sync queued offline/quota-protected student work count & retry at most once every 15 minutes
@@ -3770,14 +3789,25 @@ export const StudentPortal: React.FC = () => {
               </span>
             </div>
             {pendingWorkCount > 0 && (
-              <button
-                type="button"
-                disabled={flushingPendingWork}
-                onClick={() => void runPendingWorkFlush(true)}
-                className="px-3.5 py-1.5 rounded-xl bg-[#8A1F31] hover:bg-[#701827] disabled:opacity-60 text-white text-xs font-bold transition cursor-pointer shrink-0"
-              >
-                {flushingPendingWork ? 'Sending...' : 'Send now'}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={flushingPendingWork}
+                  onClick={() => void runPendingWorkFlush(true)}
+                  className="px-3.5 py-1.5 rounded-xl bg-[#8A1F31] hover:bg-[#701827] disabled:opacity-60 text-white text-xs font-bold transition cursor-pointer"
+                >
+                  {flushingPendingWork ? 'Sending...' : 'Send now'}
+                </button>
+                {pendingNonQuotaFailure && (
+                  <button
+                    type="button"
+                    onClick={clearStuckPendingWork}
+                    className="px-3 py-1.5 rounded-xl bg-white/80 hover:bg-white text-[#6B460B] border border-[#B7791F]/30 text-xs font-semibold transition cursor-pointer"
+                  >
+                    Clear old items
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
