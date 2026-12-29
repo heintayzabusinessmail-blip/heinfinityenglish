@@ -418,8 +418,8 @@ export const ExamQuestionForm: React.FC<ExamQuestionFormProps> = ({
       baseItem.wordTokens = shuffled;
       baseKey.correctWordOrder = cards.map((c) => c.text);
       const cleanAlts = altSentences
-        .map((s) => s.trim().split(/\s+/).filter(Boolean))
-        .filter((arr) => arr.length >= 2);
+        .map((s) => s.trim().replace(/\s+/g, ' '))
+        .filter((s) => s.split(' ').length >= 2);
       if (cleanAlts.length > 0) baseKey.altWordOrders = cleanAlts;
       baseKey.correctDisplay = cards.map((c) => c.text).join(' ');
     } else if (type === 'sorting') {

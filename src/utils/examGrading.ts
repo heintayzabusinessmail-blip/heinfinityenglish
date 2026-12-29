@@ -202,9 +202,9 @@ export function gradeSingleExamItem(params: {
       const matchesAlt =
         !matchesPrimary &&
         Array.isArray(keyEntry.altWordOrders) &&
-        keyEntry.altWordOrders.some((alt) => {
-          const altNorm = alt.map((w) => normalizeShortAnswer(w)).filter(Boolean);
-          const altSentence = normalizeShortAnswer(altNorm.join(' '));
+        (keyEntry.altWordOrders as Array<string | string[]>).some((alt) => {
+          const altText = Array.isArray(alt) ? alt.join(' ') : String(alt || '');
+          const altSentence = normalizeShortAnswer(altText);
           return altSentence.length > 0 && builtSentence === altSentence;
         });
       isCorrect = matchesPrimary || matchesAlt;

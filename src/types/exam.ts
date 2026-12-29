@@ -164,9 +164,9 @@ export interface ExamQuestionKeyEntry {
   correctOptionId?: string;
   // For matching: map of leftId -> rightId
   correctMatchMap?: Record<string, string>;
-  // For word_order: ordered token text array + optional alternative correct sentences
+  // For word_order: ordered token text array + optional alternative correct sentences (flat strings; Firestore forbids nested arrays)
   correctWordOrder?: string[];
-  altWordOrders?: string[][];
+  altWordOrders?: string[];
   // For sorting: map of itemId -> groupId
   correctSortMap?: Record<string, string>;
   // For find_mistake: BOTH must match for 1 point

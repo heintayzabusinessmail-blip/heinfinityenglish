@@ -580,6 +580,17 @@ export function packExamDraftForFirestore(
     if (item.audioId && draft.audioTranscripts[item.audioId]) {
       entry.transcript = draft.audioTranscripts[item.audioId].slice(0, 8000);
     }
+    // Firestore forbids nested arrays: guarantee altWordOrders is always a flat string[]
+    if (Array.isArray(entry.altWordOrders)) {
+      const flatAlts = (entry.altWordOrders as Array<string | string[]>)
+        .map((a) => (Array.isArray(a) ? a.join(' ').trim() : String(a || '').trim()))
+        .filter(Boolean);
+      if (flatAlts.length > 0) {
+        entry.altWordOrders = flatAlts;
+      } else {
+        delete entry.altWordOrders;
+      }
+    }
     answersByQuestionId[item.id] = entry;
   }
 
@@ -1867,7 +1878,16 @@ export function parseExamRows(
         .split('||')
         .map((s) => s.trim())
         .filter(Boolean)
-        .map((s) => (s.includes('|') ? s.split('|').map((w) => w.trim()).filter(Boolean) : s.split(/\s+/).filter(Boolean)));
+        .map((s) =>
+          s.includes('|')
+            ? s
+                .split('|')
+                .map((w) => w.trim())
+                .filter(Boolean)
+                .join(' ')
+            : s.replace(/\s+/g, ' ').trim()
+        )
+        .filter(Boolean);
       const tokens = words.map((text, idx) => ({ tokenId: `wt_${rowNumber}_${idx}`, text }));
       const shuffledTokens = shuffleDeterministic(tokens, qId);
       orderCounter += 1;
@@ -2291,7 +2311,9 @@ export function exportExamDraftToCsv(draft: ExamStudioDraft): string {
       const correctWords = key?.correctWordOrder || (item.wordTokens || []).map((t) => t.text);
       r.option_A = correctWords.join(' | ');
       if (key?.altWordOrders && key.altWordOrders.length > 0) {
-        r.accepted_answers = key.altWordOrders.map((a) => a.join(' ')).join('||');
+        r.accepted_answers = (key.altWordOrders as Array<string | string[]>)
+          .map((a) => (Array.isArray(a) ? a.join(' ') : String(a)))
+          .join('||');
       }
       rows.push(r);
     } else if (item.type === 'sorting') {
