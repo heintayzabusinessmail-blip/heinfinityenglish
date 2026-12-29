@@ -180,13 +180,17 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
   const formatFriendlyError = useCallback(
     (err: unknown, fallback: string): string => {
       const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
-      console.warn('[Exams Firestore]', { code, message: err instanceof Error ? err.message : String(err || '') });
+      const rawMessage = err instanceof Error ? err.message : String(err || '');
+      console.warn('[Exams Firestore]', { code, message: rawMessage });
       if (isPermissionDeniedError(err)) {
-        return isOwnerOrAdmin
-          ? 'Exam rules are not published in Firebase yet.'
-          : 'You do not have permission for this exam action yet.';
+        if (isOwnerOrAdmin) {
+          return rawMessage
+            ? `Firebase blocked this exam request: ${rawMessage}`
+            : 'Firebase blocked this exam request (permission-denied).';
+        }
+        return 'You do not have permission for this exam action yet.';
       }
-      return err instanceof Error ? err.message : fallback;
+      return rawMessage || fallback;
     },
     [isOwnerOrAdmin]
   );

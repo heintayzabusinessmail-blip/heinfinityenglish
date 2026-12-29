@@ -303,9 +303,12 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
         return true;
       } catch (err) {
         if (isPermissionDeniedError(err)) {
+          const detail = err instanceof Error ? err.message : '';
           setErrorMsg(
             isOwnerOrAdmin
-              ? 'Exam rules are not published in Firebase yet. Your work is kept safe on this device.'
+              ? detail
+                ? `Firebase blocked saving this exam: ${detail} Your work is kept safe on this device.`
+                : 'Firebase blocked saving this exam (permission-denied). Your work is kept safe on this device.'
               : 'You do not have permission to save this exam. Your work is kept safe on this device.'
           );
         } else {

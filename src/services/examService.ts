@@ -17,7 +17,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db } from '../firebase/config';
+import { auth, db, firebaseConfig } from '../firebase/config';
 import type { QuestionBankItem } from '../types/hq';
 import type {
   ExamAssignmentDoc,
@@ -1167,6 +1167,22 @@ export const EXAM_SAMPLE_ID = SAMPLE_EXAM_ID;
  * Low-read Exams Home loader: reads ONLY `/exams`, `/examAssignments`, and `settings/general`.
  * Never loads examContent, examKeys, attempts, results, reports, or photos on home load.
  */
+function tagExamQueryError(step: string, err: unknown): Error {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : 'unknown';
+  const msg = err instanceof Error ? err.message : String(err || 'Unknown error');
+  const user = auth.currentUser;
+  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const tagged = new Error(
+    `[${step}] ${msg} (code=${code}, signedIn=${Boolean(user)}, verified=${Boolean(user?.emailVerified)}, db=${dbId})`
+  ) as Error & { code?: string; examStep?: string };
+  tagged.code = code;
+  tagged.examStep = step;
+  return tagged;
+}
+
 export async function loadStaffExamsHomeData(params: {
   actorUid: string;
   isOwnerOrAdmin: boolean;
@@ -1175,6 +1191,13 @@ export async function loadStaffExamsHomeData(params: {
   assignments: ExamAssignmentDoc[];
   examPortalMode: 'off' | 'test_only' | 'on';
 }> {
+  if (typeof auth.authStateReady === 'function') {
+    await auth.authStateReady();
+  }
+  if (!auth.currentUser) {
+    throw new Error('Please sign in with your Google account to load live exams.');
+  }
+
   const qExams = params.isOwnerOrAdmin
     ? query(collection(db, 'exams'), limit(120))
     : query(collection(db, 'exams'), where('teacherIds', 'array-contains', params.actorUid), limit(120));
@@ -1187,8 +1210,12 @@ export async function loadStaffExamsHomeData(params: {
       );
 
   const [exSnap, asSnap, settingsSnap] = await Promise.all([
-    getDocs(qExams),
-    getDocs(qAssign),
+    getDocs(qExams).catch((err) => {
+      throw tagExamQueryError('exams:list', err);
+    }),
+    getDocs(qAssign).catch((err) => {
+      throw tagExamQueryError('examAssignments:list', err);
+    }),
     getDoc(doc(db, 'settings', 'general')).catch(() => null),
   ]);
 
@@ -1218,6 +1245,13 @@ export async function loadStaffAttemptsResultsReports(params: {
   results: ExamResultDoc[];
   reports: ExamProctorReportDoc[];
 }> {
+  if (typeof auth.authStateReady === 'function') {
+    await auth.authStateReady();
+  }
+  if (!auth.currentUser) {
+    throw new Error('Please sign in with your Google account to load exam submissions.');
+  }
+
   const qAtt = params.isOwnerOrAdmin
     ? query(collection(db, 'examAttempts'), limit(120))
     : query(collection(db, 'examAttempts'), where('teacherIds', 'array-contains', params.actorUid), limit(120));
@@ -1228,7 +1262,17 @@ export async function loadStaffAttemptsResultsReports(params: {
     ? query(collection(db, 'examProctorReports'), limit(120))
     : query(collection(db, 'examProctorReports'), where('teacherIds', 'array-contains', params.actorUid), limit(120));
 
-  const [atSnap, rsSnap, rpSnap] = await Promise.all([getDocs(qAtt), getDocs(qRes), getDocs(qRep)]);
+  const [atSnap, rsSnap, rpSnap] = await Promise.all([
+    getDocs(qAtt).catch((err) => {
+      throw tagExamQueryError('examAttempts:list', err);
+    }),
+    getDocs(qRes).catch((err) => {
+      throw tagExamQueryError('examResults:list', err);
+    }),
+    getDocs(qRep).catch((err) => {
+      throw tagExamQueryError('examProctorReports:list', err);
+    }),
+  ]);
   recordSessionReadUnits(Math.max(1, atSnap.size + rsSnap.size + rpSnap.size), 'staffExams:markingMonitorLoad');
 
   return {
