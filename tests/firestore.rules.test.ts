@@ -1261,4 +1261,188 @@ describe('Heinfinity English — Full firestore.rules security suite (a–y)', (
       )
     );
   });
+
+  // ============================================================================
+  // EXAM STUDIO REAL-ORDER RULES TESTS (CREATE EMPTY, EDIT DELTA, IMPORT 91Q)
+  // ============================================================================
+
+  it('z1) teacher creates empty Exam Studio template exam in real save order (draft -> chunk -> key)', async () => {
+    const t1 = ctxFor(TEACHER_1_UID, 'teacher1@example.com');
+    const examId = 'exam_studio_empty_1';
+    const chunkId = `${examId}_chunk_0`;
+
+    // 1. Create empty exam as draft (planned itemCount/totalPoints satisfy >= 1 rules)
+    await assertSucceeds(
+      setDoc(doc(t1, 'exams', examId), {
+        ...makeExamPayload([TEACHER_1_UID], TEACHER_1_UID),
+        id: examId,
+        title: 'B1 Unit 1 Progress Test',
+        itemCount: 41,
+        totalPoints: 50,
+        partCount: 8,
+        status: 'draft',
+      })
+    );
+    // 2. Create empty content chunk 0
+    await assertSucceeds(
+      setDoc(doc(t1, 'examContent', chunkId), {
+        ...makeChunkPayload([TEACHER_1_UID]),
+        id: chunkId,
+        examId,
+        items: [],
+      })
+    );
+    // 3. Create empty answer key
+    await assertSucceeds(
+      setDoc(doc(t1, 'examKeys', examId), {
+        ...makeKeyPayload([TEACHER_1_UID]),
+        id: examId,
+        examId,
+        answersByQuestionId: {},
+        acceptedOverridesByQuestionId: {},
+      })
+    );
+  });
+
+  it('z2) teacher edits 1 question in Exam Studio (updates chunk, key, and marks exam ready)', async () => {
+    const t1 = ctxFor(TEACHER_1_UID, 'teacher1@example.com');
+    const examId = 'exam_studio_edit_1';
+    const chunkId = `${examId}_chunk_0`;
+
+    await assertSucceeds(
+      setDoc(doc(t1, 'exams', examId), {
+        ...makeExamPayload([TEACHER_1_UID], TEACHER_1_UID),
+        id: examId,
+        status: 'draft',
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(t1, 'examContent', chunkId), {
+        ...makeChunkPayload([TEACHER_1_UID]),
+        id: chunkId,
+        examId,
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(t1, 'examKeys', examId), {
+        ...makeKeyPayload([TEACHER_1_UID]),
+        id: examId,
+        examId,
+      })
+    );
+
+    // Edit question 1 in chunk 0 + update key + mark ready (preserving createdBy & teacherIds)
+    await assertSucceeds(
+      updateDoc(doc(t1, 'examContent', chunkId), {
+        items: [
+          {
+            id: 'q1',
+            partNumber: 1,
+            partCode: 'G',
+            orderIndex: 1,
+            type: 'multiple_choice',
+            prompt: 'Updated grammar question?',
+            points: 1,
+            options: [
+              { id: 'opt_a', text: 'goes' },
+              { id: 'opt_b', text: 'go' },
+            ],
+          },
+        ],
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(t1, 'examKeys', examId), {
+        answersByQuestionId: {
+          q1: {
+            questionId: 'q1',
+            partNumber: 1,
+            partCode: 'G',
+            type: 'multiple_choice',
+            points: 1,
+            correctOptionId: 'opt_a',
+            explanation: 'Third person singular.',
+            difficulty: 'easy',
+          },
+        },
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      updateDoc(doc(t1, 'exams', examId), {
+        status: 'ready',
+        updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  it('z3) teacher imports 91-question exam across 2 chunks (50 + 41 items) with transcripts only in examKeys', async () => {
+    const t1 = ctxFor(TEACHER_1_UID, 'teacher1@example.com');
+    const examId = 'exam_studio_import_91';
+    const chunk0Id = `${examId}_chunk_0`;
+    const chunk1Id = `${examId}_chunk_1`;
+
+    const itemsChunk0 = Array.from({ length: 50 }, (_, i) => ({
+      id: `q_${i + 1}`,
+      partNumber: 1,
+      partCode: 'G',
+      orderIndex: i + 1,
+      type: 'multiple_choice',
+      prompt: `Imported question ${i + 1}`,
+      points: 1,
+    }));
+    const itemsChunk1 = Array.from({ length: 41 }, (_, i) => ({
+      id: `q_${i + 51}`,
+      partNumber: 2,
+      partCode: 'V',
+      orderIndex: i + 51,
+      type: 'multiple_choice',
+      prompt: `Imported question ${i + 51}`,
+      points: 1,
+    }));
+
+    await assertSucceeds(
+      setDoc(doc(t1, 'exams', examId), {
+        ...makeExamPayload([TEACHER_1_UID], TEACHER_1_UID),
+        id: examId,
+        title: 'B1 Full 91Q Imported Exam',
+        itemCount: 91,
+        totalPoints: 100,
+        partCount: 8,
+        status: 'draft',
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(t1, 'examContent', chunk0Id), {
+        ...makeChunkPayload([TEACHER_1_UID]),
+        id: chunk0Id,
+        examId,
+        chunkIndex: 0,
+        chunkCount: 2,
+        items: itemsChunk0,
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(t1, 'examContent', chunk1Id), {
+        ...makeChunkPayload([TEACHER_1_UID]),
+        id: chunk1Id,
+        examId,
+        chunkIndex: 1,
+        chunkCount: 2,
+        items: itemsChunk1,
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(t1, 'examKeys', examId), {
+        ...makeKeyPayload([TEACHER_1_UID]),
+        id: examId,
+        examId,
+        acceptedOverridesByQuestionId: {
+          __audio_aud1: { reason: 'Teacher-only listening transcript.' },
+        },
+      })
+    );
+  });
 });
+

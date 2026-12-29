@@ -9,6 +9,7 @@ import type {
 } from '../../types/exam';
 import { countEssayWords } from '../../utils/examGrading';
 import { getShuffledOptionsForQuestion } from '../../utils/proctorEngine';
+import { normalizeAudioPlayUrl } from '../../utils/examStudio';
 
 interface ExamQuestionRendererProps {
   item: ExamStudentItem;
@@ -271,7 +272,7 @@ export const ExamQuestionRenderer: React.FC<ExamQuestionRendererProps> = ({
         {audioAsset.sourceType === 'mp3_url' && audioAsset.url && (
           <audio
             ref={audioRef}
-            src={audioAsset.url}
+            src={normalizeAudioPlayUrl(audioAsset.url)}
             controlsList="nodownload noplaybackrate"
             onContextMenu={(e) => e.preventDefault()}
             onTimeUpdate={(e) => setAudioCurrentSec(e.currentTarget.currentTime)}

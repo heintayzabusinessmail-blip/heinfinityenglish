@@ -35,6 +35,7 @@ export interface ExamBlueprintPart {
   itemCount: number;
   points: number;
   instructions?: string;
+  addedCount?: number; // Real added question count so Home cards show "12 of 91 questions added" without extra reads
 }
 
 export interface ExamDifficultyMix {
@@ -116,6 +117,7 @@ export interface ExamStudentItem {
   points: number;
   prompt: string;
   unitTag?: string;
+  lessonCode?: string;
   grammarTopic?: string;
   passageId?: string;
   audioId?: string;
@@ -151,15 +153,20 @@ export interface ExamQuestionKeyEntry {
   type: ExamQuestionType;
   points: number;
   unitTag?: string;
+  lessonCode?: string;
   grammarTopic?: string;
   difficulty?: 'easy' | 'medium' | 'hard';
   explanation?: string;
+  fromQuestionBank?: boolean;
+  bankQuestionId?: string;
+  transcript?: string; // Teacher-only audio transcript (NEVER stored in examContent)
   // For multiple_choice / true_false_ng: opaque option ID
   correctOptionId?: string;
   // For matching: map of leftId -> rightId
   correctMatchMap?: Record<string, string>;
-  // For word_order: ordered token text array (so duplicate words work cleanly)
+  // For word_order: ordered token text array + optional alternative correct sentences
   correctWordOrder?: string[];
+  altWordOrders?: string[][];
   // For sorting: map of itemId -> groupId
   correctSortMap?: Record<string, string>;
   // For find_mistake: BOTH must match for 1 point

@@ -2210,7 +2210,7 @@ export const TeacherPortal: React.FC = () => {
       case 'exams':
         return {
           title: t('nav.exams', 'Exams'),
-          summary: t('nav.examStaffSub', 'Assign timed exams, monitor live sessions, and mark papers.'),
+          summary: t('nav.examStaffSub', 'Create timed exams, watch progress and mark papers.'),
         };
       case 'quizzes':
         return {

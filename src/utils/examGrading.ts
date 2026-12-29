@@ -193,10 +193,21 @@ export function gradeSingleExamItem(params: {
   } else if (item.type === 'word_order') {
     if (Array.isArray(answer) && Array.isArray(keyEntry.correctWordOrder)) {
       const tokenMap = new Map((item.wordTokens || []).map((t) => [t.tokenId, t.text]));
-      const built = answer.map((id) => normalizeShortAnswer(tokenMap.get(id) || ''));
-      const expected = keyEntry.correctWordOrder.map((w) => normalizeShortAnswer(w));
-      isCorrect =
-        built.length === expected.length && built.every((word, idx) => word === expected[idx]);
+      const builtTokens = answer.map((id) => normalizeShortAnswer(tokenMap.get(id) || ''));
+      const builtSentence = normalizeShortAnswer(builtTokens.join(' '));
+      const expectedPrimary = keyEntry.correctWordOrder.map((w) => normalizeShortAnswer(w));
+      const matchesPrimary =
+        builtTokens.length === expectedPrimary.length &&
+        builtTokens.every((word, idx) => word === expectedPrimary[idx]);
+      const matchesAlt =
+        !matchesPrimary &&
+        Array.isArray(keyEntry.altWordOrders) &&
+        keyEntry.altWordOrders.some((alt) => {
+          const altNorm = alt.map((w) => normalizeShortAnswer(w)).filter(Boolean);
+          const altSentence = normalizeShortAnswer(altNorm.join(' '));
+          return altSentence.length > 0 && builtSentence === altSentence;
+        });
+      isCorrect = matchesPrimary || matchesAlt;
     }
   } else if (item.type === 'matching') {
     if (

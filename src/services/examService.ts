@@ -1,4 +1,6 @@
 import {
+  type QueryDocumentSnapshot,
+  type DocumentData,
   Timestamp,
   arrayUnion,
   collection,
@@ -11,10 +13,12 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import type { QuestionBankItem } from '../types/hq';
 import type {
   ExamAssignmentDoc,
   ExamAttemptDoc,
@@ -29,10 +33,19 @@ import type {
   ExamProctorPhotoDoc,
   ExamProctorReportDoc,
   ExamResultDoc,
+  ExamStatus,
   ExamStudentAnswerValue,
   ExamStudentItem,
 } from '../types/exam';
 import { buildSampleExamBundle, SAMPLE_EXAM_ID } from '../utils/examBlueprint';
+import {
+  type ExamStudioDraft,
+  type PackedExamForFirestore,
+  getChangedChunkIndices,
+  hydrateStudioDraft,
+  makeSafeExamId,
+  packExamDraftForFirestore,
+} from '../utils/examStudio';
 import {
   buildProctorSummaryFromAttempt,
   computeClassEssaySimilarity,
@@ -1145,3 +1158,495 @@ export async function deleteOldExamProctorPhotos(daysOld = 30): Promise<number> 
 }
 
 export const EXAM_SAMPLE_ID = SAMPLE_EXAM_ID;
+
+// ============================================================================
+// EXAM STUDIO OPERATIONS (LOW-READ HOME, DIFF-ONLY SAVES, CONFLICT GUARD, BANK)
+// ============================================================================
+
+/**
+ * Low-read Exams Home loader: reads ONLY `/exams`, `/examAssignments`, and `settings/general`.
+ * Never loads examContent, examKeys, attempts, results, reports, or photos on home load.
+ */
+export async function loadStaffExamsHomeData(params: {
+  actorUid: string;
+  isOwnerOrAdmin: boolean;
+}): Promise<{
+  exams: ExamDoc[];
+  assignments: ExamAssignmentDoc[];
+  examPortalMode: 'off' | 'test_only' | 'on';
+}> {
+  const qExams = params.isOwnerOrAdmin
+    ? query(collection(db, 'exams'), limit(120))
+    : query(collection(db, 'exams'), where('teacherIds', 'array-contains', params.actorUid), limit(120));
+  const qAssign = params.isOwnerOrAdmin
+    ? query(collection(db, 'examAssignments'), limit(120))
+    : query(
+        collection(db, 'examAssignments'),
+        where('teacherIds', 'array-contains', params.actorUid),
+        limit(120)
+      );
+
+  const [exSnap, asSnap, settingsSnap] = await Promise.all([
+    getDocs(qExams),
+    getDocs(qAssign),
+    getDoc(doc(db, 'settings', 'general')).catch(() => null),
+  ]);
+
+  recordSessionReadUnits(Math.max(1, exSnap.size + asSnap.size + 1), 'staffExams:homeList');
+
+  const rawMode = settingsSnap?.exists()
+    ? (settingsSnap.data() as { examPortalMode?: string }).examPortalMode
+    : undefined;
+  const examPortalMode: 'off' | 'test_only' | 'on' =
+    rawMode === 'on' || rawMode === 'test_only' ? rawMode : 'off';
+
+  return {
+    exams: exSnap.docs.map((d) => ({ ...(d.data() as ExamDoc), id: d.id })),
+    assignments: asSnap.docs.map((d) => ({ ...(d.data() as ExamAssignmentDoc), id: d.id })),
+    examPortalMode,
+  };
+}
+
+/**
+ * Lazy-loaded only when the staff member opens Marking, Live Monitor, or Assign Progress.
+ */
+export async function loadStaffAttemptsResultsReports(params: {
+  actorUid: string;
+  isOwnerOrAdmin: boolean;
+}): Promise<{
+  attempts: ExamAttemptDoc[];
+  results: ExamResultDoc[];
+  reports: ExamProctorReportDoc[];
+}> {
+  const qAtt = params.isOwnerOrAdmin
+    ? query(collection(db, 'examAttempts'), limit(120))
+    : query(collection(db, 'examAttempts'), where('teacherIds', 'array-contains', params.actorUid), limit(120));
+  const qRes = params.isOwnerOrAdmin
+    ? query(collection(db, 'examResults'), limit(120))
+    : query(collection(db, 'examResults'), where('teacherIds', 'array-contains', params.actorUid), limit(120));
+  const qRep = params.isOwnerOrAdmin
+    ? query(collection(db, 'examProctorReports'), limit(120))
+    : query(collection(db, 'examProctorReports'), where('teacherIds', 'array-contains', params.actorUid), limit(120));
+
+  const [atSnap, rsSnap, rpSnap] = await Promise.all([getDocs(qAtt), getDocs(qRes), getDocs(qRep)]);
+  recordSessionReadUnits(Math.max(1, atSnap.size + rsSnap.size + rpSnap.size), 'staffExams:markingMonitorLoad');
+
+  return {
+    attempts: atSnap.docs.map((d) => ({ ...(d.data() as ExamAttemptDoc), id: d.id })),
+    results: rsSnap.docs.map((d) => ({ ...(d.data() as ExamResultDoc), id: d.id })),
+    reports: rpSnap.docs.map((d) => ({ ...(d.data() as ExamProctorReportDoc), id: d.id })),
+  };
+}
+
+/**
+ * Checks in 1 read whether any student has started this exam (used to lock editing).
+ */
+export async function checkExamHasAttempts(params: {
+  examId: string;
+  actorUid: string;
+  isOwnerOrAdmin: boolean;
+}): Promise<boolean> {
+  try {
+    const q = params.isOwnerOrAdmin
+      ? query(collection(db, 'examAttempts'), where('examId', '==', params.examId), limit(1))
+      : query(
+          collection(db, 'examAttempts'),
+          where('examId', '==', params.examId),
+          where('teacherIds', 'array-contains', params.actorUid),
+          limit(1)
+        );
+    const snap = await getDocs(q);
+    recordSessionReadUnits(1, 'examAttempts:hasAnyCheck');
+    return !snap.empty;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Opens an exam into ExamStudioDraft (reads 1 exam doc + content chunks + 1 key doc + 1 attempt-lock check).
+ */
+export async function loadExamForStudioEditor(params: {
+  examId: string;
+  actorUid: string;
+  isOwnerOrAdmin: boolean;
+}): Promise<{
+  draft: ExamStudioDraft;
+  packedChunks: Array<Omit<ExamContentChunkDoc, 'updatedAt'>>;
+  hasAttempts: boolean;
+}> {
+  const [examSnap, contentAndKey, hasAttempts] = await Promise.all([
+    getDoc(doc(db, 'exams', params.examId)),
+    loadExamContentAndKeyForStaff(params.examId),
+    checkExamHasAttempts(params),
+  ]);
+  if (!examSnap.exists()) {
+    throw new Error('Exam could not be found.');
+  }
+  recordSessionReadUnits(1, 'exams:editorOpen');
+  const examData = { ...(examSnap.data() as ExamDoc), id: examSnap.id };
+  const serverUpdatedAtMs = timestampToMs(examData.updatedAt);
+  const draft = hydrateStudioDraft({
+    exam: examData,
+    chunks: contentAndKey.chunks,
+    keyDoc: contentAndKey.keyDoc,
+    serverUpdatedAtMs,
+  });
+  draft.lockedAfterAttempt = Boolean(examData.lockedAfterAttempt || hasAttempts);
+  const packedChunks = contentAndKey.chunks.map(({ updatedAt: _u, ...rest }) => rest);
+  return { draft, packedChunks, hasAttempts: draft.lockedAfterAttempt };
+}
+
+/**
+ * Safe 3-step creation for a brand new Exam Studio exam:
+ * 1) Create `/exams/{examId}` as `draft` (throws immediately if permission denied — nothing was saved)
+ * 2) Create `/examContent/{examId}_chunk_i` (<= 50 items/chunk, zero secrets)
+ * 3) Create `/examKeys/{examId}` (teacher-only answers, explanations, transcripts)
+ */
+export async function createExamDraftInFirestore(draft: ExamStudioDraft): Promise<{
+  packed: PackedExamForFirestore;
+  serverUpdatedAtMs: number;
+  writtenChunks: number;
+  partialError?: string;
+}> {
+  const draftToPack: ExamStudioDraft = { ...draft, status: 'draft' };
+  const packed = packExamDraftForFirestore(draftToPack, 1);
+
+  // Step 1: Create exam doc first so examContent & examKeys create rules pass exists(/exams/{examId})
+  const examRef = doc(db, 'exams', packed.exam.id);
+  const examPayload = {
+    ...packed.exam,
+    status: 'draft' as const,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  await setDoc(examRef, examPayload);
+  recordSessionWriteUnits(estimatePayloadWriteUnits(examPayload), 'exams:studioCreate');
+
+  // Step 2 & 3: Create chunks and key doc
+  let writtenChunks = 0;
+  try {
+    for (const chunk of packed.chunks) {
+      const chunkPayload = { ...chunk, updatedAt: serverTimestamp() };
+      await setDoc(doc(db, 'examContent', chunk.id), chunkPayload);
+      recordSessionWriteUnits(estimatePayloadWriteUnits(chunkPayload), 'examContent:studioCreate');
+      writtenChunks += 1;
+    }
+
+    const keyPayload = { ...packed.key, updatedAt: serverTimestamp() };
+    await setDoc(doc(db, 'examKeys', packed.key.id), keyPayload);
+    recordSessionWriteUnits(estimatePayloadWriteUnits(keyPayload), 'examKeys:studioCreate');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to save exam questions or answer key.';
+    return {
+      packed,
+      serverUpdatedAtMs: Date.now(),
+      writtenChunks,
+      partialError: msg,
+    };
+  }
+
+  // If caller wanted ready right away (e.g. clean CSV import -> ready stays draft until Finish), keep draft here
+  const freshSnap = await getDoc(examRef).catch(() => null);
+  const serverUpdatedAtMs = freshSnap?.exists()
+    ? timestampToMs((freshSnap.data() as ExamDoc).updatedAt)
+    : Date.now();
+  return { packed, serverUpdatedAtMs, writtenChunks };
+}
+
+export type SaveStudioDraftResult =
+  | {
+      conflict: true;
+      serverUpdatedAtMs: number;
+      localUpdatedAtMs: number;
+    }
+  | {
+      conflict: false;
+      packed: PackedExamForFirestore;
+      serverUpdatedAtMs: number;
+      writtenChunks: number;
+    };
+
+/**
+ * Diff-only Exam Studio save with optimistic conflict detection:
+ * - Reads `/exams/{id}` once to check if another teacher saved newer changes.
+ * - Writes ONLY changed `/examContent` chunks (never deletes chunks for teachers since delete is owner-only).
+ * - Updates `/examKeys/{id}` and `/exams/{id}` preserving immutable fields (`createdBy`, `createdAt`, and `teacherIds` for teachers).
+ */
+export async function saveExamDraftToFirestore(params: {
+  draft: ExamStudioDraft;
+  prevChunks: Array<Omit<ExamContentChunkDoc, 'updatedAt'>>;
+  isOwnerOrAdmin: boolean;
+  forceOverwrite?: boolean;
+}): Promise<SaveStudioDraftResult> {
+  const { draft, prevChunks, isOwnerOrAdmin, forceOverwrite } = params;
+  const examRef = doc(db, 'exams', draft.id);
+  const serverSnap = await getDoc(examRef);
+  recordSessionReadUnits(1, 'exams:studioConflictCheck');
+
+  if (!serverSnap.exists()) {
+    // Exam does not exist yet on Firestore — run safe create flow
+    const created = await createExamDraftInFirestore(draft);
+    if (created.partialError) {
+      throw new Error(created.partialError);
+    }
+    return {
+      conflict: false,
+      packed: created.packed,
+      serverUpdatedAtMs: created.serverUpdatedAtMs,
+      writtenChunks: created.writtenChunks,
+    };
+  }
+
+  const serverExam = serverSnap.data() as ExamDoc;
+  const serverMs = timestampToMs(serverExam.updatedAt);
+  if (
+    !forceOverwrite &&
+    draft.serverUpdatedAtMs > 0 &&
+    serverMs > draft.serverUpdatedAtMs + 1500
+  ) {
+    return {
+      conflict: true,
+      serverUpdatedAtMs: serverMs,
+      localUpdatedAtMs: draft.serverUpdatedAtMs,
+    };
+  }
+
+  // Keep existing teacherIds intact for non-owner teachers (required by firestore.rules)
+  const effectiveDraft: ExamStudioDraft = {
+    ...draft,
+    teacherIds: isOwnerOrAdmin ? draft.teacherIds : serverExam.teacherIds,
+    createdBy: serverExam.createdBy,
+  };
+
+  // Teachers cannot delete examContent chunks; keep at least prevChunks.length chunks (empty tail chunks if shrunk)
+  const minChunkCount = isOwnerOrAdmin ? 1 : Math.max(1, prevChunks.length);
+  const packed = packExamDraftForFirestore(effectiveDraft, minChunkCount);
+
+  const prevChunkIds = new Set(prevChunks.map((c) => c.id));
+  const changedIndices = getChangedChunkIndices(prevChunks, packed.chunks);
+
+  let writtenChunks = 0;
+  for (const idx of changedIndices) {
+    const chunk = packed.chunks[idx];
+    const chunkRef = doc(db, 'examContent', chunk.id);
+    if (prevChunkIds.has(chunk.id)) {
+      const updateChunkPayload = {
+        teacherIds: chunk.teacherIds,
+        chunkCount: chunk.chunkCount,
+        items: chunk.items,
+        passages: chunk.passages,
+        audioAssets: chunk.audioAssets,
+        essayTopics: chunk.essayTopics,
+        partMeta: chunk.partMeta,
+        instructions: chunk.instructions,
+        updatedAt: serverTimestamp(),
+      };
+      await updateDoc(chunkRef, updateChunkPayload);
+      recordSessionWriteUnits(estimatePayloadWriteUnits(updateChunkPayload), 'examContent:studioUpdate');
+    } else {
+      const createChunkPayload = { ...chunk, updatedAt: serverTimestamp() };
+      await setDoc(chunkRef, createChunkPayload);
+      recordSessionWriteUnits(estimatePayloadWriteUnits(createChunkPayload), 'examContent:studioAddChunk');
+    }
+    writtenChunks += 1;
+  }
+
+  // Owner cleanup if chunk count decreased
+  if (isOwnerOrAdmin && prevChunks.length > packed.chunks.length) {
+    for (let i = packed.chunks.length; i < prevChunks.length; i += 1) {
+      await deleteDoc(doc(db, 'examContent', prevChunks[i].id)).catch(() => undefined);
+    }
+  }
+
+  // Write examKeys (update if exists, setDoc if missing)
+  const keyRef = doc(db, 'examKeys', packed.key.id);
+  const keySnap = await getDoc(keyRef).catch(() => null);
+  if (keySnap?.exists()) {
+    const keyUpdate = {
+      teacherIds: packed.key.teacherIds,
+      answersByQuestionId: packed.key.answersByQuestionId,
+      acceptedOverridesByQuestionId: packed.key.acceptedOverridesByQuestionId,
+      updatedAt: serverTimestamp(),
+    };
+    await updateDoc(keyRef, keyUpdate);
+    recordSessionWriteUnits(estimatePayloadWriteUnits(keyUpdate), 'examKeys:studioUpdate');
+  } else {
+    const keyCreate = { ...packed.key, updatedAt: serverTimestamp() };
+    await setDoc(keyRef, keyCreate);
+    recordSessionWriteUnits(estimatePayloadWriteUnits(keyCreate), 'examKeys:studioCreate');
+  }
+
+  // Update exam metadata doc (never mutating id, createdBy, createdAt)
+  const examUpdate: Record<string, unknown> = {
+    title: packed.exam.title,
+    examType: packed.exam.examType,
+    levelId: packed.exam.levelId,
+    teacherIds: packed.exam.teacherIds,
+    blueprint: packed.exam.blueprint,
+    totalPoints: packed.exam.totalPoints,
+    durationMinutes: packed.exam.durationMinutes,
+    passMarkPct: packed.exam.passMarkPct,
+    difficultyMix: packed.exam.difficultyMix,
+    itemCount: packed.exam.itemCount,
+    partCount: packed.exam.partCount,
+    status: packed.exam.status,
+    isSample: packed.exam.isSample,
+    lockedAfterAttempt: packed.exam.lockedAfterAttempt,
+    description: packed.exam.description || '',
+    instructions: packed.exam.instructions || '',
+    essayTopics: packed.exam.essayTopics || [],
+    unitTags: packed.exam.unitTags || [],
+    updatedAt: serverTimestamp(),
+  };
+  await updateDoc(examRef, examUpdate);
+  recordSessionWriteUnits(estimatePayloadWriteUnits(examUpdate), 'exams:studioUpdate');
+
+  const refreshed = await getDoc(examRef).catch(() => null);
+  const nextServerMs = refreshed?.exists()
+    ? timestampToMs((refreshed.data() as ExamDoc).updatedAt)
+    : Date.now();
+
+  return {
+    conflict: false,
+    packed,
+    serverUpdatedAtMs: nextServerMs,
+    writtenChunks,
+  };
+}
+
+export async function setExamStatusInFirestore(
+  examId: string,
+  status: ExamStatus
+): Promise<void> {
+  await updateDoc(doc(db, 'exams', examId), {
+    status,
+    updatedAt: serverTimestamp(),
+  });
+  recordSessionWriteUnits(2, `exams:setStatus_${status}`);
+}
+
+export async function duplicateExamInFirestore(params: {
+  sourceExamId: string;
+  actorUid: string;
+  teacherIds: string[];
+  newTitle?: string;
+  isOwnerOrAdmin: boolean;
+}): Promise<{ draft: ExamStudioDraft; packed: PackedExamForFirestore }> {
+  const loaded = await loadExamForStudioEditor({
+    examId: params.sourceExamId,
+    actorUid: params.actorUid,
+    isOwnerOrAdmin: params.isOwnerOrAdmin,
+  });
+  const copyId = makeSafeExamId(`exam_${(loaded.draft.levelId || 'b1').toLowerCase()}`);
+  const mergedTeachers = Array.from(
+    new Set([...params.teacherIds, params.actorUid].filter(Boolean))
+  ).slice(0, 10);
+  const copyDraft: ExamStudioDraft = {
+    ...loaded.draft,
+    id: copyId,
+    title: (params.newTitle || `${loaded.draft.title} (Copy)`).trim().slice(0, 160),
+    teacherIds: mergedTeachers.length > 0 ? mergedTeachers : [params.actorUid],
+    status: 'draft',
+    lockedAfterAttempt: false,
+    copiedFromExamId: params.sourceExamId,
+    createdBy: params.actorUid,
+    serverUpdatedAtMs: 0,
+  };
+  const created = await createExamDraftInFirestore(copyDraft);
+  if (created.partialError) {
+    throw new Error(created.partialError);
+  }
+  copyDraft.serverUpdatedAtMs = created.serverUpdatedAtMs;
+  return { draft: copyDraft, packed: created.packed };
+}
+
+export async function updateExamAssignmentSettings(params: {
+  assignmentId: string;
+  closesAt?: Date;
+  status?: 'open' | 'closed';
+  extraMinutesByStudent?: Record<string, number>;
+  extraAttemptsByStudent?: Record<string, number>;
+  cameraExceptionsByStudent?: Record<string, boolean>;
+}): Promise<void> {
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (params.closesAt) {
+    payload.closesAt = Timestamp.fromDate(params.closesAt);
+  }
+  if (params.status) {
+    payload.status = params.status;
+  }
+  if (params.extraMinutesByStudent) {
+    payload.extraMinutesByStudent = params.extraMinutesByStudent;
+  }
+  if (params.extraAttemptsByStudent) {
+    payload.extraAttemptsByStudent = params.extraAttemptsByStudent;
+  }
+  if (params.cameraExceptionsByStudent) {
+    payload.cameraExceptionsByStudent = params.cameraExceptionsByStudent;
+  }
+  await updateDoc(doc(db, 'examAssignments', params.assignmentId), payload);
+  recordSessionWriteUnits(3, 'examAssignments:updateSettings');
+}
+
+/**
+ * Loads Question Bank items for ONE level and ONE unit, 20 at a time (low reads).
+ * Never loads the whole questionBank collection.
+ */
+export async function loadQuestionBankByLevelUnit(params: {
+  levelIds: string[];
+  unitNumber: number;
+  pageSize?: number;
+  lastDoc?: QueryDocumentSnapshot<DocumentData> | null;
+}): Promise<{
+  items: QuestionBankItem[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}> {
+  const pageSize = clampInt(params.pageSize ?? 20, 1, 25);
+  const cleanLevels = Array.from(new Set(params.levelIds.map((l) => l.trim()).filter(Boolean))).slice(0, 10);
+  const unitNum = clampInt(params.unitNumber, 1, 50);
+
+  if (cleanLevels.length === 0) {
+    return { items: [], lastDoc: null, hasMore: false };
+  }
+
+  try {
+    const constraints = [
+      cleanLevels.length === 1
+        ? where('levelId', '==', cleanLevels[0])
+        : where('levelId', 'in', cleanLevels),
+      where('unitNumber', '==', unitNum),
+      ...(params.lastDoc ? [startAfter(params.lastDoc)] : []),
+      limit(pageSize + 1),
+    ];
+    const snap = await getDocs(query(collection(db, 'questionBank'), ...constraints));
+    recordSessionReadUnits(Math.max(1, snap.size), 'questionBank:examPicker');
+    const hasMore = snap.docs.length > pageSize;
+    const docs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const items = docs.map((d) => ({ ...(d.data() as QuestionBankItem), id: d.id }));
+    return {
+      items,
+      lastDoc: docs.length > 0 ? docs[docs.length - 1] : null,
+      hasMore,
+    };
+  } catch {
+    // Fallback if composite index (levelId + unitNumber) is not deployed: query by unitNumber only (bounded) and filter client-side
+    const snap = await getDocs(
+      query(collection(db, 'questionBank'), where('unitNumber', '==', unitNum), limit(80))
+    );
+    recordSessionReadUnits(Math.max(1, snap.size), 'questionBank:examPickerFallback');
+    const normalizedLevels = new Set(cleanLevels.map((l) => l.toLowerCase()));
+    const filtered = snap.docs
+      .map((d) => ({ ...(d.data() as QuestionBankItem), id: d.id }))
+      .filter((item) => normalizedLevels.has((item.levelId || '').toLowerCase()));
+    return {
+      items: filtered.slice(0, pageSize),
+      lastDoc: null,
+      hasMore: false,
+    };
+  }
+}
+

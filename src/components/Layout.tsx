@@ -1099,14 +1099,14 @@ export const Layout: React.FC<{
 
         {/* Right Main Column */}
         <div className="flex-1 min-w-0 flex flex-col">
-          {/* Mobile Compact Header (< lg) */}
-          <header className="lg:hidden sticky top-0 z-30 h-14 px-4 bg-white/95 dark:bg-[#1F1A1D]/95 backdrop-blur border-b border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between gap-2">
+          {/* Mobile & Tablet Compact Header (< lg) */}
+          <header className="lg:hidden sticky top-0 z-30 min-h-14 py-2 px-4 bg-white/95 dark:bg-[#1F1A1D]/95 backdrop-blur border-b border-[#EFE5E3] dark:border-[#2E272B] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileDrawerOpen(true)}
                 aria-label="Open menu"
-                className="w-10 h-10 -ml-1 rounded-xl flex items-center justify-center text-[#1F1A1C] dark:text-[#F4EDEF] hover:bg-[#FAF5F4] dark:hover:bg-[#292327] cursor-pointer"
+                className="w-10 h-10 -ml-1 rounded-xl flex items-center justify-center text-[#1F1A1C] dark:text-[#F4EDEF] hover:bg-[#FAF5F4] dark:hover:bg-[#292327] cursor-pointer shrink-0"
               >
                 <Menu className="w-5 h-5" strokeWidth={1.75} />
               </button>
@@ -1126,7 +1126,7 @@ export const Layout: React.FC<{
                 Heinfinity <span className="text-[#8A1F31] dark:text-[#E0596F]">English</span>
               </span>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
               <LanguageSwitch compact />
               {renderOwnerTeacherViewSwitch(true)}
               {searchItems && searchItems.length > 0 && (
@@ -1161,8 +1161,8 @@ export const Layout: React.FC<{
             }`}
           >
             {/* Top-Right Quiet Utility Strip on Desktop (Owner view / Teacher view Switch, Language Switch, Time Zone Switcher, Notifications & Demo/Preview Indicator) */}
-            <div className="hidden lg:flex flex-wrap items-center justify-between gap-3 -mb-2">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#9A8F93]">
+            <div className="hidden lg:flex flex-wrap items-center justify-between gap-x-3 gap-y-2 relative z-20">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#9A8F93] min-w-0">
                 {renderOwnerTeacherViewSwitch(false)}
                 {previewRole !== 'none' && profile?.role === 'owner' && (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF6E0] text-[#8F5B14] font-medium">
@@ -1177,25 +1177,25 @@ export const Layout: React.FC<{
                 )}
                 {topBarExtra}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
                 <LanguageSwitch />
                 {effectiveProfile && (
                   <button
                     type="button"
                     onClick={() => setTzModalOpen(true)}
-                    className="h-10 px-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-xs font-medium text-[#6E6468] dark:text-[#C4B9BD] hover:text-[#1F1A1C] dark:hover:text-white hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    className="h-10 px-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-xs font-medium text-[#6E6468] dark:text-[#C4B9BD] hover:text-[#1F1A1C] dark:hover:text-white hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
                     title={t('landing.countryAndTimezone')}
                   >
                     <Globe className="w-3.5 h-3.5 text-[#8A1F31]" />
                     <span>{countryCodeToFlag(effectiveProfile.country || 'MM')}</span>
-                    <span>{getCityLabelForTimeZone(userTimeZone)}</span>
+                    <span className="whitespace-nowrap">{getCityLabelForTimeZone(userTimeZone)}</span>
                   </button>
                 )}
                 {effectiveProfile && renderBellPopover()}
                 <button
                   type="button"
                   onClick={() => (onOpenGuide ? onOpenGuide() : setHelpOpen(true))}
-                  className="h-10 px-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-xs font-medium text-[#6E6468] dark:text-[#C4B9BD] hover:text-[#1F1A1C] dark:hover:text-white hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  className="h-10 px-3 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#1F1A1D] text-xs font-medium text-[#6E6468] dark:text-[#C4B9BD] hover:text-[#1F1A1C] dark:hover:text-white hover:bg-[#FAF5F4] dark:hover:bg-[#292327] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   <HelpCircle className="w-4 h-4" strokeWidth={1.75} />
                   {t('nav.help')}

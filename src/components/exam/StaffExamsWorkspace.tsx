@@ -1,45 +1,67 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
-  AlertTriangle,
-  CameraOff,
+  Archive,
+  BookOpen,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
-  FilePlus2,
+  Copy,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  HelpCircle,
   Lock,
+  MoreHorizontal,
+  Pencil,
   Plus,
   RefreshCw,
-  Shield,
+  RotateCcw,
+  Search,
   StopCircle,
   Trash2,
   Unlock,
-  Users,
   X,
 } from 'lucide-react';
 import type { ClassCohort, Enrollment, Level, UserProfile } from '../../types/hq';
 import type {
   ExamAssignmentDoc,
   ExamAttemptDoc,
-  ExamCameraMode,
+  ExamContentChunkDoc,
   ExamDoc,
-  ExamProctorLevel,
   ExamProctorReportDoc,
   ExamResultDoc,
+  ExamType,
 } from '../../types/exam';
 import {
-  createExamAssignment,
-  createOrSeedSampleExam,
+  createExamDraftInFirestore,
   deleteOldExamProctorPhotos,
-  grantStudentExtraAttempt,
-  loadExamContentAndKeyForStaff,
-  loadStaffExamWorkspaceData,
-  setStudentCameraException,
+  duplicateExamInFirestore,
+  loadExamForStudioEditor,
+  loadStaffAttemptsResultsReports,
+  loadStaffExamsHomeData,
+  setExamStatusInFirestore,
   teacherAddMinutesToAttempt,
   teacherEndAttempt,
   teacherUnlockAttempt,
   timestampToMs,
-  updateExamAssignmentStudents,
 } from '../../services/examService';
+import {
+  EXAM_TEMPLATES,
+  type ExamStudioDraft,
+  type ExamTemplateId,
+  createDraftFromTemplate,
+  exportExamDraftToCsv,
+  isPermissionDeniedError,
+  triggerCsvDownload,
+} from '../../utils/examStudio';
 import { ExamMarkingWorkspace } from './ExamMarkingWorkspace';
+import { ExamStudioEditor } from './ExamStudioEditor';
+import { ExamImportModal } from './ExamImportModal';
+import { ExamPreviewModal } from './ExamPreviewModal';
+import { ExamAssignManagerModal } from './ExamAssignManagerModal';
+import { ExamTeacherGuideView } from './ExamTeacherGuideView';
 
 interface StaffExamsWorkspaceProps {
   actorUid: string;
@@ -51,24 +73,28 @@ interface StaffExamsWorkspaceProps {
   levels: Level[];
 }
 
-function normalizeLevelTag(raw: string | undefined, levels: Level[]): string {
-  if (!raw) return '';
-  const trimmed = raw.trim();
-  const match = levels.find(
-    (l) =>
-      l.id.toLowerCase() === trimmed.toLowerCase() ||
-      l.code.toLowerCase() === trimmed.toLowerCase()
+type ComputedExamStatus = 'draft' | 'ready' | 'assigned' | 'finished' | 'archived';
+
+const GUIDE_HIDDEN_KEY = 'heinfinity_exam_guide_bar_hidden_v1';
+const EXAMS_PER_PAGE = 12;
+
+function getAddedQuestionCount(exam: ExamDoc): { added: number; planned: number } {
+  const hasAddedField = (exam.blueprint || []).some((bp) => typeof bp.addedCount === 'number');
+  const planned = Math.max(
+    1,
+    (exam.blueprint || []).reduce((sum, bp) => sum + (bp.itemCount || 0), 0) || exam.itemCount || 1
   );
-  if (match) return match.code.toUpperCase();
-  const ceMatch = trimmed.toUpperCase().match(/(A1|A2|B1\+|B1|B2|C1)/);
-  return ceMatch ? ceMatch[1] : trimmed.toUpperCase();
+  if (hasAddedField) {
+    const added = (exam.blueprint || []).reduce((sum, bp) => sum + (bp.addedCount || 0), 0);
+    return { added, planned };
+  }
+  return { added: exam.itemCount || 0, planned };
 }
 
-function toDatetimeLocalValue(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours()
-  )}:${pad(date.getMinutes())}`;
+function formatExamTypeLabel(t: ExamType, isMy: boolean): string {
+  if (t === 'mid_term') return isMy ? 'ကာလလယ် စာမေးပွဲ' : 'Mid-Term';
+  if (t === 'final') return isMy ? 'အပြီးသတ် စာမေးပွဲ' : 'Final Exam';
+  return isMy ? 'ယူနစ် စာမေးပွဲ' : 'Unit Progress';
 }
 
 export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
@@ -80,80 +106,209 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
   students,
   levels,
 }) => {
-  const [activeTab, setActiveTab] = useState<'exams' | 'marking' | 'monitor'>('exams');
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const { i18n } = useTranslation();
+  const isMy = i18n.language === 'my';
 
+  const [activeTab, setActiveTab] = useState<'exams' | 'marking' | 'monitor'>('exams');
+  const [showGuideView, setShowGuideView] = useState(false);
+  const [guideBarHidden, setGuideBarHidden] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(GUIDE_HIDDEN_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  // Home data (LOW READS: exams + assignments + settings/general ONLY)
+  const [loadingHome, setLoadingHome] = useState(true);
   const [exams, setExams] = useState<ExamDoc[]>([]);
   const [assignments, setAssignments] = useState<ExamAssignmentDoc[]>([]);
+  const [examPortalMode, setExamPortalMode] = useState<'off' | 'test_only' | 'on'>('off');
+
+  // Marking / Live Monitor / Progress data (lazy-loaded when needed)
+  const [markingLoaded, setMarkingLoaded] = useState(false);
+  const [loadingMarking, setLoadingMarking] = useState(false);
   const [attempts, setAttempts] = useState<ExamAttemptDoc[]>([]);
   const [results, setResults] = useState<ExamResultDoc[]>([]);
   const [reports, setReports] = useState<ExamProctorReportDoc[]>([]);
 
-  // SAMPLE seeding state
-  const [seedingSample, setSeedingSample] = useState(false);
-  const [sampleErrorStep, setSampleErrorStep] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
 
-  // Assign exam modal state
-  const [assigningExam, setAssigningExam] = useState<ExamDoc | null>(null);
-  const [selectedClassId, setSelectedClassId] = useState('');
-  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
-  const [cameraExcStudentIds, setCameraExcStudentIds] = useState<string[]>([]);
-  const [opensAtLocal, setOpensAtLocal] = useState('');
-  const [closesAtLocal, setClosesAtLocal] = useState('');
-  const [durationMinutes, setDurationMinutes] = useState(60);
-  const [attemptsAllowed, setAttemptsAllowed] = useState(1);
-  const [proctorLevel, setProctorLevel] = useState<ExamProctorLevel>('standard');
-  const [cameraMode, setCameraMode] = useState<ExamCameraMode>('off');
-  const [showAnswersAfterReturn, setShowAnswersAfterReturn] = useState(false);
-  const [savingAssignment, setSavingAssignment] = useState(false);
+  // Filters & Pagination (12 per page)
+  const [filterLevel, setFilterLevel] = useState('');
+  const [filterType, setFilterType] = useState<'' | ExamType>('');
+  const [filterStatus, setFilterStatus] = useState<'active' | ComputedExamStatus>('active');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [openMoreId, setOpenMoreId] = useState<string | null>(null);
+
+  // "+ New exam" Template Picker Modal
+  const [showNewModal, setShowNewModal] = useState(false);
+  const [selectedTemplate, setSelectedTemplate] = useState<ExamTemplateId | null>(null);
+  const [newTitle, setNewTitle] = useState('');
+  const [newLevel, setNewLevel] = useState(levels[0]?.code || 'B1');
+  const [newUnitsText, setNewUnitsText] = useState('');
+  const [newMinutes, setNewMinutes] = useState(60);
+  const [newPassMark, setNewPassMark] = useState(60);
+  const [newMidOrFinal, setNewMidOrFinal] = useState<'mid_term' | 'final'>('mid_term');
+  const [copySourceId, setCopySourceId] = useState('');
+  const [creatingExam, setCreatingExam] = useState(false);
+
+  // Active Studio Editor
+  const [activeEditor, setActiveEditor] = useState<{
+    draft: ExamStudioDraft;
+    packedChunks: Array<Omit<ExamContentChunkDoc, 'updatedAt'>>;
+    focusQuestionId?: string | null;
+  } | null>(null);
+
+  // Modals: Import, Preview, Assign / Progress
+  const [importTargetDraft, setImportTargetDraft] = useState<ExamStudioDraft | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [previewDraft, setPreviewDraft] = useState<ExamStudioDraft | null>(null);
+  const [assignModalState, setAssignModalState] = useState<{
+    mode: 'assign' | 'manage';
+    exam: ExamDoc;
+    assignment?: ExamAssignmentDoc | null;
+  } | null>(null);
 
   // Monitor actions & photo cleanup
   const [monitorBusyId, setMonitorBusyId] = useState<string | null>(null);
   const [cleaningPhotos, setCleaningPhotos] = useState(false);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const formatFriendlyError = useCallback(
+    (err: unknown, fallback: string): string => {
+      if (isPermissionDeniedError(err)) {
+        return isOwnerOrAdmin
+          ? 'Exam rules are not published in Firebase yet.'
+          : 'You do not have permission for this exam action yet.';
+      }
+      return err instanceof Error ? err.message : fallback;
+    },
+    [isOwnerOrAdmin]
+  );
+
+  const loadHome = useCallback(async () => {
+    setLoadingHome(true);
     setError(null);
     try {
-      const data = await loadStaffExamWorkspaceData({ actorUid, isOwnerOrAdmin });
+      const data = await loadStaffExamsHomeData({ actorUid, isOwnerOrAdmin });
       setExams(data.exams);
       setAssignments(data.assignments);
+      setExamPortalMode(data.examPortalMode);
+    } catch (err) {
+      setError(formatFriendlyError(err, 'Could not load exams right now.'));
+    } finally {
+      setLoadingHome(false);
+    }
+  }, [actorUid, isOwnerOrAdmin, formatFriendlyError]);
+
+  const loadMarkingAndMonitor = useCallback(async () => {
+    setLoadingMarking(true);
+    try {
+      const data = await loadStaffAttemptsResultsReports({ actorUid, isOwnerOrAdmin });
       setAttempts(data.attempts);
       setResults(data.results);
       setReports(data.reports);
+      setMarkingLoaded(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load exams right now.');
+      setError(formatFriendlyError(err, 'Could not load student exam submissions.'));
     } finally {
-      setLoading(false);
+      setLoadingMarking(false);
     }
-  }, [actorUid, isOwnerOrAdmin]);
+  }, [actorUid, isOwnerOrAdmin, formatFriendlyError]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    void loadHome();
+  }, [loadHome]);
 
-  // Monitor tab: refresh every 60 seconds ONLY when visible (zero live listeners)
+  // Lazy-load attempts/results/reports ONLY when teacher opens Marking or Live Monitor
+  useEffect(() => {
+    if ((activeTab === 'marking' || activeTab === 'monitor') && !markingLoaded && !loadingMarking) {
+      void loadMarkingAndMonitor();
+    }
+  }, [activeTab, markingLoaded, loadingMarking, loadMarkingAndMonitor]);
+
+  // Live Monitor: auto-refresh every 60 seconds ONLY when visible (zero live listeners)
   useEffect(() => {
     if (activeTab !== 'monitor') return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void loadData();
+        void loadMarkingAndMonitor();
       }
     }, 60 * 1000);
     return () => window.clearInterval(timer);
-  }, [activeTab, loadData]);
+  }, [activeTab, loadMarkingAndMonitor]);
 
-  const studentMap = useMemo(() => {
-    const map = new Map<string, UserProfile>();
-    students.forEach((s) => map.set(s.uid, s));
-    return map;
-  }, [students]);
+  const getExamLatestAssignment = useCallback(
+    (examId: string): ExamAssignmentDoc | null => {
+      const list = assignments
+        .filter((a) => a.examId === examId)
+        .sort((a, b) => timestampToMs(b.updatedAt) - timestampToMs(a.updatedAt));
+      return list[0] || null;
+    },
+    [assignments]
+  );
+
+  const getComputedStatus = useCallback(
+    (exam: ExamDoc): ComputedExamStatus => {
+      if (exam.status === 'archived') return 'archived';
+      const examAssigns = assignments.filter((a) => a.examId === exam.id);
+      if (examAssigns.length > 0) {
+        const now = Date.now();
+        const hasOpen = examAssigns.some(
+          (a) => a.status === 'open' && timestampToMs(a.closesAt) > now
+        );
+        return hasOpen ? 'assigned' : 'finished';
+      }
+      if (exam.status === 'ready' || exam.status === 'published') return 'ready';
+      return 'draft';
+    },
+    [assignments]
+  );
+
+  const filteredExams = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return [...exams]
+      .filter((ex) => {
+        const st = getComputedStatus(ex);
+        // Archived exams stay hidden unless Archived filter is explicitly selected
+        if (filterStatus === 'active') {
+          if (st === 'archived') return false;
+        } else if (st !== filterStatus) {
+          return false;
+        }
+        if (filterLevel && (ex.levelId || '').toLowerCase() !== filterLevel.toLowerCase()) {
+          return false;
+        }
+        if (filterType && ex.examType !== filterType) {
+          return false;
+        }
+        if (q && !(ex.title || '').toLowerCase().includes(q)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => timestampToMs(b.updatedAt) - timestampToMs(a.updatedAt));
+  }, [exams, filterLevel, filterType, filterStatus, searchQuery, getComputedStatus]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredExams.length / EXAMS_PER_PAGE));
+  const safePage = Math.min(page, totalPages);
+  const pagedExams = filteredExams.slice(
+    (safePage - 1) * EXAMS_PER_PAGE,
+    safePage * EXAMS_PER_PAGE
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [filterLevel, filterType, filterStatus, searchQuery]);
 
   const toMarkCount = useMemo(() => {
-    const resultIds = new Set(results.filter((r) => r.markingStatus === 'returned').map((r) => r.attemptId));
-    return attempts.filter((a) => a.status === 'submitted' && !resultIds.has(a.id)).length;
+    const returnedIds = new Set(
+      results.filter((r) => r.markingStatus === 'returned').map((r) => r.attemptId)
+    );
+    return attempts.filter((a) => a.status === 'submitted' && !returnedIds.has(a.id)).length;
   }, [attempts, results]);
 
   const inProgressAttempts = useMemo(
@@ -161,163 +316,214 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
     [attempts]
   );
 
-  // Students eligible for an exam's level
-  const getClassStudentIds = useCallback(
-    (cls: ClassCohort): string[] => {
-      const fromCohort = Array.isArray(cls.studentIds) ? cls.studentIds : [];
-      const fromEnroll = enrollments
-        .filter((e) => e.classId === cls.id && e.status === 'Active')
-        .map((e) => e.studentId);
-      return Array.from(new Set([...fromCohort, ...fromEnroll])).filter(Boolean);
-    },
-    [enrollments]
-  );
-
-  const matchingClassesForAssign = useMemo(() => {
-    if (!assigningExam) return [];
-    const examLvl = normalizeLevelTag(assigningExam.levelId, levels);
-    return classes.filter((c) => {
-      const clsLvl = normalizeLevelTag(c.levelId, levels);
-      if (examLvl && clsLvl && examLvl !== clsLvl) return false;
-      if (!isOwnerOrAdmin && !(c.teacherIds || []).includes(actorUid) && c.teacherUid !== actorUid) {
-        return false;
-      }
-      return true;
-    });
-  }, [assigningExam, classes, levels, isOwnerOrAdmin, actorUid]);
-
-  const eligibleStudentsForAssign = useMemo(() => {
-    if (!assigningExam) return [];
-    const examLvl = normalizeLevelTag(assigningExam.levelId, levels);
-    return students.filter((s) => {
-      if (s.role !== 'student' || s.status !== 'Active') return false;
-      if (!examLvl) return true;
-      const lvlMatches = (s.activeLevelIds || []).some(
-        (id) => normalizeLevelTag(id, levels) === examLvl
-      );
-      if (lvlMatches) return true;
-      // Also allow if enrolled in a matching-level class
-      return matchingClassesForAssign.some((c) => getClassStudentIds(c).includes(s.uid));
-    });
-  }, [assigningExam, students, levels, matchingClassesForAssign, getClassStudentIds]);
-
-  const handleSeedSampleExam = async () => {
-    setSeedingSample(true);
-    setSampleErrorStep(null);
-    setNotice(null);
+  const toggleGuideBar = () => {
+    const next = !guideBarHidden;
+    setGuideBarHidden(next);
     try {
-      const res = await createOrSeedSampleExam({
+      window.localStorage.setItem(GUIDE_HIDDEN_KEY, next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  };
+
+  // Open an exam in Studio Editor
+  const handleOpenEditor = async (examId: string, focusQuestionId?: string | null) => {
+    setBusyActionId(examId);
+    setError(null);
+    try {
+      const loaded = await loadExamForStudioEditor({ examId, actorUid, isOwnerOrAdmin });
+      setActiveEditor({
+        draft: loaded.draft,
+        packedChunks: loaded.packedChunks,
+        focusQuestionId: focusQuestionId || null,
+      });
+    } catch (err) {
+      setError(formatFriendlyError(err, 'Could not open this exam.'));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  // Preview an exam directly from card More menu
+  const handlePreviewExamFromCard = async (examId: string) => {
+    setBusyActionId(examId);
+    setError(null);
+    try {
+      const loaded = await loadExamForStudioEditor({ examId, actorUid, isOwnerOrAdmin });
+      setPreviewDraft(loaded.draft);
+    } catch (err) {
+      setError(formatFriendlyError(err, 'Could not open preview.'));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  // Export CSV directly from card More menu
+  const handleExportExamCsv = async (exam: ExamDoc) => {
+    setBusyActionId(exam.id);
+    setError(null);
+    try {
+      const loaded = await loadExamForStudioEditor({
+        examId: exam.id,
+        actorUid,
+        isOwnerOrAdmin,
+      });
+      const csv = exportExamDraftToCsv(loaded.draft);
+      const safeFile = (exam.title || exam.id).replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
+      triggerCsvDownload(`${safeFile}.csv`, csv);
+      setNotice(`Exported "${exam.title}" to CSV.`);
+    } catch (err) {
+      setError(formatFriendlyError(err, 'Could not export CSV.'));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  // Copy exam from card More menu
+  const handleCopyExamFromCard = async (exam: ExamDoc) => {
+    setBusyActionId(exam.id);
+    setError(null);
+    try {
+      const copied = await duplicateExamInFirestore({
+        sourceExamId: exam.id,
         actorUid,
         teacherIds: [actorUid],
-        levelId: 'B1',
+        isOwnerOrAdmin,
       });
-      if (res.errorStep) {
-        setSampleErrorStep(res.errorStep);
-      } else {
-        setNotice(
-          'SAMPLE exam ("SAMPLE - do not use · B1 Progress Exam") is ready to assign for testing.'
+      await loadHome();
+      setActiveEditor({
+        draft: copied.draft,
+        packedChunks: copied.packed.chunks,
+      });
+    } catch (err) {
+      setError(formatFriendlyError(err, 'Could not copy exam.'));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  // Archive / Restore exam (never deletes attempts or results)
+  const handleToggleArchive = async (exam: ExamDoc, archive: boolean) => {
+    setBusyActionId(exam.id);
+    setError(null);
+    try {
+      await setExamStatusInFirestore(exam.id, archive ? 'archived' : 'draft');
+      setNotice(
+        archive
+          ? `"${exam.title}" moved to Archived. All student attempts and results remain safe.`
+          : `"${exam.title}" restored to Draft.`
+      );
+      await loadHome();
+    } catch (err) {
+      setError(formatFriendlyError(err, 'Could not update exam status.'));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  // Open Assign or See Progress modal
+  const handleOpenAssignModal = async (exam: ExamDoc, mode: 'assign' | 'manage') => {
+    if (!markingLoaded) {
+      await loadMarkingAndMonitor();
+    }
+    const latestAsg = getExamLatestAssignment(exam.id);
+    setAssignModalState({ mode, exam, assignment: latestAsg });
+  };
+
+  // "+ New exam" Template Selection -> Create
+  const openNewExamWizard = () => {
+    setSelectedTemplate(null);
+    setNewTitle('');
+    setNewLevel(levels[0]?.code || 'B1');
+    setNewUnitsText('');
+    setNewMinutes(60);
+    setNewPassMark(60);
+    setNewMidOrFinal('mid_term');
+    setCopySourceId(exams.find((e) => e.status !== 'archived')?.id || '');
+    setShowNewModal(true);
+  };
+
+  const handleChooseTemplate = (tplId: ExamTemplateId) => {
+    setSelectedTemplate(tplId);
+    if (tplId !== 'copy_existing') {
+      const spec = EXAM_TEMPLATES[tplId];
+      setNewMinutes(spec.durationMinutes);
+      setNewPassMark(spec.passMarkPct);
+      if (!newTitle) {
+        setNewTitle(tplId === 'quick_practice' ? 'Quick Practice Exam' : '');
+      }
+    }
+  };
+
+  const handleCreateFromWizard = async () => {
+    if (!selectedTemplate) return;
+    setCreatingExam(true);
+    setError(null);
+    try {
+      if (selectedTemplate === 'copy_existing') {
+        if (!copySourceId) {
+          throw new Error('Please choose an exam to copy.');
+        }
+        const copied = await duplicateExamInFirestore({
+          sourceExamId: copySourceId,
+          actorUid,
+          teacherIds: [actorUid],
+          newTitle: newTitle.trim() || undefined,
+          isOwnerOrAdmin,
+        });
+        setShowNewModal(false);
+        await loadHome();
+        setActiveEditor({ draft: copied.draft, packedChunks: copied.packed.chunks });
+        return;
+      }
+
+      const unitTags = newUnitsText
+        .split(/[,;]/)
+        .map((u) => u.trim())
+        .filter(Boolean);
+      const draft = createDraftFromTemplate({
+        templateId: selectedTemplate,
+        title: newTitle.trim() || EXAM_TEMPLATES[selectedTemplate].name,
+        levelId: newLevel || 'B1',
+        examType:
+          selectedTemplate === 'mid_term_final'
+            ? newMidOrFinal
+            : EXAM_TEMPLATES[selectedTemplate].examType,
+        unitTags,
+        durationMinutes: newMinutes,
+        passMarkPct: newPassMark,
+        actorUid,
+      });
+
+      const created = await createExamDraftInFirestore(draft);
+      if (created.partialError) {
+        // Step 1 succeeded (exam doc created in draft), Step 2 failed
+        setError(
+          `The exam shell was saved as a draft, but saving its question slot failed: ${created.partialError}`
         );
       }
-      await loadData();
+      draft.serverUpdatedAtMs = created.serverUpdatedAtMs;
+      setShowNewModal(false);
+      await loadHome();
+      setActiveEditor({ draft, packedChunks: created.packed.chunks });
     } catch (err) {
-      setSampleErrorStep(err instanceof Error ? err.message : 'Failed to create SAMPLE exam.');
+      // Step 1 failed -> nothing was saved! Never say "stayed in draft".
+      setError(formatFriendlyError(err, 'Could not create exam. Nothing was saved.'));
     } finally {
-      setSeedingSample(false);
+      setCreatingExam(false);
     }
   };
 
-  const openAssignModal = (exam: ExamDoc) => {
-    setAssigningExam(exam);
-    setSelectedClassId('');
-    setSelectedStudentIds([]);
-    setCameraExcStudentIds([]);
-    const now = new Date();
-    const closes = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-    setOpensAtLocal(toDatetimeLocalValue(now));
-    setClosesAtLocal(toDatetimeLocalValue(closes));
-    setDurationMinutes(exam.durationMinutes || 60);
-    setAttemptsAllowed(1);
-    setProctorLevel('standard');
-    setCameraMode('off');
-    setShowAnswersAfterReturn(false);
-    setNotice(null);
-  };
-
-  const handlePickClass = (classId: string) => {
-    setSelectedClassId(classId);
-    const cls = matchingClassesForAssign.find((c) => c.id === classId);
-    if (cls) {
-      setSelectedStudentIds(getClassStudentIds(cls));
+  // Import new exam from CSV/Excel
+  const handleImportAsNewExam = async (draft: ExamStudioDraft) => {
+    const created = await createExamDraftInFirestore(draft);
+    if (created.partialError) {
+      throw new Error(created.partialError);
     }
-  };
-
-  const handleCreateAssignment = async () => {
-    if (!assigningExam) return;
-    if (selectedStudentIds.length === 0) {
-      setNotice('Please select at least one student of the matching level.');
-      return;
-    }
-    const opensAt = new Date(opensAtLocal);
-    const closesAt = new Date(closesAtLocal);
-    if (Number.isNaN(opensAt.getTime()) || Number.isNaN(closesAt.getTime()) || closesAt <= opensAt) {
-      setNotice('Close date/time must be after open date/time.');
-      return;
-    }
-
-    setSavingAssignment(true);
-    setNotice(null);
-    try {
-      const content = await loadExamContentAndKeyForStaff(assigningExam.id);
-      const chunkIds = content.chunks.map((c) => c.id);
-      if (chunkIds.length === 0) {
-        throw new Error('This exam has no question content chunks yet.');
-      }
-
-      const cls = matchingClassesForAssign.find((c) => c.id === selectedClassId);
-      const teacherIds = Array.from(
-        new Set([...(assigningExam.teacherIds || []), actorUid, ...(cls?.teacherIds || [])])
-      ).filter(Boolean);
-
-      const created = await createExamAssignment({
-        exam: assigningExam,
-        contentChunkIds: chunkIds,
-        actorUid,
-        teacherIds,
-        studentIds: selectedStudentIds,
-        classId: cls?.id,
-        className: cls?.name,
-        opensAt,
-        closesAt,
-        durationMinutes,
-        attemptsAllowed,
-        proctorLevel,
-        cameraMode,
-        showAnswersAfterReturn,
-        cameraExceptionStudentIds: cameraExcStudentIds,
-      });
-
-      setAssigningExam(null);
-      setNotice(
-        created.reducedPhotosNotice
-          ? 'Exam assigned. More than 40 students have exams on that day, so camera photos are capped at 6 per student to stay within daily limits.'
-          : 'Exam assigned successfully.'
-      );
-      await loadData();
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Could not assign exam.');
-    } finally {
-      setSavingAssignment(false);
-    }
-  };
-
-  const handleSyncClassStudents = async (asg: ExamAssignmentDoc) => {
-    if (!asg.classId) return;
-    const cls = classes.find((c) => c.id === asg.classId);
-    if (!cls) return;
-    const nextIds = getClassStudentIds(cls);
-    await updateExamAssignmentStudents(asg.id, nextIds);
-    setNotice(`Updated students for "${asg.title}" (${nextIds.length} students).`);
-    await loadData();
+    draft.serverUpdatedAtMs = created.serverUpdatedAtMs;
+    await loadHome();
+    setActiveEditor({ draft, packedChunks: created.packed.chunks });
+    setNotice(`Imported "${draft.title}" (${draft.items.length} questions).`);
   };
 
   const handleCleanupOldPhotos = async () => {
@@ -330,89 +536,226 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
           : 'No proctor photos older than 30 days found.'
       );
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Could not delete old photos.');
+      setError(formatFriendlyError(err, 'Could not delete old photos.'));
     } finally {
       setCleaningPhotos(false);
     }
   };
 
+  const availableLevels = useMemo(() => {
+    const set = new Set<string>(levels.map((l) => l.code));
+    exams.forEach((e) => {
+      if (e.levelId) set.add(e.levelId);
+    });
+    return Array.from(set).filter(Boolean);
+  }, [levels, exams]);
+
+  // --------------------------------------------------------------------------
+  // RENDER SUB-VIEWS: TEACHER HELP GUIDE OR STUDIO EDITOR
+  // --------------------------------------------------------------------------
+  if (showGuideView) {
+    return (
+      <ExamTeacherGuideView
+        onBack={() => setShowGuideView(false)}
+        onStartNewExam={() => {
+          setShowGuideView(false);
+          openNewExamWizard();
+        }}
+      />
+    );
+  }
+
+  if (activeEditor) {
+    return (
+      <>
+        <ExamStudioEditor
+          key={activeEditor.draft.id}
+          initialDraft={activeEditor.draft}
+          initialPackedChunks={activeEditor.packedChunks}
+          initialFocusQuestionId={activeEditor.focusQuestionId}
+          levels={levels}
+          actorUid={actorUid}
+          isOwnerOrAdmin={isOwnerOrAdmin}
+          onOpenImport={(draft) => {
+            setImportTargetDraft(draft);
+            setShowImportModal(true);
+          }}
+          onOpenPreview={(draft) => setPreviewDraft(draft)}
+          onOpenCopiedDraft={(draft, chunks) =>
+            setActiveEditor({ draft, packedChunks: chunks })
+          }
+          onExit={() => {
+            setActiveEditor(null);
+            void loadHome();
+          }}
+        />
+        {showImportModal && (
+          <ExamImportModal
+            levels={levels}
+            actorUid={actorUid}
+            targetDraft={importTargetDraft}
+            onImportAsNewExam={handleImportAsNewExam}
+            onAddToCurrentExam={(merged) =>
+              setActiveEditor((prev) =>
+                prev ? { ...prev, draft: merged } : null
+              )
+            }
+            onClose={() => setShowImportModal(false)}
+          />
+        )}
+        {previewDraft && (
+          <ExamPreviewModal
+            draft={previewDraft}
+            onEditQuestion={(qId) => {
+              setPreviewDraft(null);
+              setActiveEditor((prev) => (prev ? { ...prev, focusQuestionId: qId } : null));
+            }}
+            onClose={() => setPreviewDraft(null)}
+          />
+        )}
+      </>
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // RENDER EXAMS HOME PAGE (No duplicate title!)
+  // --------------------------------------------------------------------------
+
   return (
-    <div className="max-w-6xl mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold text-stone-900">Exams</h1>
-          <p className="text-sm text-stone-600 mt-0.5">
-            Assign timed Cambridge-style exams, monitor live sessions, and mark papers.
-          </p>
+    <div className="max-w-6xl mx-auto space-y-5">
+      {/* Top Tabs + Primary Actions Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 dark:border-slate-700 pb-3">
+        <div className="flex flex-wrap items-center gap-1">
+          {(
+            [
+              { id: 'exams', label: isMy ? 'ကျွန်ုပ်၏ စာမေးပွဲများ' : 'My exams' },
+              {
+                id: 'marking',
+                label: markingLoaded
+                  ? `${isMy ? 'အမှတ်ပေးခြင်း' : 'Marking'} (${toMarkCount})`
+                  : isMy
+                    ? 'အမှတ်ပေးခြင်း'
+                    : 'Marking',
+              },
+              {
+                id: 'monitor',
+                label: markingLoaded
+                  ? `${isMy ? 'တိုက်ရိုက်ကြည့်ရှု' : 'Live monitor'} (${inProgressAttempts.length})`
+                  : isMy
+                    ? 'တိုက်ရိုက်ကြည့်ရှု'
+                    : 'Live monitor',
+              },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`px-3.5 py-2 text-sm font-medium rounded-md transition-colors min-h-[40px] ${
+                activeTab === tab.id
+                  ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-900 dark:text-rose-200'
+                  : 'text-stone-600 dark:text-slate-300 hover:text-stone-900 dark:hover:text-white'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
+
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={seedingSample}
-            onClick={() => void handleSeedSampleExam()}
-            className="inline-flex items-center gap-2 px-3.5 py-2 border border-stone-300 bg-white hover:bg-stone-50 rounded-md text-sm font-medium text-stone-800 min-h-[40px]"
+            onClick={openNewExamWizard}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-rose-800 hover:bg-rose-900 text-white rounded-md text-sm font-medium min-h-[42px]"
           >
-            <FilePlus2 className="w-4 h-4" />
-            {seedingSample ? 'Creating SAMPLE...' : 'Create SAMPLE exam'}
+            <Plus className="w-4 h-4" />
+            {isMy ? 'စာမေးပွဲအသစ်' : 'New exam'}
           </button>
           <button
             type="button"
-            disabled={loading}
-            onClick={() => void loadData()}
-            className="inline-flex items-center gap-2 px-3.5 py-2 border border-stone-300 bg-white hover:bg-stone-50 rounded-md text-sm font-medium text-stone-700 min-h-[40px]"
+            onClick={() => {
+              setImportTargetDraft(null);
+              setShowImportModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-stone-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-stone-50 dark:hover:bg-slate-800 rounded-md text-sm font-medium text-stone-800 dark:text-slate-200 min-h-[42px]"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            <FileSpreadsheet className="w-4 h-4" />
+            {isMy ? 'ဖိုင်မှ သွင်းမည်' : 'Import from file'}
+          </button>
+          <button
+            type="button"
+            disabled={loadingHome || loadingMarking}
+            onClick={() => {
+              void loadHome();
+              if (activeTab !== 'exams' || markingLoaded) void loadMarkingAndMonitor();
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 border border-stone-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-stone-50 dark:hover:bg-slate-800 rounded-md text-sm font-medium text-stone-700 dark:text-slate-200 min-h-[42px]"
+          >
+            <RefreshCw className={`w-4 h-4 ${loadingHome || loadingMarking ? 'animate-spin' : ''}`} />
+            {isMy ? 'ပြန်ဖတ်' : 'Refresh'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowGuideView(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-stone-600 dark:text-slate-300 hover:text-rose-800 dark:hover:text-rose-300 min-h-[40px]"
+          >
+            <HelpCircle className="w-4 h-4" />
+            {isMy ? 'စာမေးပွဲ ဖန်တီးနည်း' : 'How to make an exam'}
           </button>
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-stone-200">
-        {(
-          [
-            { id: 'exams', label: `All exams (${exams.length})` },
-            { id: 'marking', label: `Marking (${toMarkCount})` },
-            { id: 'monitor', label: `Live monitor (${inProgressAttempts.length})` },
-          ] as const
-        ).map((tab) => (
+      {/* Hideable 6-step guide bar */}
+      {activeTab === 'exams' && !guideBarHidden ? (
+        <div className="bg-stone-50 dark:bg-slate-900/70 border border-stone-200 dark:border-slate-700 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-stone-700 dark:text-slate-300">
+            <span className="font-semibold text-stone-900 dark:text-slate-100">
+              {isMy ? 'အဆင့်များ -' : 'Steps:'}
+            </span>
+            <span>1 Create</span>
+            <span className="text-stone-400">&gt;</span>
+            <span>2 Add questions</span>
+            <span className="text-stone-400">&gt;</span>
+            <span>3 Check</span>
+            <span className="text-stone-400">&gt;</span>
+            <span>4 Preview</span>
+            <span className="text-stone-400">&gt;</span>
+            <span>5 Assign</span>
+            <span className="text-stone-400">&gt;</span>
+            <span>6 Mark and return</span>
+          </div>
           <button
-            key={tab.id}
             type="button"
-            onClick={() => setActiveTab(tab.id)}
-            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-              activeTab === tab.id
-                ? 'border-rose-800 text-rose-900'
-                : 'border-transparent text-stone-600 hover:text-stone-900'
-            }`}
+            onClick={toggleGuideBar}
+            className="text-stone-500 hover:text-stone-800 dark:hover:text-slate-200 underline"
           >
-            {tab.label}
+            {isMy ? 'ဖျောက်ထားမည်' : 'Hide'}
           </button>
-        ))}
-      </div>
+        </div>
+      ) : activeTab === 'exams' ? (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={toggleGuideBar}
+            className="text-xs text-stone-500 hover:text-stone-800 dark:hover:text-slate-200 inline-flex items-center gap-1"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            {isMy ? 'အဆင့် ၆ ဆင့် လမ်းညွှန်ပြမည်' : 'Show 6-step guide'}
+          </button>
+        </div>
+      ) : null}
 
+      {/* Error & Notice Banners */}
       {error && (
-        <div className="p-4 border border-rose-300 bg-rose-50 rounded-md text-sm text-rose-900">
-          {error}
-        </div>
-      )}
-      {sampleErrorStep && (
-        <div className="p-4 border border-amber-300 bg-amber-50 rounded-md text-sm text-amber-950 flex flex-wrap items-center justify-between gap-3">
-          <span>
-            The SAMPLE exam stayed in draft because saving content/keys failed: {sampleErrorStep}
-          </span>
-          <button
-            type="button"
-            onClick={() => void handleSeedSampleExam()}
-            className="px-3 py-1.5 bg-amber-800 text-white rounded text-xs font-medium"
-          >
-            Try again
+        <div className="p-4 border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 rounded-md text-sm text-rose-900 dark:text-rose-200 flex items-center justify-between gap-2">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} className="text-xs underline">
+            Dismiss
           </button>
         </div>
       )}
       {notice && (
-        <div className="p-3.5 border border-stone-300 bg-stone-50 rounded-md text-sm text-stone-800 flex items-center justify-between gap-2">
+        <div className="p-3.5 border border-stone-300 dark:border-slate-600 bg-stone-50 dark:bg-slate-800 rounded-md text-sm text-stone-800 dark:text-slate-100 flex items-center justify-between gap-2">
           <span className="flex items-center gap-2">
             <Check className="w-4 h-4 text-emerald-700 shrink-0" />
             {notice}
@@ -423,166 +766,327 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
         </div>
       )}
 
-      {/* TAB 1: ALL EXAMS & ASSIGNMENTS */}
+      {/* TAB 1: MY EXAMS */}
       {activeTab === 'exams' && (
-        <div className="space-y-6">
-          <section className="space-y-3">
-            <h2 className="text-sm font-semibold text-stone-700">Exam Library</h2>
-            {loading ? (
-              <div className="bg-white border border-stone-200 rounded-lg p-6 text-sm text-stone-500">
-                Loading exams...
-              </div>
-            ) : exams.length === 0 ? (
-              <div className="bg-white border border-stone-200 rounded-lg p-8 text-center space-y-2">
-                <p className="text-sm font-medium text-stone-900">No exams created yet</p>
-                <p className="text-xs text-stone-500">
-                  Click "Create SAMPLE exam" above to seed the built-in B1 SAMPLE exam and test the complete student-to-teacher workflow.
-                </p>
-              </div>
-            ) : (
-              <div className="bg-white border border-stone-200 rounded-lg divide-y divide-stone-200">
-                {exams.map((exam) => {
-                  const attCount = attempts.filter((a) => a.examId === exam.id).length;
-                  return (
-                    <div
-                      key={exam.id}
-                      className="p-5 flex flex-wrap items-center justify-between gap-4"
-                    >
-                      <div className="space-y-1 min-w-0">
-                        <p className="text-xs text-stone-500">
-                          Level {exam.levelId} · {exam.partCount} parts · {exam.itemCount} items ·{' '}
-                          {exam.totalPoints} pts · {exam.durationMinutes} min · Status: {exam.status}
-                          {attCount > 0 ? ` · ${attCount} attempt(s) (locked for editing)` : ''}
-                        </p>
-                        <h3 className="text-base font-semibold text-stone-900">{exam.title}</h3>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => openAssignModal(exam)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-rose-800 hover:bg-rose-900 text-white rounded-md text-sm font-medium min-h-[42px]"
-                      >
-                        <Plus className="w-4 h-4" />
-                        Assign
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+        <div className="space-y-4">
+          {/* Filters row */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div className="relative lg:col-span-2">
+              <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={isMy ? 'စာမေးပွဲ အမည်ဖြင့် ရှာရန်...' : 'Search by exam name...'}
+                className="w-full pl-9 pr-3 py-2 border border-stone-300 dark:border-slate-600 rounded-md text-sm bg-white dark:bg-slate-900 min-h-[42px]"
+              />
+            </div>
+            <select
+              value={filterLevel}
+              onChange={(e) => setFilterLevel(e.target.value)}
+              className="px-3 py-2 border border-stone-300 dark:border-slate-600 rounded-md text-sm bg-white dark:bg-slate-900 min-h-[42px]"
+            >
+              <option value="">{isMy ? 'အဆင့်အားလုံး' : 'All levels'}</option>
+              {availableLevels.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  Level {lvl}
+                </option>
+              ))}
+            </select>
+            <select
+              value={filterType}
+              onChange={(e) => setFilterType(e.target.value as '' | ExamType)}
+              className="px-3 py-2 border border-stone-300 dark:border-slate-600 rounded-md text-sm bg-white dark:bg-slate-900 min-h-[42px]"
+            >
+              <option value="">{isMy ? 'အမျိုးအစားအားလုံး' : 'All types'}</option>
+              <option value="unit_progress">{isMy ? 'ယူနစ် စာမေးပွဲ' : 'Unit Progress'}</option>
+              <option value="mid_term">{isMy ? 'ကာလလယ် စာမေးပွဲ' : 'Mid-Term'}</option>
+              <option value="final">{isMy ? 'အပြီးသတ် စာမေးပွဲ' : 'Final Exam'}</option>
+            </select>
+            <select
+              value={filterStatus}
+              onChange={(e) =>
+                setFilterStatus(e.target.value as 'active' | ComputedExamStatus)
+              }
+              className="px-3 py-2 border border-stone-300 dark:border-slate-600 rounded-md text-sm bg-white dark:bg-slate-900 min-h-[42px]"
+            >
+              <option value="active">{isMy ? 'လက်ရှိ စာမေးပွဲများ' : 'All active'}</option>
+              <option value="draft">Draft</option>
+              <option value="ready">Ready</option>
+              <option value="assigned">Assigned</option>
+              <option value="finished">Finished</option>
+              <option value="archived">Archived</option>
+            </select>
+          </div>
 
-          {/* Active & Past Assignments */}
-          <section className="space-y-3">
-            <h2 className="text-sm font-semibold text-stone-700">
-              Assigned Exams ({assignments.length})
-            </h2>
-            {assignments.length === 0 ? (
-              <div className="bg-white border border-stone-200 rounded-lg p-6 text-sm text-stone-500">
-                No exam assignments yet. Click "Assign" on an exam above to open it for a class or test student.
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {assignments.map((asg) => {
-                  const asgAttempts = attempts.filter((a) => a.assignmentId === asg.id);
-                  return (
-                    <div
-                      key={asg.id}
-                      className="bg-white border border-stone-200 rounded-lg p-5 space-y-3"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <p className="text-xs text-stone-500">
-                            Level {asg.levelId} · {asg.className || 'Selected students'} ·{' '}
-                            {asg.studentIds.length} student(s) · Proctor: {asg.proctorLevel} · Camera:{' '}
-                            {asg.cameraMode}
-                          </p>
-                          <h3 className="text-base font-semibold text-stone-900">{asg.title}</h3>
-                          <p className="text-xs text-stone-500 tabular-nums">
-                            {new Date(timestampToMs(asg.opensAt)).toLocaleString()} →{' '}
-                            {new Date(timestampToMs(asg.closesAt)).toLocaleString()} ·{' '}
-                            {asg.durationMinutes} min · {asgAttempts.length} attempt(s)
-                          </p>
-                        </div>
-                        {asg.classId && (
-                          <button
-                            type="button"
-                            onClick={() => void handleSyncClassStudents(asg)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-stone-300 hover:bg-stone-50 rounded text-xs font-medium"
-                          >
-                            <Users className="w-3.5 h-3.5" />
-                            Update students
-                          </button>
+          {/* Exam Cards List */}
+          {loadingHome ? (
+            <div className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 rounded-lg p-8 text-center text-sm text-stone-500">
+              {isMy ? 'စာမေးပွဲများ ဖတ်နေသည်...' : 'Loading exams...'}
+            </div>
+          ) : pagedExams.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 rounded-lg p-10 text-center space-y-3">
+              <p className="text-base font-semibold text-stone-900 dark:text-slate-100">
+                {exams.length === 0
+                  ? isMy
+                    ? 'စာမေးပွဲ မရှိသေးပါ'
+                    : 'No exams yet'
+                  : isMy
+                    ? 'ရှာဖွေမှုနှင့် ကိုက်ညီသော စာမေးပွဲ မတွေ့ပါ'
+                    : 'No exams match these filters'}
+              </p>
+              <p className="text-xs text-stone-500 dark:text-slate-400 max-w-md mx-auto">
+                {exams.length === 0
+                  ? isMy
+                    ? '"+ စာမေးပွဲအသစ်" ကို နှိပ်ပြီး အသင့်ပြင်ထားသော ပုံစံတစ်ခုဖြင့် စတင်ဖန်တီးနိုင်ပါသည်။'
+                    : 'Click "+ New exam" to start from a ready-made template, or "Import from file" to upload a spreadsheet.'
+                  : 'Try clearing a filter or searching with another word.'}
+              </p>
+              {exams.length === 0 && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={openNewExamWizard}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-rose-800 hover:bg-rose-900 text-white rounded-md text-sm font-medium min-h-[42px]"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {isMy ? 'ပထမဆုံး စာမေးပွဲ ဖန်တီးမည်' : 'Create your first exam'}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {pagedExams.map((exam) => {
+                const status = getComputedStatus(exam);
+                const { added, planned } = getAddedQuestionCount(exam);
+                const lastChanged = timestampToMs(exam.updatedAt);
+                const isBusy = busyActionId === exam.id;
+                const moreOpen = openMoreId === exam.id;
+
+                const statusLabel =
+                  status === 'draft'
+                    ? 'Draft'
+                    : status === 'ready'
+                      ? 'Ready'
+                      : status === 'assigned'
+                        ? 'Assigned'
+                        : status === 'finished'
+                          ? 'Finished'
+                          : 'Archived';
+
+                const statusTone =
+                  status === 'ready'
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : status === 'assigned'
+                      ? 'text-sky-700 dark:text-sky-300'
+                      : status === 'finished'
+                        ? 'text-indigo-700 dark:text-indigo-300'
+                        : status === 'archived'
+                          ? 'text-stone-400'
+                          : 'text-amber-700 dark:text-amber-300';
+
+                // ONE main button per card showing the exact next step
+                const primaryCta =
+                  status === 'draft'
+                    ? {
+                        label: isMy ? 'ဆက်လုပ်မည်' : 'Continue',
+                        onClick: () => void handleOpenEditor(exam.id),
+                      }
+                    : status === 'ready'
+                      ? {
+                          label: isMy ? 'ချပေးမည်' : 'Assign',
+                          onClick: () => void handleOpenAssignModal(exam, 'assign'),
+                        }
+                      : status === 'assigned'
+                        ? {
+                            label: isMy ? 'တိုးတက်မှုကြည့်ရန်' : 'See progress',
+                            onClick: () => void handleOpenAssignModal(exam, 'manage'),
+                          }
+                        : status === 'finished'
+                          ? {
+                              label: isMy ? 'အမှတ်ပေးမည်' : 'Mark',
+                              onClick: () => setActiveTab('marking'),
+                            }
+                          : {
+                              label: isMy ? 'ပြန်ထုတ်မည်' : 'Restore',
+                              onClick: () => void handleToggleArchive(exam, false),
+                            };
+
+                return (
+                  <div
+                    key={exam.id}
+                    className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 rounded-lg p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-stone-500 dark:text-slate-400 tabular-nums">
+                        <span className={`font-semibold ${statusTone}`}>{statusLabel}</span>
+                        <span>·</span>
+                        <span>Level {exam.levelId}</span>
+                        <span>·</span>
+                        <span>{formatExamTypeLabel(exam.examType, isMy)}</span>
+                        {exam.isSample && (
+                          <>
+                            <span>·</span>
+                            <span>Sample</span>
+                          </>
                         )}
                       </div>
-
-                      {/* Quick student controls: Extra attempt & Camera exception */}
-                      {asg.studentIds.length > 0 && (
-                        <div className="pt-3 border-t border-stone-200 space-y-1.5">
-                          <p className="text-xs font-medium text-stone-600">
-                            Assigned students (quick exceptions & retakes)
-                          </p>
-                          <div className="flex flex-wrap gap-2">
-                            {asg.studentIds.slice(0, 12).map((uid) => {
-                              const st = studentMap.get(uid);
-                              const hasCamExc = asg.cameraExceptionsByStudent?.[uid] === true;
-                              const extraAtt = asg.extraAttemptsByStudent?.[uid] || 0;
-                              return (
-                                <div
-                                  key={uid}
-                                  className="px-2.5 py-1.5 border border-stone-200 bg-stone-50 rounded text-xs flex items-center gap-2"
-                                >
-                                  <span className="font-medium text-stone-800">
-                                    {st?.displayName || st?.name || uid.slice(0, 8)}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      await grantStudentExtraAttempt(asg, uid, 1);
-                                      setNotice('Granted +1 extra attempt.');
-                                      await loadData();
-                                    }}
-                                    className="text-[11px] text-rose-800 hover:underline"
-                                    title="Allow an extra attempt"
-                                  >
-                                    +1 attempt{extraAtt > 0 ? ` (${extraAtt})` : ''}
-                                  </button>
-                                  {asg.cameraMode !== 'off' && (
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        await setStudentCameraException(asg, uid, !hasCamExc);
-                                        setNotice(
-                                          !hasCamExc
-                                            ? 'Camera exception enabled for student (reason can be logged in Teacher Proctor Report).'
-                                            : 'Camera exception removed.'
-                                        );
-                                        await loadData();
-                                      }}
-                                      className="inline-flex items-center gap-1 text-[11px] text-stone-700 hover:underline"
-                                    >
-                                      <CameraOff className="w-3 h-3" />
-                                      {hasCamExc ? 'Cam exempt' : 'Exempt cam'}
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
+                      <h3 className="text-base font-semibold text-stone-900 dark:text-slate-100 truncate">
+                        {exam.title}
+                      </h3>
+                      <p className="text-xs text-stone-500 dark:text-slate-400 tabular-nums">
+                        {added} of {planned} questions added · {exam.totalPoints} pts ·{' '}
+                        {exam.durationMinutes} min
+                        {lastChanged > 0
+                          ? ` · Updated ${new Date(lastChanged).toLocaleDateString()}`
+                          : ''}
+                      </p>
                     </div>
-                  );
-                })}
+
+                    <div className="flex items-center gap-2 shrink-0 relative">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={primaryCta.onClick}
+                        className="px-4 py-2 bg-rose-800 hover:bg-rose-900 disabled:opacity-50 text-white rounded-md text-sm font-medium min-h-[42px]"
+                      >
+                        {isBusy ? 'Loading...' : primaryCta.label}
+                      </button>
+
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setOpenMoreId(moreOpen ? null : exam.id)}
+                          aria-label="More actions"
+                          className="p-2.5 border border-stone-300 dark:border-slate-600 rounded-md text-stone-600 dark:text-slate-300 hover:bg-stone-50 dark:hover:bg-slate-800 min-h-[42px] min-w-[42px] flex items-center justify-center"
+                        >
+                          <MoreHorizontal className="w-4 h-4" />
+                        </button>
+                        {moreOpen && (
+                          <div
+                            onMouseLeave={() => setOpenMoreId(null)}
+                            className="absolute right-0 mt-1.5 w-48 bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 rounded-lg shadow-lg py-1 z-30 text-xs"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMoreId(null);
+                                void handleOpenEditor(exam.id);
+                              }}
+                              className="w-full text-left px-3.5 py-2.5 hover:bg-stone-50 dark:hover:bg-slate-800 flex items-center gap-2 text-stone-800 dark:text-slate-200"
+                            >
+                              <Pencil className="w-3.5 h-3.5" /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMoreId(null);
+                                void handlePreviewExamFromCard(exam.id);
+                              }}
+                              className="w-full text-left px-3.5 py-2.5 hover:bg-stone-50 dark:hover:bg-slate-800 flex items-center gap-2 text-stone-800 dark:text-slate-200"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> Preview as student
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMoreId(null);
+                                void handleOpenAssignModal(exam, 'assign');
+                              }}
+                              className="w-full text-left px-3.5 py-2.5 hover:bg-stone-50 dark:hover:bg-slate-800 flex items-center gap-2 text-stone-800 dark:text-slate-200"
+                            >
+                              <Plus className="w-3.5 h-3.5" /> Assign to class
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMoreId(null);
+                                void handleCopyExamFromCard(exam);
+                              }}
+                              className="w-full text-left px-3.5 py-2.5 hover:bg-stone-50 dark:hover:bg-slate-800 flex items-center gap-2 text-stone-800 dark:text-slate-200"
+                            >
+                              <Copy className="w-3.5 h-3.5" /> Copy
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMoreId(null);
+                                void handleExportExamCsv(exam);
+                              }}
+                              className="w-full text-left px-3.5 py-2.5 hover:bg-stone-50 dark:hover:bg-slate-800 flex items-center gap-2 text-stone-800 dark:text-slate-200"
+                            >
+                              <Download className="w-3.5 h-3.5" /> Export CSV
+                            </button>
+                            <div className="my-1 border-t border-stone-200 dark:border-slate-700" />
+                            {status === 'archived' ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMoreId(null);
+                                  void handleToggleArchive(exam, false);
+                                }}
+                                className="w-full text-left px-3.5 py-2.5 hover:bg-stone-50 dark:hover:bg-slate-800 flex items-center gap-2 text-emerald-700 dark:text-emerald-300"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" /> Restore
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMoreId(null);
+                                  void handleToggleArchive(exam, true);
+                                }}
+                                className="w-full text-left px-3.5 py-2.5 hover:bg-stone-50 dark:hover:bg-slate-800 flex items-center gap-2 text-rose-700 dark:text-rose-300"
+                              >
+                                <Archive className="w-3.5 h-3.5" /> Archive
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Pagination (12 per page) */}
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between text-xs text-stone-600 dark:text-slate-400 pt-1">
+              <span className="tabular-nums">
+                Page {safePage} of {totalPages} ({filteredExams.length} exams)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 border border-stone-300 dark:border-slate-600 rounded disabled:opacity-40"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 border border-stone-300 dark:border-slate-600 rounded disabled:opacity-40"
+                >
+                  Next <ChevronRight className="w-3.5 h-3.5" />
+                </button>
               </div>
-            )}
-          </section>
+            </div>
+          )}
 
           {/* Owner-only 30-day photo cleanup */}
           {isOwnerOrAdmin && (
-            <section className="bg-white border border-stone-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-3">
+            <section className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-semibold text-stone-900">Proctor photo retention</h3>
-                <p className="text-xs text-stone-500 mt-0.5">
+                <h3 className="text-sm font-semibold text-stone-900 dark:text-slate-100">
+                  Proctor photo retention
+                </h3>
+                <p className="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
                   Delete exam check-in photos older than 30 days to keep database storage lean.
                 </p>
               </div>
@@ -590,7 +1094,7 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
                 type="button"
                 disabled={cleaningPhotos}
                 onClick={() => void handleCleanupOldPhotos()}
-                className="inline-flex items-center gap-2 px-3.5 py-2 border border-stone-300 hover:bg-stone-50 rounded-md text-xs font-medium text-stone-800"
+                className="inline-flex items-center gap-2 px-3.5 py-2 border border-stone-300 dark:border-slate-600 hover:bg-stone-50 dark:hover:bg-slate-800 rounded-md text-xs font-medium text-stone-800 dark:text-slate-200"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 {cleaningPhotos ? 'Cleaning...' : 'Delete exam photos older than 30 days'}
@@ -610,17 +1114,19 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
           reports={reports}
           actorUid={actorUid}
           actorName={actorName}
-          onDataUpdated={() => void loadData()}
+          onDataUpdated={() => void loadMarkingAndMonitor()}
         />
       )}
 
       {/* TAB 3: LIVE MONITOR */}
       {activeTab === 'monitor' && (
-        <div className="bg-white border border-stone-200 rounded-lg overflow-hidden">
-          <div className="p-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2">
+        <div className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 rounded-lg overflow-hidden">
+          <div className="p-4 border-b border-stone-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold text-stone-900">Active Exam Sessions</h2>
-              <p className="text-xs text-stone-500">
+              <h2 className="text-sm font-semibold text-stone-900 dark:text-slate-100">
+                Active Exam Sessions
+              </h2>
+              <p className="text-xs text-stone-500 dark:text-slate-400">
                 Auto-refreshes every 60 seconds while this page is open. Click Refresh anytime.
               </p>
             </div>
@@ -629,12 +1135,14 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
             </span>
           </div>
 
-          {inProgressAttempts.length === 0 ? (
+          {loadingMarking && !markingLoaded ? (
+            <div className="p-8 text-center text-sm text-stone-500">Loading active sessions...</div>
+          ) : inProgressAttempts.length === 0 ? (
             <div className="p-8 text-center text-sm text-stone-500">
               No students are taking an exam right now.
             </div>
           ) : (
-            <div className="divide-y divide-stone-200">
+            <div className="divide-y divide-stone-200 dark:divide-slate-700">
               {inProgressAttempts.map((att) => {
                 const ex = exams.find((e) => e.id === att.examId);
                 const answered = Object.keys(att.answers || {}).length;
@@ -645,15 +1153,15 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
                     className="p-4 flex flex-wrap items-center justify-between gap-4 text-sm"
                   >
                     <div className="space-y-0.5">
-                      <div className="flex items-center gap-2 font-semibold text-stone-900">
+                      <div className="flex items-center gap-2 font-semibold text-stone-900 dark:text-slate-100">
                         <span>{att.studentName}</span>
                         {att.lockedByProctor && (
-                          <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-800">
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-800 dark:text-rose-300">
                             <Lock className="w-3.5 h-3.5" /> Locked
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-stone-500 tabular-nums">
+                      <p className="text-xs text-stone-500 dark:text-slate-400 tabular-nums">
                         {ex?.title || att.examId} · {answered} answered · {att.allowedMinutes} min ·
                         Exits: {att.screenExitCount} ({att.totalAwaySeconds}s) · Switches:{' '}
                         {att.deviceSwitchCount}
@@ -668,7 +1176,7 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
                             setMonitorBusyId(att.id);
                             await teacherUnlockAttempt(att.id);
                             setMonitorBusyId(null);
-                            await loadData();
+                            await loadMarkingAndMonitor();
                           }}
                           className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-xs font-medium"
                         >
@@ -682,9 +1190,9 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
                           setMonitorBusyId(att.id);
                           await teacherAddMinutesToAttempt(att, 10);
                           setMonitorBusyId(null);
-                          await loadData();
+                          await loadMarkingAndMonitor();
                         }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 border border-stone-300 hover:bg-stone-50 rounded text-xs font-medium"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 border border-stone-300 dark:border-slate-600 hover:bg-stone-50 dark:hover:bg-slate-800 rounded text-xs font-medium"
                       >
                         <Clock className="w-3.5 h-3.5" /> +10 min
                       </button>
@@ -695,9 +1203,9 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
                           setMonitorBusyId(att.id);
                           await teacherEndAttempt(att.id);
                           setMonitorBusyId(null);
-                          await loadData();
+                          await loadMarkingAndMonitor();
                         }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 border border-rose-300 text-rose-800 hover:bg-rose-50 rounded text-xs font-medium"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 border border-rose-300 text-rose-800 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded text-xs font-medium"
                       >
                         <StopCircle className="w-3.5 h-3.5" /> End exam
                       </button>
@@ -710,256 +1218,285 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
         </div>
       )}
 
-      {/* ASSIGN EXAM MODAL */}
-      {assigningExam && (
+      {/* "+ NEW EXAM" TEMPLATE PICKER MODAL */}
+      {showNewModal && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white border border-stone-200 rounded-lg max-w-2xl w-full p-6 space-y-5 my-8 max-h-[90vh] overflow-y-auto">
+          <div className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 rounded-lg max-w-2xl w-full p-5 sm:p-6 space-y-5 my-8 max-h-[92vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="text-xs text-stone-500">Assign Exam · Level {assigningExam.levelId}</p>
-                <h2 className="text-lg font-semibold text-stone-900 mt-0.5">
-                  {assigningExam.title}
+                <h2 className="text-lg font-semibold text-stone-900 dark:text-slate-100">
+                  {selectedTemplate
+                    ? isMy
+                      ? 'စာမေးပွဲ အချက်အလက် ဖြည့်ပါ'
+                      : 'Exam details'
+                    : isMy
+                      ? 'စာမေးပွဲ ပုံစံ ရွေးချယ်ပါ'
+                      : 'Choose an exam template'}
                 </h2>
+                <p className="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
+                  {selectedTemplate
+                    ? isMy
+                      ? 'အခြေခံအချက် ၅ ခုသာ ဖြည့်ပြီး မေးခွန်းများ စတင်ထည့်နိုင်ပါသည်။'
+                      : 'Fill in these few details, then start adding questions.'
+                    : isMy
+                      ? 'အဆင်သင့်ပုံစံ တစ်ခု ရွေးပါ။ နောက်မှ အပိုင်းများ ပြင်ဆင်နိုင်ပါသည်။'
+                      : 'Pick a ready-made layout or start blank. You can change parts anytime.'}
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setAssigningExam(null)}
+                onClick={() => setShowNewModal(false)}
                 className="p-1.5 text-stone-500 hover:text-stone-900"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Class selector */}
-            <div className="space-y-2">
-              <label className="block text-xs font-medium text-stone-700">
-                Assign to a class (copies students of level {assigningExam.levelId})
-              </label>
-              <select
-                value={selectedClassId}
-                onChange={(e) => handlePickClass(e.target.value)}
-                className="w-full px-3 py-2 border border-stone-300 rounded text-sm bg-white"
-              >
-                <option value="">-- Choose a class (or pick individual students below) --</option>
-                {matchingClassesForAssign.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({getClassStudentIds(c).length} students)
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Student checklist */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-medium text-stone-700">
-                  Students ({selectedStudentIds.length} selected)
-                </label>
-                {eligibleStudentsForAssign.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSelectedStudentIds(
-                        selectedStudentIds.length === eligibleStudentsForAssign.length
-                          ? []
-                          : eligibleStudentsForAssign.map((s) => s.uid)
-                      )
-                    }
-                    className="text-xs text-rose-800 hover:underline"
-                  >
-                    {selectedStudentIds.length === eligibleStudentsForAssign.length
-                      ? 'Clear all'
-                      : 'Select all eligible'}
-                  </button>
-                )}
-              </div>
-              <div className="border border-stone-200 rounded max-h-40 overflow-y-auto divide-y divide-stone-100">
-                {eligibleStudentsForAssign.length === 0 ? (
-                  <p className="p-3 text-xs text-stone-500">
-                    No active students matched level {assigningExam.levelId}. You can also assign any active student below.
-                  </p>
-                ) : (
-                  eligibleStudentsForAssign.map((s) => {
-                    const checked = selectedStudentIds.includes(s.uid);
-                    const hasPriorAttempt = attempts.some(
-                      (a) => a.examId === assigningExam.id && a.studentId === s.uid
-                    );
-                    const camExc = cameraExcStudentIds.includes(s.uid);
+            {!selectedTemplate ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(
+                  [
+                    'quick_practice',
+                    'unit_progress',
+                    'mid_term_final',
+                    'copy_existing',
+                    'blank',
+                  ] as ExamTemplateId[]
+                ).map((tplId) => {
+                  if (tplId === 'copy_existing') {
+                    const activeCount = exams.filter((e) => e.status !== 'archived').length;
                     return (
-                      <div key={s.uid} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                        <label className="flex items-center gap-2 cursor-pointer">
+                      <button
+                        key={tplId}
+                        type="button"
+                        disabled={activeCount === 0}
+                        onClick={() => handleChooseTemplate('copy_existing')}
+                        className="text-left p-4 border border-stone-200 dark:border-slate-700 hover:border-rose-700 disabled:opacity-40 rounded-lg space-y-1 transition-colors"
+                      >
+                        <div className="text-sm font-semibold text-stone-900 dark:text-slate-100">
+                          {isMy ? 'ရှိပြီးသား စာမေးပွဲတစ်ခု ကူးယူမည်' : 'Copy one of my exams'}
+                        </div>
+                        <p className="text-xs text-stone-500 dark:text-slate-400">
+                          {activeCount > 0
+                            ? `Make a fresh editable copy from ${activeCount} existing exam(s)`
+                            : 'Create your first exam before copying'}
+                        </p>
+                      </button>
+                    );
+                  }
+                  const spec = EXAM_TEMPLATES[tplId];
+                  return (
+                    <button
+                      key={tplId}
+                      type="button"
+                      onClick={() => handleChooseTemplate(tplId)}
+                      className="text-left p-4 border border-stone-200 dark:border-slate-700 hover:border-rose-700 rounded-lg space-y-1 transition-colors"
+                    >
+                      <div className="text-sm font-semibold text-stone-900 dark:text-slate-100">
+                        {isMy ? spec.nameMy : spec.name}
+                      </div>
+                      <p className="text-xs text-stone-500 dark:text-slate-400">
+                        {isMy ? spec.subtitleMy : spec.subtitle}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-4 text-xs">
+                {selectedTemplate === 'copy_existing' && (
+                  <div>
+                    <label className="block font-medium text-stone-700 dark:text-slate-300 mb-1">
+                      Exam to copy
+                    </label>
+                    <select
+                      value={copySourceId}
+                      onChange={(e) => setCopySourceId(e.target.value)}
+                      className="w-full px-3 py-2 border border-stone-300 dark:border-slate-600 rounded-md text-sm bg-white dark:bg-slate-800"
+                    >
+                      {exams
+                        .filter((e) => e.status !== 'archived')
+                        .map((e) => (
+                          <option key={e.id} value={e.id}>
+                            {e.title} (Level {e.levelId})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-medium text-stone-700 dark:text-slate-300 mb-1">
+                    {isMy ? 'စာမေးပွဲ ခေါင်းစဉ်' : 'Title'}
+                  </label>
+                  <input
+                    type="text"
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder="e.g. B1 Units 1–3 Progress Test"
+                    className="w-full px-3 py-2 border border-stone-300 dark:border-slate-600 rounded-md text-sm bg-white dark:bg-slate-800 min-h-[42px]"
+                  />
+                </div>
+
+                {selectedTemplate !== 'copy_existing' && (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-medium text-stone-700 dark:text-slate-300 mb-1">
+                          {isMy ? 'အဆင့် (Level)' : 'Level'}
+                        </label>
+                        <select
+                          value={newLevel}
+                          onChange={(e) => setNewLevel(e.target.value)}
+                          className="w-full px-3 py-2 border border-stone-300 dark:border-slate-600 rounded-md text-sm bg-white dark:bg-slate-800 min-h-[42px]"
+                        >
+                          {(levels.length > 0
+                            ? levels.map((l) => l.code)
+                            : ['A1', 'A2', 'B1', 'B1+', 'B2', 'C1']
+                          ).map((code) => (
+                            <option key={code} value={code}>
+                              {code}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-medium text-stone-700 dark:text-slate-300 mb-1">
+                          {isMy ? 'ပါဝင်သည့် ယူနစ်များ' : 'Units covered'}
+                        </label>
+                        <input
+                          type="text"
+                          value={newUnitsText}
+                          onChange={(e) => setNewUnitsText(e.target.value)}
+                          placeholder="Unit 1, Unit 2, Unit 3"
+                          className="w-full px-3 py-2 border border-stone-300 dark:border-slate-600 rounded-md text-sm bg-white dark:bg-slate-800 min-h-[42px]"
+                        />
+                      </div>
+                    </div>
+
+                    {selectedTemplate === 'mid_term_final' && (
+                      <div className="flex gap-3">
+                        <label className="flex items-center gap-1.5 cursor-pointer font-medium">
                           <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              setSelectedStudentIds((prev) =>
-                                e.target.checked
-                                  ? [...prev, s.uid]
-                                  : prev.filter((id) => id !== s.uid)
-                              );
-                            }}
+                            type="radio"
+                            checked={newMidOrFinal === 'mid_term'}
+                            onChange={() => setNewMidOrFinal('mid_term')}
                             className="accent-rose-800"
                           />
-                          <span className="font-medium text-stone-800">
-                            {s.displayName || s.name || s.email}
-                          </span>
-                          {hasPriorAttempt && (
-                            <span className="text-amber-700">(already attempted — grant +1 attempt if retake)</span>
-                          )}
+                          Mid-Term Exam
                         </label>
-                        {checked && cameraMode !== 'off' && (
-                          <label className="flex items-center gap-1 text-[11px] text-stone-600 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={camExc}
-                              onChange={(e) =>
-                                setCameraExcStudentIds((prev) =>
-                                  e.target.checked
-                                    ? [...prev, s.uid]
-                                    : prev.filter((id) => id !== s.uid)
-                                )
-                              }
-                            />
-                            Camera exception
-                          </label>
-                        )}
+                        <label className="flex items-center gap-1.5 cursor-pointer font-medium">
+                          <input
+                            type="radio"
+                            checked={newMidOrFinal === 'final'}
+                            onChange={() => setNewMidOrFinal('final')}
+                            className="accent-rose-800"
+                          />
+                          Final Exam
+                        </label>
                       </div>
-                    );
-                  })
-                )}
-              </div>
-              {eligibleStudentsForAssign.length === 0 && students.filter((s) => s.role === 'student').length > 0 && (
-                <div className="border border-stone-200 rounded max-h-36 overflow-y-auto divide-y divide-stone-100">
-                  {students
-                    .filter((s) => s.role === 'student' && s.status === 'Active')
-                    .map((s) => (
-                      <label
-                        key={s.uid}
-                        className="px-3 py-2 flex items-center gap-2 text-xs cursor-pointer"
-                      >
+                    )}
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-medium text-stone-700 dark:text-slate-300 mb-1">
+                          {isMy ? 'အချိန် (မိနစ်)' : 'Minutes'}
+                        </label>
                         <input
-                          type="checkbox"
-                          checked={selectedStudentIds.includes(s.uid)}
-                          onChange={(e) =>
-                            setSelectedStudentIds((prev) =>
-                              e.target.checked
-                                ? [...prev, s.uid]
-                                : prev.filter((id) => id !== s.uid)
-                            )
-                          }
-                          className="accent-rose-800"
+                          type="number"
+                          min={5}
+                          max={300}
+                          value={newMinutes}
+                          onChange={(e) => setNewMinutes(Number(e.target.value) || 60)}
+                          className="w-full px-3 py-2 border border-stone-300 dark:border-slate-600 rounded-md text-sm bg-white dark:bg-slate-800 tabular-nums"
                         />
-                        <span>{s.displayName || s.name || s.email}</span>
-                      </label>
-                    ))}
+                      </div>
+                      <div>
+                        <label className="block font-medium text-stone-700 dark:text-slate-300 mb-1">
+                          {isMy ? 'အောင်မှတ် (%)' : 'Pass mark (%)'}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={newPassMark}
+                          onChange={(e) => setNewPassMark(Number(e.target.value) || 60)}
+                          className="w-full px-3 py-2 border border-stone-300 dark:border-slate-600 rounded-md text-sm bg-white dark:bg-slate-800 tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div className="flex items-center justify-between pt-3 border-t border-stone-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTemplate(null)}
+                    className="text-xs text-stone-600 hover:underline"
+                  >
+                    ← Choose another template
+                  </button>
+                  <button
+                    type="button"
+                    disabled={creatingExam}
+                    onClick={() => void handleCreateFromWizard()}
+                    className="px-5 py-2 bg-rose-800 hover:bg-rose-900 disabled:opacity-50 text-white rounded-md text-sm font-medium min-h-[42px]"
+                  >
+                    {creatingExam ? 'Creating...' : 'Create exam'}
+                  </button>
                 </div>
-              )}
-            </div>
-
-            {/* Timing & Proctor settings */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <div>
-                <label className="block font-medium text-stone-700 mb-1">Opens at</label>
-                <input
-                  type="datetime-local"
-                  value={opensAtLocal}
-                  onChange={(e) => setOpensAtLocal(e.target.value)}
-                  className="w-full px-3 py-2 border border-stone-300 rounded text-sm"
-                />
               </div>
-              <div>
-                <label className="block font-medium text-stone-700 mb-1">Closes at</label>
-                <input
-                  type="datetime-local"
-                  value={closesAtLocal}
-                  onChange={(e) => setClosesAtLocal(e.target.value)}
-                  className="w-full px-3 py-2 border border-stone-300 rounded text-sm"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-stone-700 mb-1">Duration (minutes)</label>
-                <input
-                  type="number"
-                  min={5}
-                  max={300}
-                  value={durationMinutes}
-                  onChange={(e) => setDurationMinutes(Number(e.target.value) || 60)}
-                  className="w-full px-3 py-2 border border-stone-300 rounded text-sm tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-stone-700 mb-1">Attempts allowed</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={5}
-                  value={attemptsAllowed}
-                  onChange={(e) => setAttemptsAllowed(Number(e.target.value) || 1)}
-                  className="w-full px-3 py-2 border border-stone-300 rounded text-sm tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-stone-700 mb-1">Proctor level</label>
-                <select
-                  value={proctorLevel}
-                  onChange={(e) => setProctorLevel(e.target.value as ExamProctorLevel)}
-                  className="w-full px-3 py-2 border border-stone-300 rounded text-sm bg-white"
-                >
-                  <option value="standard">Standard (warnings + log)</option>
-                  <option value="strict">Strict (locks on 3rd exit)</option>
-                  <option value="live_supervised">Live supervised</option>
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-stone-700 mb-1">Camera mode</label>
-                <select
-                  value={cameraMode}
-                  onChange={(e) => setCameraMode(e.target.value as ExamCameraMode)}
-                  className="w-full px-3 py-2 border border-stone-300 rounded text-sm bg-white"
-                >
-                  <option value="off">Off</option>
-                  <option value="optional">Optional</option>
-                  <option value="required">Required (with consent & check)</option>
-                </select>
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2 text-xs text-stone-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showAnswersAfterReturn}
-                onChange={(e) => setShowAnswersAfterReturn(e.target.checked)}
-                className="accent-rose-800"
-              />
-              Show correct answers and explanations after teacher returns the exam
-            </label>
-
-            {cameraExcStudentIds.length > 0 && (
-              <p className="text-xs text-stone-500 flex items-center gap-1.5">
-                <Shield className="w-3.5 h-3.5 shrink-0" />
-                Camera exceptions save only a boolean on the assignment so classmates cannot see private reasons.
-              </p>
             )}
-
-            <div className="flex justify-end gap-2.5 pt-2 border-t border-stone-200">
-              <button
-                type="button"
-                onClick={() => setAssigningExam(null)}
-                className="px-4 py-2 border border-stone-300 rounded-md text-sm font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={savingAssignment || selectedStudentIds.length === 0}
-                onClick={() => void handleCreateAssignment()}
-                className="px-5 py-2 bg-rose-800 hover:bg-rose-900 disabled:opacity-50 text-white rounded-md text-sm font-medium"
-              >
-                {savingAssignment ? 'Assigning...' : 'Assign exam'}
-              </button>
-            </div>
           </div>
         </div>
+      )}
+
+      {/* IMPORT MODAL (from Home) */}
+      {showImportModal && (
+        <ExamImportModal
+          levels={levels}
+          actorUid={actorUid}
+          targetDraft={null}
+          onImportAsNewExam={handleImportAsNewExam}
+          onClose={() => setShowImportModal(false)}
+        />
+      )}
+
+      {/* PREVIEW MODAL (from Card More menu) */}
+      {previewDraft && (
+        <ExamPreviewModal
+          draft={previewDraft}
+          onEditQuestion={(qId) => {
+            const targetId = previewDraft.id;
+            setPreviewDraft(null);
+            void handleOpenEditor(targetId, qId);
+          }}
+          onClose={() => setPreviewDraft(null)}
+        />
+      )}
+
+      {/* ASSIGN / SEE PROGRESS MODAL */}
+      {assignModalState && (
+        <ExamAssignManagerModal
+          mode={assignModalState.mode}
+          exam={assignModalState.exam}
+          assignment={assignModalState.assignment}
+          attempts={attempts}
+          results={results}
+          classes={classes}
+          enrollments={enrollments}
+          students={students}
+          levels={levels}
+          actorUid={actorUid}
+          isOwnerOrAdmin={isOwnerOrAdmin}
+          examPortalMode={examPortalMode}
+          onSaved={async (msg) => {
+            setNotice(msg);
+            await loadHome();
+            await loadMarkingAndMonitor();
+          }}
+          onClose={() => setAssignModalState(null)}
+        />
       )}
     </div>
   );
