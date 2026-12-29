@@ -221,6 +221,26 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
     setSaveMessage(null);
   }, []);
 
+  const handleLivePreview = useCallback(
+    (item: ExamStudentItem, keyEntry: ExamQuestionKeyEntry) => {
+      setLiveFormPreview({ item, keyEntry });
+    },
+    []
+  );
+
+  const handleChangeEssayTopics = useCallback(
+    (topics: ExamStudioDraft['essayTopics']) => {
+      updateDraft((prev) => ({ ...prev, essayTopics: topics }));
+    },
+    [updateDraft]
+  );
+
+  const handleCancelQuestionForm = useCallback(() => {
+    setEditingMode('none');
+    setLiveFormPreview(null);
+    setPhoneStep('questions');
+  }, []);
+
   const failedAudioIds = useMemo(() => {
     const set = new Set<string>();
     Object.entries(audioTestStatus).forEach(([id, st]) => {
@@ -1566,16 +1586,10 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
                   passages={draft.passages}
                   audioAssets={draft.audioAssets}
                   essayTopics={draft.essayTopics}
-                  onChangeEssayTopics={(topics) =>
-                    updateDraft((prev) => ({ ...prev, essayTopics: topics }))
-                  }
-                  onLivePreview={(item, keyEntry) => setLiveFormPreview({ item, keyEntry })}
+                  onChangeEssayTopics={handleChangeEssayTopics}
+                  onLivePreview={handleLivePreview}
                   onSave={handleSaveQuestion}
-                  onCancel={() => {
-                    setEditingMode('none');
-                    setLiveFormPreview(null);
-                    setPhoneStep('questions');
-                  }}
+                  onCancel={handleCancelQuestionForm}
                 />
               ) : (
                 <>

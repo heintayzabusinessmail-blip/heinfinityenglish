@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link2, Plus, Scissors, Trash2 } from 'lucide-react';
 import type {
@@ -190,7 +190,7 @@ export const ExamQuestionForm: React.FC<ExamQuestionFormProps> = ({
     }
     return 'true';
   });
-  const tfOptionIds = useMemo(() => {
+  const [tfOptionIds] = useState(() => {
     if (initialItem?.type === 'true_false_ng' && initialItem.options?.length === 3) {
       return {
         true: initialItem.options[0].id,
@@ -203,7 +203,7 @@ export const ExamQuestionForm: React.FC<ExamQuestionFormProps> = ({
       false: makeOpaqueToken('tf'),
       not_given: makeOpaqueToken('tf'),
     };
-  }, [initialItem]);
+  });
 
   // 3. Matching
   const [matchPairs, setMatchPairs] = useState<
@@ -511,9 +511,12 @@ export const ExamQuestionForm: React.FC<ExamQuestionFormProps> = ({
     initialKey?.bankQuestionId,
   ]);
 
+  const onLivePreviewRef = useRef(onLivePreview);
+  onLivePreviewRef.current = onLivePreview;
+
   useEffect(() => {
-    onLivePreview(built.item, built.keyEntry);
-  }, [built, onLivePreview]);
+    onLivePreviewRef.current(built.item, built.keyEntry);
+  }, [built]);
 
   // Helpers for Word Order sentence splitting & join/split cards
   const handleSplitWordSentence = (raw: string) => {
