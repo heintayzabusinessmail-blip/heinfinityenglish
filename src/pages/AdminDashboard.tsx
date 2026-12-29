@@ -354,6 +354,7 @@ import { WebsiteCoursesWorkspace } from '../components/WebsiteCoursesWorkspace';
 import { DEFAULT_WEBSITE_COURSES, isLegacySeededWebsiteCourse } from '../utils/websiteCourses';
 import { StudentPracticeLevelsCard } from '../components/StudentPracticeLevelsCard';
 import { OwnerErrorLogsWorkspace } from '../components/OwnerErrorLogsWorkspace';
+import { StaffExamsWorkspace } from '../components/exam/StaffExamsWorkspace';
 
 type AdminTab =
   | 'guide'
@@ -369,6 +370,7 @@ type AdminTab =
   | 'enrollments'
   | 'lessons'
   | 'homework'
+  | 'exams'
   | 'assessment'
   | 'finance'
   | 'manual'
@@ -4295,6 +4297,13 @@ export const AdminDashboard: React.FC = () => {
           onClick: () => selectAdminTab('homework'),
         },
         {
+          id: 'exams',
+          label: t('nav.exams', 'Exams'),
+          icon: <ClipboardCheck className="w-[18px] h-[18px]" />,
+          active: activeTab === 'exams',
+          onClick: () => selectAdminTab('exams'),
+        },
+        {
           id: 'marking',
           label: t('nav.marking'),
           icon: <Inbox className="w-[18px] h-[18px]" />,
@@ -4584,6 +4593,11 @@ export const AdminDashboard: React.FC = () => {
         return {
           title: t('nav.homework', 'Homework'),
           summary: t('homework.staffHeaderSummary', 'Set class homework, remind students, and return marked feedback.'),
+        };
+      case 'exams':
+        return {
+          title: t('nav.exams', 'Exams'),
+          summary: t('nav.examStaffSub', 'Assign timed exams, monitor live sessions, and mark papers.'),
         };
       case 'assessment':
         return {
@@ -8076,6 +8090,19 @@ export const AdminDashboard: React.FC = () => {
           </div>
         )}
 
+        {/* EXAM PORTAL */}
+        {activeTab === 'exams' && effectiveProfile && (
+          <StaffExamsWorkspace
+            actorUid={actor.uid}
+            actorName={effectiveProfile.displayName || 'Owner'}
+            isOwnerOrAdmin={true}
+            classes={classes}
+            enrollments={enrollments}
+            students={studentsList}
+            levels={levels}
+          />
+        )}
+
         {/* DEDICATED HOMEWORK WORKSPACE (/admin/homework) — All classes for Owner/Admin */}
         {activeTab === 'homework' && effectiveProfile && (
           <StaffHomeworkWorkspace
@@ -8700,6 +8727,7 @@ export const AdminDashboard: React.FC = () => {
             }
             onToast={showToast}
             auditLog={auditLog}
+            students={studentsList}
           />
         )}
 

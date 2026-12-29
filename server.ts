@@ -145,6 +145,12 @@ async function startServer() {
     res.json({ ok: true, service: 'heinfinity-hq' });
   });
 
+  app.get('/api/exam/time', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const nowMs = Date.now();
+    res.json({ ok: true, nowMs, iso: new Date(nowMs).toISOString() });
+  });
+
   /**
    * Part 7: Server-side practice grader for B2 Question Bank items.
    * Answer keys and teacher explanations stay on the server and are returned ONLY

@@ -1,0 +1,879 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Camera,
+  Check,
+  CheckCircle2,
+  Eye,
+  Save,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  XCircle,
+} from 'lucide-react';
+import type {
+  ExamAssignmentDoc,
+  ExamAttemptDoc,
+  ExamContentChunkDoc,
+  ExamDoc,
+  ExamEssayRubricScores,
+  ExamFinalDecision,
+  ExamKeyDoc,
+  ExamProctorPhotoDoc,
+  ExamProctorReportDoc,
+  ExamResultDoc,
+  ExamStudentItem,
+} from '../../types/exam';
+import {
+  buildProctorSummaryFromAttempt,
+  computeClassEssaySimilarity,
+  countEssayWords,
+  gradeExamAttempt,
+  sumEssayRubric,
+} from '../../utils/examGrading';
+import {
+  loadExamContentAndKeyForStaff,
+  loadProctorPhotosForAttempt,
+  saveOrReturnExamMarking,
+  timestampToMs,
+} from '../../services/examService';
+
+interface ExamMarkingWorkspaceProps {
+  exams: ExamDoc[];
+  assignments: ExamAssignmentDoc[];
+  attempts: ExamAttemptDoc[];
+  results: ExamResultDoc[];
+  reports: ExamProctorReportDoc[];
+  actorUid: string;
+  actorName: string;
+  onDataUpdated: () => void;
+}
+
+const EMPTY_RUBRIC: ExamEssayRubricScores = {
+  taskAndContent: null,
+  organisation: null,
+  grammarAndAccuracy: null,
+  vocabularyAndTone: null,
+};
+
+export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
+  exams,
+  assignments,
+  attempts,
+  results,
+  reports,
+  actorUid,
+  actorName,
+  onDataUpdated,
+}) => {
+  const [queueTab, setQueueTab] = useState<'to_mark' | 'draft' | 'returned'>('to_mark');
+  const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(null);
+
+  // Loaded exam content & authoritative key for selected attempt
+  const [loadingPaper, setLoadingPaper] = useState(false);
+  const [paperError, setPaperError] = useState<string | null>(null);
+  const [loadedChunks, setLoadedChunks] = useState<ExamContentChunkDoc[]>([]);
+  const [loadedItems, setLoadedItems] = useState<ExamStudentItem[]>([]);
+  const [loadedKey, setLoadedKey] = useState<ExamKeyDoc | null>(null);
+
+  // Marking form state
+  const [essayRubric, setEssayRubric] = useState<ExamEssayRubricScores>(EMPTY_RUBRIC);
+  const [essayFeedback, setEssayFeedback] = useState('');
+  const [fillBlankOverrides, setFillBlankOverrides] = useState<
+    Record<string, { accepted: boolean; note?: string }>
+  >({});
+  const [finalDecision, setFinalDecision] = useState<ExamFinalDecision>('pending');
+  const [finalDecisionReason, setFinalDecisionReason] = useState('');
+  const [speakingQuestions, setSpeakingQuestions] = useState<string[]>(['', '', '']);
+  const [speakingNotes, setSpeakingNotes] = useState('');
+  const [privateNotes, setPrivateNotes] = useState('');
+
+  // On-demand proctor photos
+  const [photos, setPhotos] = useState<ExamProctorPhotoDoc[] | null>(null);
+  const [loadingPhotos, setLoadingPhotos] = useState(false);
+
+  // Saving state
+  const [saving, setSaving] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const resultByAttemptId = useMemo(() => {
+    const map = new Map<string, ExamResultDoc>();
+    results.forEach((r) => map.set(r.attemptId, r));
+    return map;
+  }, [results]);
+
+  const reportByAttemptId = useMemo(() => {
+    const map = new Map<string, ExamProctorReportDoc>();
+    reports.forEach((r) => map.set(r.attemptId, r));
+    return map;
+  }, [reports]);
+
+  const submittedAttempts = useMemo(
+    () =>
+      attempts
+        .filter((a) => a.status === 'submitted')
+        .sort((a, b) => timestampToMs(b.submittedAt) - timestampToMs(a.submittedAt)),
+    [attempts]
+  );
+
+  const grouped = useMemo(() => {
+    const toMark: ExamAttemptDoc[] = [];
+    const draft: ExamAttemptDoc[] = [];
+    const returned: ExamAttemptDoc[] = [];
+    submittedAttempts.forEach((att) => {
+      const res = resultByAttemptId.get(att.id);
+      if (!res || res.markingStatus === 'to_mark') toMark.push(att);
+      else if (res.markingStatus === 'draft') draft.push(att);
+      else returned.push(att);
+    });
+    return { to_mark: toMark, draft, returned };
+  }, [submittedAttempts, resultByAttemptId]);
+
+  const visibleList = grouped[queueTab];
+
+  const selectedAttempt = useMemo(
+    () => submittedAttempts.find((a) => a.id === selectedAttemptId) || null,
+    [submittedAttempts, selectedAttemptId]
+  );
+  const selectedExam = useMemo(
+    () => (selectedAttempt ? exams.find((e) => e.id === selectedAttempt.examId) || null : null),
+    [exams, selectedAttempt]
+  );
+  const selectedAssignment = useMemo(
+    () =>
+      selectedAttempt
+        ? assignments.find((a) => a.id === selectedAttempt.assignmentId) || null
+        : null,
+    [assignments, selectedAttempt]
+  );
+  const existingResult = selectedAttempt ? resultByAttemptId.get(selectedAttempt.id) || null : null;
+  const existingReport = selectedAttempt ? reportByAttemptId.get(selectedAttempt.id) || null : null;
+
+  // Load content & key whenever teacher picks an attempt
+  useEffect(() => {
+    if (!selectedAttempt) {
+      setLoadedChunks([]);
+      setLoadedItems([]);
+      setLoadedKey(null);
+      setPhotos(null);
+      return;
+    }
+
+    let active = true;
+    setLoadingPaper(true);
+    setPaperError(null);
+    setStatusMessage(null);
+    setPhotos(null);
+
+    const res = resultByAttemptId.get(selectedAttempt.id);
+    const rep = reportByAttemptId.get(selectedAttempt.id);
+
+    setEssayRubric(res?.essayRubric ? { ...res.essayRubric } : { ...EMPTY_RUBRIC });
+    setEssayFeedback(res?.essayFeedback || '');
+    setFillBlankOverrides(res?.fillBlankOverrides ? { ...res.fillBlankOverrides } : {});
+    setFinalDecision(res?.finalDecision || rep?.decision || 'pending');
+    setFinalDecisionReason(res?.finalDecisionReason || rep?.decisionReason || '');
+    setSpeakingNotes(rep?.speakingCheckNotes || '');
+    setPrivateNotes(rep?.privateTeacherNotes || '');
+
+    loadExamContentAndKeyForStaff(selectedAttempt.examId)
+      .then((data) => {
+        if (!active) return;
+        setLoadedChunks(data.chunks);
+        setLoadedItems(data.items);
+        setLoadedKey(data.keyDoc);
+
+        const defaultSummary = buildProctorSummaryFromAttempt(selectedAttempt, []);
+        setSpeakingQuestions(
+          rep?.speakingCheckQuestions && rep.speakingCheckQuestions.length > 0
+            ? [...rep.speakingCheckQuestions]
+            : defaultSummary.speakingCheckQuestions
+        );
+      })
+      .catch((err) => {
+        if (active) {
+          setPaperError(err instanceof Error ? err.message : 'Could not load exam answer key.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingPaper(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedAttempt, resultByAttemptId, reportByAttemptId]);
+
+  const essayItem = useMemo(() => loadedItems.find((i) => i.type === 'essay'), [loadedItems]);
+  const essayTopics = useMemo(
+    () => loadedChunks.flatMap((c) => c.essayTopics || []),
+    [loadedChunks]
+  );
+
+  const similarityMatches = useMemo(() => {
+    if (!selectedAttempt || !essayItem) return [];
+    const text =
+      typeof selectedAttempt.answers?.[essayItem.id] === 'string'
+        ? (selectedAttempt.answers[essayItem.id] as string)
+        : '';
+    return computeClassEssaySimilarity(
+      selectedAttempt.id,
+      text,
+      submittedAttempts
+        .filter((a) => a.examId === selectedAttempt.examId && a.id !== selectedAttempt.id)
+        .map((a) => ({
+          attemptId: a.id,
+          studentName: a.studentName,
+          essay: typeof a.answers?.[essayItem.id] === 'string' ? (a.answers[essayItem.id] as string) : '',
+        }))
+    );
+  }, [selectedAttempt, essayItem, submittedAttempts]);
+
+  const proctorSummary = useMemo(
+    () =>
+      selectedAttempt
+        ? buildProctorSummaryFromAttempt(selectedAttempt, similarityMatches)
+        : null,
+    [selectedAttempt, similarityMatches]
+  );
+
+  const liveGraded = useMemo(() => {
+    if (!selectedAttempt || !selectedExam || !selectedAssignment || !loadedKey || loadedItems.length === 0) {
+      return null;
+    }
+    return gradeExamAttempt({
+      items: loadedItems,
+      blueprint: selectedExam.blueprint,
+      keyDoc: loadedKey,
+      attempt: selectedAttempt,
+      essayRubric,
+      fillBlankOverrides,
+      passMarkPct: selectedAssignment.passMarkPct,
+      showAnswersAfterReturn: true, // Staff preview always shows correct answer
+    });
+  }, [selectedAttempt, selectedExam, selectedAssignment, loadedKey, loadedItems, essayRubric, fillBlankOverrides]);
+
+  const handleLoadPhotos = async () => {
+    if (!selectedAttempt) return;
+    setLoadingPhotos(true);
+    try {
+      const list = await loadProctorPhotosForAttempt(selectedAttempt.id);
+      setPhotos(list);
+    } catch {
+      setPhotos([]);
+    } finally {
+      setLoadingPhotos(false);
+    }
+  };
+
+  const handleSave = async (returnToStudent: boolean) => {
+    if (!selectedAttempt || !selectedExam || !selectedAssignment || !loadedKey) return;
+    setStatusMessage(null);
+
+    if (returnToStudent) {
+      const rubricCheck = sumEssayRubric(essayRubric);
+      if (essayItem && !rubricCheck.isComplete) {
+        setStatusMessage('Please fill in all 4 essay rubric scores before returning to the student.');
+        return;
+      }
+      if (
+        proctorSummary &&
+        proctorSummary.flagLevel !== 'clear' &&
+        finalDecision === 'pending'
+      ) {
+        setStatusMessage(
+          'This submission has a Check or Serious check note. Please choose a final decision before returning.'
+        );
+        return;
+      }
+    }
+
+    setSaving(true);
+    try {
+      await saveOrReturnExamMarking({
+        exam: selectedExam,
+        assignment: selectedAssignment,
+        attempt: selectedAttempt,
+        items: loadedItems,
+        keyDoc: loadedKey,
+        classAttempts: submittedAttempts,
+        essayRubric,
+        essayFeedback,
+        fillBlankOverrides,
+        finalDecision,
+        finalDecisionReason,
+        speakingCheckQuestions: speakingQuestions.filter((q) => q.trim().length > 0),
+        speakingCheckNotes: speakingNotes,
+        privateTeacherNotes: privateNotes,
+        returnToStudent,
+        actorUid,
+        actorName,
+        existingResult,
+        existingReport,
+      });
+      setStatusMessage(
+        returnToStudent
+          ? 'Marked exam returned to student.'
+          : 'Draft marking saved.'
+      );
+      onDataUpdated();
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : 'Could not save marking.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateRubricField = (field: keyof ExamEssayRubricScores, raw: string, max: number) => {
+    if (raw === '') {
+      setEssayRubric((prev) => ({ ...prev, [field]: null }));
+      return;
+    }
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return;
+    setEssayRubric((prev) => ({ ...prev, [field]: Math.max(0, Math.min(max, n)) }));
+  };
+
+  const flagStyle = (level: 'clear' | 'check' | 'serious_check') =>
+    level === 'serious_check'
+      ? 'border-rose-300 bg-rose-50 text-rose-900'
+      : level === 'check'
+        ? 'border-amber-300 bg-amber-50 text-amber-950'
+        : 'border-emerald-300 bg-emerald-50 text-emerald-900';
+
+  const flagLabel = (level: 'clear' | 'check' | 'serious_check') =>
+    level === 'serious_check' ? 'Serious check' : level === 'check' ? 'Check' : 'Clear';
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* Left Queue Column */}
+      <div className="lg:col-span-4 bg-white border border-stone-200 rounded-lg overflow-hidden">
+        <div className="grid grid-cols-3 border-b border-stone-200 text-xs font-medium">
+          {(
+            [
+              { id: 'to_mark', label: `To mark (${grouped.to_mark.length})` },
+              { id: 'draft', label: `Draft (${grouped.draft.length})` },
+              { id: 'returned', label: `Returned (${grouped.returned.length})` },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setQueueTab(t.id)}
+              className={`py-3 px-2 text-center border-b-2 transition-colors ${
+                queueTab === t.id
+                  ? 'border-rose-800 text-rose-900 font-semibold bg-stone-50'
+                  : 'border-transparent text-stone-600 hover:bg-stone-50'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="divide-y divide-stone-200 max-h-[680px] overflow-y-auto">
+          {visibleList.length === 0 ? (
+            <div className="p-6 text-center text-sm text-stone-500">
+              No exam papers in this folder.
+            </div>
+          ) : (
+            visibleList.map((att) => {
+              const ex = exams.find((e) => e.id === att.examId);
+              const res = resultByAttemptId.get(att.id);
+              const summary = buildProctorSummaryFromAttempt(att, []);
+              const isSelected = selectedAttemptId === att.id;
+              return (
+                <button
+                  key={att.id}
+                  type="button"
+                  onClick={() => setSelectedAttemptId(att.id)}
+                  className={`w-full text-left p-4 transition-colors ${
+                    isSelected ? 'bg-rose-50/70' : 'hover:bg-stone-50'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-stone-900 truncate">
+                        {att.studentName}
+                      </p>
+                      <p className="text-xs text-stone-500 truncate mt-0.5">
+                        {ex?.title || att.examId} · Attempt #{att.attemptNo}
+                      </p>
+                    </div>
+                    <span
+                      className={`text-[11px] font-medium px-2 py-0.5 border rounded shrink-0 ${flagStyle(
+                        summary.flagLevel
+                      )}`}
+                    >
+                      {flagLabel(summary.flagLevel)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-stone-500 mt-2 tabular-nums">
+                    <span>
+                      {att.submittedAt
+                        ? new Date(timestampToMs(att.submittedAt)).toLocaleDateString()
+                        : 'Submitted'}
+                    </span>
+                    {res && (
+                      <span className="font-medium text-stone-800">
+                        {res.totalScore}/{res.maxScore} ({res.scorePct}%)
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* Right Marking & Proctor Detail */}
+      <div className="lg:col-span-8 space-y-5">
+        {!selectedAttempt ? (
+          <div className="bg-white border border-stone-200 rounded-lg p-10 text-center text-sm text-stone-500">
+            Select a submitted exam paper on the left to review Parts 1–7, mark the Essay, and inspect the Teacher Proctor Report.
+          </div>
+        ) : loadingPaper ? (
+          <div className="bg-white border border-stone-200 rounded-lg p-10 text-center text-sm text-stone-500">
+            Loading exam questions and answer key...
+          </div>
+        ) : paperError || !liveGraded || !selectedExam || !selectedAssignment ? (
+          <div className="bg-white border border-rose-200 rounded-lg p-6 text-sm text-rose-800">
+            {paperError || 'Exam metadata or answer key could not be loaded for this attempt.'}
+          </div>
+        ) : (
+          <>
+            {/* Paper Header & Score Summary */}
+            <div className="bg-white border border-stone-200 rounded-lg p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs text-stone-500">
+                    {selectedExam.title} · Level {selectedExam.levelId} · Receipt{' '}
+                    {selectedAttempt.receiptCode || '-'}
+                  </p>
+                  <h2 className="text-lg font-semibold text-stone-900 mt-0.5">
+                    {selectedAttempt.studentName}
+                  </h2>
+                </div>
+                <div className="text-right tabular-nums">
+                  <div className="text-2xl font-semibold text-stone-900">
+                    {liveGraded.totalScore} / {liveGraded.maxScore} ({liveGraded.scorePct}%)
+                  </div>
+                  <p className="text-xs text-stone-500">
+                    Parts 1–7: {liveGraded.autoScore}/{liveGraded.autoMaxScore} · Essay:{' '}
+                    {liveGraded.essayScore}/{liveGraded.essayMaxScore}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-3 border-t border-stone-200 text-xs">
+                {liveGraded.partScores.map((p) => (
+                  <div key={p.partNumber} className="p-2.5 bg-stone-50 border border-stone-200 rounded">
+                    <p className="text-stone-500 truncate">
+                      P{p.partNumber} · {p.partCode}
+                    </p>
+                    <p className="font-semibold text-stone-900 tabular-nums mt-0.5">
+                      {p.earned} / {p.max}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Part 8: Essay Marking */}
+            {essayItem && (
+              <div className="bg-white border border-stone-200 rounded-lg p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-base font-semibold text-stone-900">
+                    Part 8 · Essay Marking (10 points)
+                  </h3>
+                  <span className="text-xs text-stone-500 tabular-nums">
+                    {countEssayWords(selectedAttempt.answers?.[essayItem.id])} words
+                  </span>
+                </div>
+
+                {essayTopics[selectedAttempt.assignedEssayTopicIndex] && (
+                  <div className="p-3 bg-stone-50 border border-stone-200 rounded text-xs text-stone-700">
+                    <span className="font-semibold">Topic: </span>
+                    {essayTopics[selectedAttempt.assignedEssayTopicIndex].title} —{' '}
+                    {essayTopics[selectedAttempt.assignedEssayTopicIndex].prompt}
+                  </div>
+                )}
+
+                <div className="p-4 border border-stone-200 rounded bg-stone-50/50 text-sm text-stone-900 whitespace-pre-wrap leading-relaxed max-h-72 overflow-y-auto">
+                  {typeof selectedAttempt.answers?.[essayItem.id] === 'string' &&
+                  (selectedAttempt.answers[essayItem.id] as string).trim()
+                    ? (selectedAttempt.answers[essayItem.id] as string)
+                    : '(No essay written)'}
+                </div>
+
+                {/* Empty 4-part rubric */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-stone-700 mb-1">
+                      Task & Content (0–3)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3}
+                      step={0.5}
+                      value={essayRubric.taskAndContent ?? ''}
+                      onChange={(e) => updateRubricField('taskAndContent', e.target.value, 3)}
+                      className="w-full px-3 py-2 border border-stone-300 rounded text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-stone-700 mb-1">
+                      Organisation (0–2)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={2}
+                      step={0.5}
+                      value={essayRubric.organisation ?? ''}
+                      onChange={(e) => updateRubricField('organisation', e.target.value, 2)}
+                      className="w-full px-3 py-2 border border-stone-300 rounded text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-stone-700 mb-1">
+                      Grammar & Accuracy (0–3)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3}
+                      step={0.5}
+                      value={essayRubric.grammarAndAccuracy ?? ''}
+                      onChange={(e) => updateRubricField('grammarAndAccuracy', e.target.value, 3)}
+                      className="w-full px-3 py-2 border border-stone-300 rounded text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-stone-700 mb-1">
+                      Vocabulary & Tone (0–2)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={2}
+                      step={0.5}
+                      value={essayRubric.vocabularyAndTone ?? ''}
+                      onChange={(e) => updateRubricField('vocabularyAndTone', e.target.value, 2)}
+                      className="w-full px-3 py-2 border border-stone-300 rounded text-sm tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-stone-700 mb-1">
+                    Written feedback for student
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={essayFeedback}
+                    onChange={(e) => setEssayFeedback(e.target.value)}
+                    placeholder="Share strengths and 1–2 concrete tips for next time..."
+                    className="w-full p-3 border border-stone-300 rounded text-sm"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Parts 1-7 Auto-marked Review + Fill-blank Overrides */}
+            <div className="bg-white border border-stone-200 rounded-lg p-5 space-y-3">
+              <h3 className="text-base font-semibold text-stone-900">
+                Parts 1–7 · Auto-marked Items ({liveGraded.autoScore} / {liveGraded.autoMaxScore})
+              </h3>
+              <div className="divide-y divide-stone-200 max-h-80 overflow-y-auto">
+                {liveGraded.questionOutcomes
+                  .filter((q) => q.type !== 'essay')
+                  .map((q, idx) => (
+                    <div
+                      key={q.questionId}
+                      className="py-2.5 flex flex-wrap items-start justify-between gap-2 text-xs"
+                    >
+                      <div className="space-y-0.5 min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 font-medium text-stone-900">
+                          {q.correct ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                          )}
+                          <span>
+                            Q{idx + 1} · Part {q.partNumber} ({q.partCode}) · {q.type.replace(/_/g, ' ')}
+                          </span>
+                        </div>
+                        <p className="text-stone-600">Student: {q.studentDisplay}</p>
+                        {q.correctDisplay && (
+                          <p className="text-stone-800">Key: {q.correctDisplay}</p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="tabular-nums font-semibold">
+                          {q.earned}/{q.max}
+                        </span>
+                        {q.type === 'fill_blank' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFillBlankOverrides((prev) => ({
+                                ...prev,
+                                [q.questionId]: { accepted: !q.correct },
+                              }))
+                            }
+                            className="px-2.5 py-1 border border-stone-300 hover:bg-stone-50 rounded text-[11px] font-medium"
+                          >
+                            {q.correct ? 'Mark wrong' : 'Accept answer'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+
+            {/* Staff-only Teacher Proctor Report */}
+            {proctorSummary && (
+              <div className="bg-white border border-stone-200 rounded-lg p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {proctorSummary.flagLevel === 'clear' ? (
+                      <ShieldCheck className="w-5 h-5 text-emerald-700" />
+                    ) : (
+                      <ShieldAlert className="w-5 h-5 text-amber-700" />
+                    )}
+                    <h3 className="text-base font-semibold text-stone-900">
+                      Teacher Proctor Report (Staff only)
+                    </h3>
+                  </div>
+                  <span
+                    className={`text-xs font-semibold px-2.5 py-1 border rounded ${flagStyle(
+                      proctorSummary.flagLevel
+                    )}`}
+                  >
+                    {flagLabel(proctorSummary.flagLevel)}
+                  </span>
+                </div>
+
+                {/* Neutral factual reasons */}
+                <ul className="list-disc pl-5 text-sm text-stone-800 space-y-1">
+                  {proctorSummary.reasons.map((r, i) => (
+                    <li key={i}>{r}</li>
+                  ))}
+                </ul>
+
+                {/* Quick metrics */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs pt-2 border-t border-stone-200 tabular-nums">
+                  <div>
+                    <p className="text-stone-500">Screen exits</p>
+                    <p className="font-semibold text-stone-900 mt-0.5">
+                      {selectedAttempt.screenExitCount} ({selectedAttempt.totalAwaySeconds}s)
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-stone-500">Device switches</p>
+                    <p className="font-semibold text-stone-900 mt-0.5">
+                      {selectedAttempt.deviceSwitchCount}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-stone-500">Camera mode</p>
+                    <p className="font-semibold text-stone-900 mt-0.5">
+                      {selectedAttempt.cameraMode} ({selectedAttempt.photoCount} photos)
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-stone-500">Late reconnect</p>
+                    <p className="font-semibold text-stone-900 mt-0.5">
+                      {selectedAttempt.submittedOfflineLate ? 'Yes (check)' : 'No'}
+                    </p>
+                  </div>
+                </div>
+
+                {selectedAttempt.studentExplanation && (
+                  <div className="p-3 bg-stone-50 border border-stone-200 rounded text-sm">
+                    <p className="text-xs font-semibold text-stone-600">Student note:</p>
+                    <p className="text-stone-800 mt-1">{selectedAttempt.studentExplanation}</p>
+                  </div>
+                )}
+
+                {/* Essay writing log summary */}
+                {selectedAttempt.essayWritingLog && selectedAttempt.essayWritingLog.length > 0 && (
+                  <div className="text-xs space-y-1.5">
+                    <p className="font-semibold text-stone-700">Essay writing log (per minute)</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedAttempt.essayWritingLog.slice(-15).map((entry) => (
+                        <span
+                          key={entry.id}
+                          className="px-2 py-1 border border-stone-200 bg-stone-50 rounded tabular-nums"
+                        >
+                          Min {entry.minuteIndex}: {entry.wordCount}w
+                          {entry.pasteAttempts > 0 ? ` (${entry.pasteAttempts} paste blocked)` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* On-demand photos */}
+                {selectedAttempt.photoCount > 0 && (
+                  <div className="space-y-2">
+                    {photos === null ? (
+                      <button
+                        type="button"
+                        disabled={loadingPhotos}
+                        onClick={handleLoadPhotos}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 border border-stone-300 hover:bg-stone-50 rounded text-xs font-medium"
+                      >
+                        <Camera className="w-4 h-4" />
+                        {loadingPhotos
+                          ? 'Loading photos...'
+                          : `View captured check-in photos (${selectedAttempt.photoCount})`}
+                      </button>
+                    ) : photos.length === 0 ? (
+                      <p className="text-xs text-stone-500">No photos stored for this attempt.</p>
+                    ) : (
+                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                        {photos.map((p) => (
+                          <div key={p.id} className="border border-stone-200 rounded overflow-hidden">
+                            <img
+                              src={p.imageDataUrl}
+                              alt={`Check-in ${p.photoIndex + 1}`}
+                              className="w-full h-24 object-cover"
+                            />
+                            <p className="px-2 py-1 text-[10px] text-stone-500 truncate">
+                              #{p.photoIndex + 1} · {p.reason}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Editable 3-question Speaking Check */}
+                {proctorSummary.flagLevel !== 'clear' && (
+                  <div className="space-y-2 pt-3 border-t border-stone-200">
+                    <p className="text-xs font-semibold text-stone-700">
+                      Optional 2-minute Speaking Check questions (editable)
+                    </p>
+                    {speakingQuestions.map((q, idx) => (
+                      <input
+                        key={idx}
+                        type="text"
+                        value={q}
+                        onChange={(e) => {
+                          const next = [...speakingQuestions];
+                          next[idx] = e.target.value;
+                          setSpeakingQuestions(next);
+                        }}
+                        className="w-full px-3 py-2 border border-stone-300 rounded text-xs"
+                      />
+                    ))}
+                    <textarea
+                      rows={2}
+                      value={speakingNotes}
+                      onChange={(e) => setSpeakingNotes(e.target.value)}
+                      placeholder="Speaking check notes (staff only)..."
+                      className="w-full p-2.5 border border-stone-300 rounded text-xs"
+                    />
+                  </div>
+                )}
+
+                {/* Private teacher notes & Decision */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-stone-200">
+                  <div>
+                    <label className="block text-xs font-medium text-stone-700 mb-1">
+                      Final decision
+                    </label>
+                    <select
+                      value={finalDecision}
+                      onChange={(e) => setFinalDecision(e.target.value as ExamFinalDecision)}
+                      className="w-full px-3 py-2 border border-stone-300 rounded text-sm bg-white"
+                    >
+                      <option value="pending">Pending (auto-accepted if Clear)</option>
+                      <option value="accepted">Accepted</option>
+                      <option value="speaking_check_passed">Speaking check passed</option>
+                      <option value="retake_required">Retake required</option>
+                      <option value="invalidated">Invalidated (not counted)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-stone-700 mb-1">
+                      Decision note for student (optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={finalDecisionReason}
+                      onChange={(e) => setFinalDecisionReason(e.target.value)}
+                      placeholder="e.g. Verified after speaking check"
+                      className="w-full px-3 py-2 border border-stone-300 rounded text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-stone-700 mb-1">
+                    Private teacher notes (never shown to student)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={privateNotes}
+                    onChange={(e) => setPrivateNotes(e.target.value)}
+                    placeholder="Private notes..."
+                    className="w-full p-2.5 border border-stone-300 rounded text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Save Draft / Return Actions */}
+            <div className="bg-white border border-stone-200 rounded-lg p-5 space-y-3">
+              {statusMessage && (
+                <div className="p-3 bg-stone-50 border border-stone-300 rounded text-sm text-stone-800 flex items-center gap-2">
+                  {statusMessage.includes('returned') || statusMessage.includes('saved') ? (
+                    <Check className="w-4 h-4 text-emerald-700 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                  )}
+                  <span>{statusMessage}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs text-stone-500 flex items-center gap-1.5">
+                  <Eye className="w-3.5 h-3.5" />
+                  Answer review after return:{' '}
+                  {selectedAssignment.showAnswersAfterReturn ? 'On' : 'Off (scores & feedback only)'}
+                </span>
+                <div className="flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSave(false)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 border border-stone-300 hover:bg-stone-50 text-stone-800 rounded-md text-sm font-medium min-h-[44px]"
+                  >
+                    <Save className="w-4 h-4" />
+                    Save draft
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSave(true)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-rose-800 hover:bg-rose-900 disabled:opacity-60 text-white rounded-md text-sm font-medium min-h-[44px]"
+                  >
+                    <Send className="w-4 h-4" />
+                    {saving ? 'Saving...' : 'Return to student'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

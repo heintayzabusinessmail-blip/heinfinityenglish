@@ -35,6 +35,7 @@ export interface UserProfile {
   guideProgress?: UserGuideProgress;
   privacyNoticeAccepted?: boolean;
   teacherAlertSettings?: TeacherAlertSettings;
+  parentProctorAgreed?: boolean;
   completedLessonIds?: string[];
   status: 'Active' | 'Pending' | 'Inactive';
   createdAt: string;
@@ -426,6 +427,8 @@ export interface GeneralSettings {
   internationalPaymentMethods?: InternationalPaymentMethod[];
   developerDemoEnabled?: boolean; // Owner-only developer demo workspace switch (default OFF)
   activityRetentionDays?: number; // Default 180 days for student activityEvents
+  examPortalMode?: 'off' | 'test_students' | 'on'; // Default 'off'
+  examPortalTestStudentIds?: string[]; // Allowed student UIDs when examPortalMode === 'test_students'
   updatedAt?: string;
 }
 

@@ -216,6 +216,7 @@ import { StaffHomeworkWorkspace } from '../components/StaffHomeworkWorkspace';
 import { SessionStatusControl } from '../components/SessionStatusControl';
 import { buildNormalizedScheduleView, NormalizedScheduleSessionItem } from '../utils/sessionLessonResolver';
 import { isSameLevel } from '../utils/quizEngine';
+import { StaffExamsWorkspace } from '../components/exam/StaffExamsWorkspace';
 
 type TeacherTab =
   | 'guide'
@@ -228,6 +229,7 @@ type TeacherTab =
   | 'marking'
   | 'gradebook'
   | 'homework'
+  | 'exams'
   | 'quizzes'
   | 'classes'
   | 'lessons'
@@ -2075,6 +2077,13 @@ export const TeacherPortal: React.FC = () => {
           onClick: () => selectTeacherTab('homework'),
         },
         {
+          id: 'exams',
+          label: t('nav.exams', 'Exams'),
+          icon: <ClipboardCheck className="w-[18px] h-[18px]" />,
+          active: activeTab === 'exams',
+          onClick: () => selectTeacherTab('exams'),
+        },
+        {
           id: 'marking',
           label: t('nav.marking'),
           icon: <Inbox className="w-[18px] h-[18px]" />,
@@ -2197,6 +2206,11 @@ export const TeacherPortal: React.FC = () => {
         return {
           title: t('nav.homework', 'Homework'),
           summary: t('homework.staffHeaderSummary', 'Set class homework, remind students, and return marked feedback.'),
+        };
+      case 'exams':
+        return {
+          title: t('nav.exams', 'Exams'),
+          summary: t('nav.examStaffSub', 'Assign timed exams, monitor live sessions, and mark papers.'),
         };
       case 'quizzes':
         return {
@@ -3277,6 +3291,19 @@ export const TeacherPortal: React.FC = () => {
             onSaveGrade={handleTeacherSaveGrade}
             onSaveReportCard={handleTeacherSaveReport}
             onIssueCertificate={handleTeacherIssueCert}
+          />
+        )}
+
+        {/* EXAM PORTAL */}
+        {activeTab === 'exams' && effectiveProfile && (
+          <StaffExamsWorkspace
+            actorUid={teacherUid}
+            actorName={effectiveProfile.displayName || 'Teacher'}
+            isOwnerOrAdmin={effectiveProfile.role === 'owner' || effectiveProfile.role === 'admin'}
+            classes={classes}
+            enrollments={enrollments}
+            students={enrolledStudentProfiles}
+            levels={levels}
           />
         )}
 

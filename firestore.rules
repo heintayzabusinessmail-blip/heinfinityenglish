@@ -152,7 +152,7 @@ service cloud.firestore {
           'guardianUid', 'referralCode', 'joinedWithCode', 'levelHistory', 'activeLevelIds',
           'teacherTitle', 'bio', 'credentials', 'languages', 'availableTrialTimes',
           'privateNotes', 'notes', 'customFields', 'guideProgress', 'completedLessonIds',
-          'privacyNoticeAccepted', 'teacherAlertSettings', 'status', 'createdAt', 'updatedAt'
+          'privacyNoticeAccepted', 'teacherAlertSettings', 'parentProctorAgreed', 'status', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && isValidString(data.email, 3, 200)
@@ -190,6 +190,7 @@ service cloud.firestore {
         && (!('completedLessonIds' in data) || isBoundedStringList(data.completedLessonIds, 500))
         && isOptionalBool(data, 'privacyNoticeAccepted')
         && (!('teacherAlertSettings' in data) || data.teacherAlertSettings is map)
+        && isOptionalBool(data, 'parentProctorAgreed')
         && data.createdAt is string && data.createdAt.size() <= 40
         && data.updatedAt is string && data.updatedAt.size() <= 40;
     }
@@ -587,7 +588,7 @@ service cloud.firestore {
           'overrides', 'myanmarDigits', 'testimonials', 'faqs', 'holidays',
           'placementQuestions', 'privacyPolicy', 'termsOfService', 'landingConfig',
           'empowerStructure', 'lessonPractice', 'b2UnitBank', 'activityRetentionDays',
-          'roleGuides', 'updatedAt'
+          'roleGuides', 'examPortalMode', 'examPortalTestStudentIds', 'updatedAt'
         ])
         && isOptionalString(data, 'schoolName', 120)
         && isOptionalString(data, 'tagline', 120)
@@ -624,6 +625,8 @@ service cloud.firestore {
         && (!('b2UnitBank' in data) || data.b2UnitBank is map)
         && isOptionalNumber(data, 'activityRetentionDays')
         && (!('roleGuides' in data) || data.roleGuides is map)
+        && (!('examPortalMode' in data) || data.examPortalMode in ['off', 'test_students', 'on'])
+        && (!('examPortalTestStudentIds' in data) || isBoundedStringList(data.examPortalTestStudentIds, 100))
         && isOptionalString(data, 'updatedAt', 40);
     }
 
@@ -1837,6 +1840,7 @@ service cloud.firestore {
           && incoming().role == get(/databases/$(database)/documents/roles/$(request.auth.token.email)).data.role
           && incoming().role in ['admin', 'teacher', 'guardian', 'student']
           && (!('trustedTeacher' in incoming()) || incoming().trustedTeacher == false)
+          && !('parentProctorAgreed' in incoming())
         )
         // Standard new Google sign-in ALWAYS starts as 'pending'
         || (
@@ -1846,6 +1850,7 @@ service cloud.firestore {
           && incoming().role == 'pending'
           && incoming().status == 'Pending'
           && (!('trustedTeacher' in incoming()) || incoming().trustedTeacher == false)
+          && !('parentProctorAgreed' in incoming())
         )
       );
 
@@ -1862,8 +1867,17 @@ service cloud.firestore {
             'displayName', 'nickname', 'phoneTelegram', 'city', 'country', 'countryName',
             'timeZone', 'timeZoneConfirmed', 'language', 'ageGroup',
             'guardianUid', 'levelHistory', 'activeLevelIds', 'privateNotes', 'notes',
-            'guideProgress', 'completedLessonIds', 'privacyNoticeAccepted', 'teacherAlertSettings', 'status', 'updatedAt'
+            'guideProgress', 'completedLessonIds', 'privacyNoticeAccepted', 'teacherAlertSettings', 'parentProctorAgreed', 'status', 'updatedAt'
           ])
+        )
+        // Tier 2b: Teacher can toggle under-18 parentProctorAgreed on a student record only
+        || (
+          isTeacher()
+          && existing().role == 'student'
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['parentProctorAgreed', 'updatedAt'])
         )
         // Tier 3: Pending or active student user redeeming a valid active Join Code to become/remain 'student'
         || (
@@ -1922,6 +1936,7 @@ service cloud.firestore {
           && incoming().role in ['admin', 'teacher', 'guardian', 'student']
           && incoming().status == 'Active'
           && (!('trustedTeacher' in incoming()) || incoming().trustedTeacher == false)
+          && !('parentProctorAgreed' in incoming())
         )
         // Tier 4: Self-updating non-privileged contact profile fields & stale level cleanup (students can NEVER add a level or edit completedLessonIds / lesson completion maps!)
         || (
@@ -2526,9 +2541,12 @@ service cloud.firestore {
     match /quizAttempts/{attemptId} {
       allow get: if isValidId(attemptId) && isVerified() && (
         isOwnerOrAdmin()
-        || existing().studentId == request.auth.uid
-        || ('teacherIds' in existing() && request.auth.uid in existing().teacherIds)
-        || existing().guardianUid == request.auth.uid
+        || (resource == null && isActiveStudent())
+        || (resource != null && (
+          existing().studentId == request.auth.uid
+          || ('teacherIds' in existing() && request.auth.uid in existing().teacherIds)
+          || existing().guardianUid == request.auth.uid
+        ))
       );
       allow list: if isVerified() && (
         isOwnerOrAdmin()
@@ -3862,7 +3880,416 @@ service cloud.firestore {
         allow delete: if isOwnerOrAdmin();
       }
     }
+
+    // =========================================================================
+    // EXAM PORTAL — LIGHTWEIGHT VALIDATION HELPERS & SECURITY RULES
+    // =========================================================================
+
+    function isValidExamId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 60 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function examExtraMin(a, uid) {
+      return (uid in a.extraMinutesByStudent && a.extraMinutesByStudent[uid] is int) ? a.extraMinutesByStudent[uid] : 0;
+    }
+
+    function examExtraAtt(a, uid) {
+      return (uid in a.extraAttemptsByStudent && a.extraAttemptsByStudent[uid] is int) ? a.extraAttemptsByStudent[uid] : 0;
+    }
+
+    function examHasCamExc(a, uid) {
+      return uid in a.cameraExceptionsByStudent && a.cameraExceptionsByStudent[uid] == true;
+    }
+
+    function examValidTeachers(t) {
+      return t is list && t.size() >= 1 && t.size() <= 10 && t[0] is string;
+    }
+
+    function examKeysExact(d, keys) {
+      return d.keys().hasAll(keys) && d.keys().hasOnly(keys);
+    }
+
+    function examContentKeys() {
+      return ['id', 'examId', 'teacherIds', 'chunkIndex', 'chunkCount', 'items', 'passages', 'audioAssets', 'essayTopics', 'partMeta', 'instructions', 'updatedAt'];
+    }
+
+    function examKeyKeys() {
+      return ['id', 'examId', 'teacherIds', 'answersByQuestionId', 'acceptedOverridesByQuestionId', 'updatedAt'];
+    }
+
+    function examAssignMutKeys() {
+      return ['title', 'classId', 'className', 'studentIds', 'opensAt', 'closesAt', 'durationMinutes', 'attemptsAllowed', 'extraMinutesByStudent', 'extraAttemptsByStudent', 'cameraExceptionsByStudent', 'contentChunkIds', 'proctorLevel', 'cameraMode', 'maxPhotosPerAttempt', 'showAnswersAfterReturn', 'status', 'updatedAt'];
+    }
+
+    function examAttemptKeys() {
+      return ['id', 'examId', 'assignmentId', 'levelId', 'studentId', 'studentName', 'teacherIds', 'attemptNo', 'status', 'startedAt', 'allowedMinutes', 'submittedAt', 'submittedOfflineLate', 'receiptCode', 'assignedEssayTopicIndex', 'optionOrderSeed', 'activeDeviceId', 'answers', 'flaggedIds', 'listeningPlays', 'essayWritingLog', 'proctorLevel', 'cameraMode', 'maxPhotosPerAttempt', 'proctorConsentAt', 'proctorEvents', 'screenExitCount', 'totalAwaySeconds', 'deviceSwitchCount', 'photoCount', 'lockedByProctor', 'lockedAt', 'studentExplanation', 'teacherUnlockedAt', 'teacherEndedAt', 'teacherExtraMinutesAdded', 'updatedAt'];
+    }
+
+    function examResultMutKeys() {
+      return ['autoScore', 'autoMaxScore', 'essayScore', 'essayMaxScore', 'essayRubric', 'essayFeedback', 'totalScore', 'maxScore', 'scorePct', 'passed', 'partScores', 'unitScores', 'weakPoints', 'questionOutcomes', 'fillBlankOverrides', 'finalDecision', 'finalDecisionReason', 'markingStatus', 'returnedToStudent', 'returnedAt', 'markedBy', 'markedByName', 'showAnswersAfterReturn', 'updatedAt'];
+    }
+
+    function examResultKeys() {
+      return ['id', 'attemptId', 'examId', 'assignmentId', 'levelId', 'studentId', 'studentName', 'teacherIds', 'examTitle', 'examType', 'attemptNo', 'passMarkPct', 'submittedOfflineLate', 'createdAt'].concat(examResultMutKeys());
+    }
+
+    function examReportMutKeys() {
+      return ['flagLevel', 'reasons', 'speakingCheckQuestions', 'speakingCheckNotes', 'privateTeacherNotes', 'similarityMatches', 'decision', 'decisionReason', 'decidedBy', 'decidedAt', 'updatedAt'];
+    }
+
+    function examReportKeys() {
+      return ['id', 'attemptId', 'examId', 'assignmentId', 'studentId', 'teacherIds', 'createdAt'].concat(examReportMutKeys());
+    }
+
+    function examPhotoKeys() {
+      return ['id', 'attemptId', 'examId', 'studentId', 'teacherIds', 'photoIndex', 'reason', 'imageDataUrl', 'capturedAt'];
+    }
+
+    function isValidExamDoc(d, examId) {
+      return d.keys().hasAll(['id', 'title', 'examType', 'levelId', 'teacherIds', 'blueprint', 'totalPoints', 'durationMinutes', 'passMarkPct', 'difficultyMix', 'itemCount', 'partCount', 'status', 'isSample', 'lockedAfterAttempt', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'title', 'examType', 'levelId', 'teacherIds', 'blueprint', 'totalPoints', 'durationMinutes', 'passMarkPct', 'difficultyMix', 'itemCount', 'partCount', 'status', 'isSample', 'lockedAfterAttempt', 'description', 'instructions', 'essayTopics', 'unitTags', 'copiedFromExamId', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.id == examId && isValidString(d.title, 1, 160)
+        && d.examType in ['unit_progress', 'mid_term', 'final'] && isValidId(d.levelId)
+        && examValidTeachers(d.teacherIds)
+        && d.blueprint is list && d.blueprint.size() >= 1 && d.blueprint.size() <= 12
+        && d.totalPoints is int && d.totalPoints >= 1 && d.totalPoints <= 500
+        && d.durationMinutes is int && d.durationMinutes >= 5 && d.durationMinutes <= 300
+        && d.passMarkPct is int && d.passMarkPct >= 1 && d.passMarkPct <= 100
+        && d.difficultyMix is map
+        && d.itemCount is int && d.itemCount >= 1 && d.itemCount <= 200
+        && d.partCount is int && d.partCount >= 1 && d.partCount <= 12
+        && d.status in ['draft', 'ready', 'published', 'archived']
+        && d.isSample is bool && d.lockedAfterAttempt is bool
+        && isOptionalString(d, 'description', 1000) && isOptionalString(d, 'instructions', 2000)
+        && (!('essayTopics' in d) || (d.essayTopics is list && d.essayTopics.size() <= 6))
+        && (!('unitTags' in d) || isBoundedStringList(d.unitTags, 30))
+        && isOptionalString(d, 'copiedFromExamId', 60) && isValidId(d.createdBy)
+        && d.createdAt is timestamp && d.updatedAt == request.time;
+    }
+
+    function isValidExamContentCreate(d, chunkId) {
+      return examKeysExact(d, examContentKeys()) && d.id == chunkId && isValidExamId(d.examId)
+        && examValidTeachers(d.teacherIds)
+        && d.chunkIndex is int && d.chunkIndex >= 0 && d.chunkIndex <= 5
+        && d.chunkCount is int && d.chunkCount >= 1 && d.chunkCount <= 6 && d.chunkIndex < d.chunkCount
+        && d.items is list && d.items.size() <= 60 && d.passages is list && d.passages.size() <= 15
+        && d.audioAssets is list && d.audioAssets.size() <= 15 && d.essayTopics is list && d.essayTopics.size() <= 6
+        && d.partMeta is list && d.partMeta.size() <= 12 && d.instructions is string && d.instructions.size() <= 3000
+        && d.updatedAt == request.time;
+    }
+
+    function isValidExamKeyDoc(d, keyId) {
+      return examKeysExact(d, examKeyKeys()) && d.id == keyId && isValidExamId(d.examId)
+        && examValidTeachers(d.teacherIds)
+        && d.answersByQuestionId is map && d.answersByQuestionId.size() <= 200
+        && d.acceptedOverridesByQuestionId is map && d.acceptedOverridesByQuestionId.size() <= 200
+        && d.updatedAt == request.time;
+    }
+
+    function isValidExamAssignMut(d) {
+      return isValidString(d.title, 1, 160) && isBoundedStringList(d.studentIds, 250)
+        && d.opensAt is timestamp && d.closesAt is timestamp && d.closesAt > d.opensAt
+        && d.durationMinutes is int && d.durationMinutes >= 5 && d.durationMinutes <= 300
+        && d.attemptsAllowed is int && d.attemptsAllowed >= 1 && d.attemptsAllowed <= 5
+        && d.extraMinutesByStudent is map && d.extraMinutesByStudent.size() <= 250
+        && d.extraAttemptsByStudent is map && d.extraAttemptsByStudent.size() <= 250
+        && d.cameraExceptionsByStudent is map && d.cameraExceptionsByStudent.size() <= 250
+        && d.contentChunkIds is list && d.contentChunkIds.size() >= 1 && d.contentChunkIds.size() <= 6 && d.contentChunkIds[0] is string
+        && d.proctorLevel in ['standard', 'strict', 'live_supervised']
+        && d.cameraMode in ['off', 'optional', 'required']
+        && d.maxPhotosPerAttempt is int && d.maxPhotosPerAttempt >= 0 && d.maxPhotosPerAttempt <= 12
+        && d.showAnswersAfterReturn is bool && d.status in ['draft', 'open', 'closed', 'archived']
+        && isOptionalString(d, 'classId', 128) && isOptionalString(d, 'className', 140)
+        && d.updatedAt == request.time;
+    }
+
+    function isValidExamAssignCreate(d, assignmentId) {
+      return d.keys().hasAll(['id', 'examId', 'levelId', 'title', 'examType', 'teacherIds', 'studentIds', 'opensAt', 'closesAt', 'durationMinutes', 'attemptsAllowed', 'extraMinutesByStudent', 'extraAttemptsByStudent', 'cameraExceptionsByStudent', 'contentChunkIds', 'proctorLevel', 'cameraMode', 'maxPhotosPerAttempt', 'passMarkPct', 'totalPoints', 'partCount', 'itemCount', 'showAnswersAfterReturn', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'examId', 'levelId', 'title', 'examType', 'teacherIds', 'studentIds', 'opensAt', 'closesAt', 'durationMinutes', 'attemptsAllowed', 'extraMinutesByStudent', 'extraAttemptsByStudent', 'cameraExceptionsByStudent', 'contentChunkIds', 'proctorLevel', 'cameraMode', 'maxPhotosPerAttempt', 'passMarkPct', 'totalPoints', 'partCount', 'itemCount', 'showAnswersAfterReturn', 'status', 'classId', 'className', 'createdBy', 'createdAt', 'updatedAt'])
+        && d.id == assignmentId && isValidExamId(d.examId) && isValidId(d.levelId)
+        && d.examType in ['unit_progress', 'mid_term', 'final'] && examValidTeachers(d.teacherIds)
+        && d.passMarkPct is int && d.passMarkPct >= 1 && d.passMarkPct <= 100
+        && d.totalPoints is int && d.totalPoints >= 1 && d.totalPoints <= 500
+        && d.partCount is int && d.partCount >= 1 && d.partCount <= 12
+        && d.itemCount is int && d.itemCount >= 1 && d.itemCount <= 200
+        && isValidId(d.createdBy) && d.createdAt == request.time
+        && d.extraMinutesByStudent.size() == 0 && d.extraAttemptsByStudent.size() == 0 && d.cameraExceptionsByStudent.size() == 0
+        && isValidExamAssignMut(d);
+    }
+
+    function isValidExamAttemptCreate(d, attemptId) {
+      return examKeysExact(d, examAttemptKeys())
+        && d.id == attemptId && isValidExamId(d.examId) && isValidId(d.assignmentId) && isValidId(d.levelId)
+        && d.studentId == request.auth.uid && isValidString(d.studentName, 1, 120)
+        && d.attemptNo is int && d.attemptNo >= 1 && d.attemptNo <= 10
+        && attemptId == d.examId + '_' + request.auth.uid + '_' + string(d.attemptNo)
+        && d.status == 'in_progress' && d.startedAt == request.time && d.updatedAt == request.time
+        && d.submittedAt == null && d.submittedOfflineLate == false && d.receiptCode == ''
+        && d.assignedEssayTopicIndex is int && d.assignedEssayTopicIndex >= 0 && d.assignedEssayTopicIndex <= 10
+        && isValidString(d.optionOrderSeed, 1, 64) && isValidString(d.activeDeviceId, 1, 64)
+        && d.answers is map && d.answers.size() == 0 && d.flaggedIds is list && d.flaggedIds.size() == 0
+        && d.listeningPlays is map && d.listeningPlays.size() == 0
+        && d.essayWritingLog is list && d.essayWritingLog.size() == 0
+        && d.proctorEvents is list && d.proctorEvents.size() == 0
+        && d.screenExitCount == 0 && d.totalAwaySeconds == 0 && d.deviceSwitchCount == 0 && d.photoCount == 0
+        && d.lockedByProctor == false && d.lockedAt == null && d.studentExplanation == ''
+        && d.teacherUnlockedAt == null && d.teacherEndedAt == null && d.teacherExtraMinutesAdded == 0
+        && ((d.cameraMode == 'required' && d.proctorConsentAt == request.time) || (d.cameraMode != 'required' && (d.proctorConsentAt == null || d.proctorConsentAt == request.time)));
+    }
+
+    function matchesAssignForAttempt(d, a, uid) {
+      return uid in a.studentIds && a.status == 'open' && request.time >= a.opensAt && request.time <= a.closesAt
+        && d.examId == a.examId && d.levelId == a.levelId && d.teacherIds == a.teacherIds && d.proctorLevel == a.proctorLevel
+        && (d.cameraMode == a.cameraMode || (d.cameraMode == 'off' && examHasCamExc(a, uid)))
+        && d.maxPhotosPerAttempt == a.maxPhotosPerAttempt
+        && d.allowedMinutes == a.durationMinutes + examExtraMin(a, uid)
+        && d.attemptNo <= a.attemptsAllowed + examExtraAtt(a, uid);
+    }
+
+    function prevExamAttemptDone(examId, uid, n) {
+      return n == 1 || (
+        exists(/databases/$(database)/documents/examAttempts/$(examId + '_' + uid + '_' + string(n - 1)))
+        && get(/databases/$(database)/documents/examAttempts/$(examId + '_' + uid + '_' + string(n - 1))).data.status == 'submitted'
+      );
+    }
+
+    function isValidStudentAttemptDelta(inc, ex) {
+      return ex.status == 'in_progress' && inc.updatedAt == request.time
+        && inc.diff(ex).affectedKeys().hasOnly(['activeDeviceId', 'answers', 'flaggedIds', 'listeningPlays', 'essayWritingLog', 'proctorEvents', 'screenExitCount', 'totalAwaySeconds', 'deviceSwitchCount', 'photoCount', 'lockedByProctor', 'lockedAt', 'status', 'submittedAt', 'submittedOfflineLate', 'receiptCode', 'studentExplanation', 'updatedAt'])
+        && isValidString(inc.activeDeviceId, 1, 64)
+        && (inc.activeDeviceId == ex.activeDeviceId || inc.deviceSwitchCount == ex.deviceSwitchCount + 1)
+        && inc.answers is map && inc.answers.size() <= 200
+        && isBoundedStringList(inc.flaggedIds, 200)
+        && inc.listeningPlays is map && inc.listeningPlays.size() <= 40 && inc.listeningPlays.keys().hasAll(ex.listeningPlays.keys())
+        && inc.proctorEvents is list && inc.proctorEvents.size() <= 200 && inc.proctorEvents.size() >= ex.proctorEvents.size()
+        && (ex.proctorEvents.size() == 0 || inc.proctorEvents[0:ex.proctorEvents.size()] == ex.proctorEvents)
+        && inc.essayWritingLog is list && inc.essayWritingLog.size() <= 240 && inc.essayWritingLog.size() >= ex.essayWritingLog.size()
+        && (ex.essayWritingLog.size() == 0 || inc.essayWritingLog[0:ex.essayWritingLog.size()] == ex.essayWritingLog)
+        && inc.screenExitCount is int && inc.screenExitCount >= ex.screenExitCount && inc.screenExitCount <= 500
+        && inc.totalAwaySeconds is int && inc.totalAwaySeconds >= ex.totalAwaySeconds && inc.totalAwaySeconds <= 86400
+        && inc.deviceSwitchCount is int && inc.deviceSwitchCount >= ex.deviceSwitchCount && inc.deviceSwitchCount <= 100
+        && inc.photoCount is int && inc.photoCount >= ex.photoCount && inc.photoCount <= ex.maxPhotosPerAttempt
+        && inc.lockedByProctor is bool && inc.studentExplanation is string && inc.studentExplanation.size() <= 1500
+        && inc.receiptCode is string && inc.receiptCode.size() <= 40
+        && (
+          (!ex.lockedByProctor && !inc.lockedByProctor && inc.lockedAt == null)
+          || (!ex.lockedByProctor && inc.lockedByProctor && inc.lockedAt == request.time)
+          || (ex.lockedByProctor && inc.lockedByProctor && inc.lockedAt == ex.lockedAt && (inc.status == 'submitted' || inc.answers == ex.answers))
+          || (ex.lockedByProctor && !inc.lockedByProctor && ex.lockedAt != null && request.time >= ex.lockedAt + duration.value(10, 'm') && inc.lockedAt == null)
+        )
+        && (
+          (inc.status == 'in_progress' && request.time <= ex.startedAt + duration.value(ex.allowedMinutes, 'm') + duration.value(3, 'm') && inc.submittedAt == null && inc.submittedOfflineLate == false && inc.receiptCode == '' && inc.studentExplanation == '')
+          || (inc.status == 'submitted' && request.time <= ex.startedAt + duration.value(ex.allowedMinutes, 'm') + duration.value(3, 'm') && inc.submittedAt == request.time && inc.submittedOfflineLate == false && inc.receiptCode.size() >= 4)
+          || (inc.status == 'submitted' && request.time > ex.startedAt + duration.value(ex.allowedMinutes, 'm') + duration.value(3, 'm') && inc.submittedAt == request.time && inc.submittedOfflineLate == true && inc.receiptCode.size() >= 4)
+        );
+    }
+
+    function isValidTeacherAttemptDelta(inc, ex) {
+      return ex.status == 'in_progress' && inc.updatedAt == request.time && (
+        (inc.diff(ex).affectedKeys().hasOnly(['lockedByProctor', 'lockedAt', 'teacherUnlockedAt', 'updatedAt']) && inc.lockedByProctor == false && inc.lockedAt == null && inc.teacherUnlockedAt == request.time)
+        || (inc.diff(ex).affectedKeys().hasOnly(['allowedMinutes', 'teacherExtraMinutesAdded', 'updatedAt']) && inc.allowedMinutes is int && inc.allowedMinutes > ex.allowedMinutes && inc.allowedMinutes <= 480 && inc.teacherExtraMinutesAdded is int && inc.teacherExtraMinutesAdded >= ex.teacherExtraMinutesAdded && inc.teacherExtraMinutesAdded <= 180)
+        || (inc.diff(ex).affectedKeys().hasOnly(['status', 'submittedAt', 'teacherEndedAt', 'updatedAt']) && inc.status == 'submitted' && inc.submittedAt == request.time && inc.teacherEndedAt == request.time)
+      );
+    }
+
+    function isValidExamResultMut(d) {
+      return d.autoScore is number && d.autoScore >= 0 && d.autoMaxScore is number && d.autoMaxScore >= 0
+        && d.essayScore is number && d.essayScore >= 0 && d.essayMaxScore is number && d.essayMaxScore >= 0
+        && d.essayRubric is map && d.essayFeedback is string && d.essayFeedback.size() <= 4000
+        && d.totalScore is number && d.totalScore >= 0 && d.maxScore is number && d.maxScore >= 1
+        && d.scorePct is number && d.scorePct >= 0 && d.scorePct <= 100 && d.passed is bool
+        && d.partScores is list && d.partScores.size() <= 12 && d.unitScores is list && d.unitScores.size() <= 30
+        && d.weakPoints is list && d.weakPoints.size() <= 10 && d.questionOutcomes is list && d.questionOutcomes.size() <= 200
+        && d.fillBlankOverrides is map && d.fillBlankOverrides.size() <= 100
+        && d.finalDecision in ['pending', 'accepted', 'speaking_check_passed', 'retake_required', 'invalidated']
+        && d.finalDecisionReason is string && d.finalDecisionReason.size() <= 1000
+        && d.markingStatus in ['to_mark', 'draft', 'returned']
+        && d.returnedToStudent is bool && (!d.returnedToStudent || d.finalDecision != 'pending')
+        && (d.returnedAt == null || d.returnedAt is timestamp)
+        && d.markedBy is string && d.markedBy.size() <= 128 && d.markedByName is string && d.markedByName.size() <= 120
+        && d.showAnswersAfterReturn is bool && d.updatedAt == request.time;
+    }
+
+    function isValidExamResultCreate(d, attemptId) {
+      return examKeysExact(d, examResultKeys()) && d.id == attemptId && d.attemptId == attemptId
+        && isValidExamId(d.examId) && isValidId(d.assignmentId) && isValidId(d.levelId) && isValidId(d.studentId)
+        && isValidString(d.studentName, 1, 120) && examValidTeachers(d.teacherIds)
+        && isValidString(d.examTitle, 1, 160) && d.examType in ['unit_progress', 'mid_term', 'final']
+        && d.attemptNo is int && d.attemptNo >= 1 && d.attemptNo <= 10
+        && d.passMarkPct is int && d.passMarkPct >= 1 && d.passMarkPct <= 100
+        && d.submittedOfflineLate is bool && d.createdAt == request.time && isValidExamResultMut(d);
+    }
+
+    function isValidExamReportMut(d) {
+      return d.flagLevel in ['clear', 'check', 'serious_check']
+        && isBoundedStringList(d.reasons, 30) && isBoundedStringList(d.speakingCheckQuestions, 6)
+        && d.speakingCheckNotes is string && d.speakingCheckNotes.size() <= 2000
+        && d.privateTeacherNotes is string && d.privateTeacherNotes.size() <= 3000
+        && d.similarityMatches is list && d.similarityMatches.size() <= 20
+        && d.decision in ['pending', 'accepted', 'speaking_check_passed', 'retake_required', 'invalidated']
+        && d.decisionReason is string && d.decisionReason.size() <= 1000
+        && d.decidedBy is string && d.decidedBy.size() <= 128
+        && (d.decidedAt == null || d.decidedAt is timestamp) && d.updatedAt == request.time;
+    }
+
+    function isValidExamReportCreate(d, attemptId) {
+      return examKeysExact(d, examReportKeys()) && d.id == attemptId && d.attemptId == attemptId
+        && isValidExamId(d.examId) && isValidId(d.assignmentId) && isValidId(d.studentId)
+        && examValidTeachers(d.teacherIds) && d.createdAt == request.time && isValidExamReportMut(d);
+    }
+
+    function isValidExamPhotoCreate(d, photoId) {
+      return examKeysExact(d, examPhotoKeys()) && d.id == photoId && isValidId(d.attemptId) && isValidExamId(d.examId)
+        && d.studentId == request.auth.uid && d.photoIndex is int && d.photoIndex >= 0 && d.photoIndex <= 11
+        && photoId == d.attemptId + '_' + string(d.photoIndex)
+        && d.reason in ['start', 'periodic', 'screen_exit', 'face_away', 'multi_face', 'dark_camera', 'manual_check']
+        && d.imageDataUrl is string && d.imageDataUrl.size() >= 32 && d.imageDataUrl.size() <= 24000
+        && d.capturedAt == request.time;
+    }
+
+    function matchesAttemptForPhoto(d, att, uid) {
+      return att.studentId == uid && att.status == 'in_progress' && d.examId == att.examId
+        && d.teacherIds == att.teacherIds && d.photoIndex < att.maxPhotosPerAttempt;
+    }
+
+    match /exams/{examId} {
+      allow get: if isValidExamId(examId) && isVerified() && resource != null && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in existing().teacherIds));
+      allow list: if isVerified() && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in resource.data.teacherIds));
+      allow create: if isValidExamId(examId) && isVerified() && isValidExamDoc(incoming(), examId) && incoming().createdAt == request.time
+        && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in incoming().teacherIds && incoming().createdBy == request.auth.uid));
+      allow update: if isValidExamId(examId) && isVerified() && isValidExamDoc(incoming(), examId)
+        && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt
+        && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in existing().teacherIds && incoming().teacherIds == existing().teacherIds));
+      allow delete: if isValidExamId(examId) && isOwnerOrAdmin();
+    }
+
+    match /examContent/{chunkId} {
+      allow get: if isValidId(chunkId) && isVerified() && resource != null && (
+        isBootstrappedOwner()
+        || (isActiveStudent() && exists(/databases/$(database)/documents/examAttempts/$(existing().examId + '_' + request.auth.uid + '_1')))
+        || isOwnerOrAdmin() || (isTeacher() && request.auth.uid in existing().teacherIds)
+      );
+      allow list: if isVerified() && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in resource.data.teacherIds));
+      allow create: if isValidId(chunkId) && isVerified() && isValidExamContentCreate(incoming(), chunkId)
+        && exists(/databases/$(database)/documents/exams/$(incoming().examId))
+        && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in incoming().teacherIds && request.auth.uid in get(/databases/$(database)/documents/exams/$(incoming().examId)).data.teacherIds));
+      allow update: if isValidId(chunkId) && isVerified() && incoming().updatedAt == request.time
+        && incoming().items is list && incoming().items.size() <= 60 && incoming().passages is list && incoming().passages.size() <= 15
+        && incoming().audioAssets is list && incoming().audioAssets.size() <= 15 && incoming().essayTopics is list && incoming().essayTopics.size() <= 6
+        && incoming().partMeta is list && incoming().partMeta.size() <= 12 && incoming().instructions is string && incoming().instructions.size() <= 3000
+        && (
+          (isOwnerOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['teacherIds', 'chunkCount', 'items', 'passages', 'audioAssets', 'essayTopics', 'partMeta', 'instructions', 'updatedAt']))
+          || (isTeacher() && request.auth.uid in existing().teacherIds && incoming().diff(existing()).affectedKeys().hasOnly(['chunkCount', 'items', 'passages', 'audioAssets', 'essayTopics', 'partMeta', 'instructions', 'updatedAt']))
+        );
+      allow delete: if isValidId(chunkId) && isOwnerOrAdmin();
+    }
+
+    match /examKeys/{keyId} {
+      allow get: if isValidId(keyId) && isVerified() && resource != null && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in existing().teacherIds));
+      allow list: if isVerified() && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in resource.data.teacherIds));
+      allow create: if isValidId(keyId) && isVerified() && isValidExamKeyDoc(incoming(), keyId)
+        && exists(/databases/$(database)/documents/exams/$(incoming().examId))
+        && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in incoming().teacherIds && request.auth.uid in get(/databases/$(database)/documents/exams/$(incoming().examId)).data.teacherIds));
+      allow update: if isValidId(keyId) && isVerified() && incoming().updatedAt == request.time
+        && incoming().answersByQuestionId is map && incoming().answersByQuestionId.size() <= 200
+        && incoming().acceptedOverridesByQuestionId is map && incoming().acceptedOverridesByQuestionId.size() <= 200
+        && (
+          (isOwnerOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['teacherIds', 'answersByQuestionId', 'acceptedOverridesByQuestionId', 'updatedAt']))
+          || (isTeacher() && request.auth.uid in existing().teacherIds && incoming().diff(existing()).affectedKeys().hasOnly(['answersByQuestionId', 'acceptedOverridesByQuestionId', 'updatedAt']))
+        );
+      allow delete: if isValidId(keyId) && isOwnerOrAdmin();
+    }
+
+    match /examAssignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && isVerified() && resource != null && (
+        isBootstrappedOwner() || (isActiveStudent() && request.auth.uid in existing().studentIds)
+        || isOwnerOrAdmin() || (isTeacher() && request.auth.uid in existing().teacherIds)
+      );
+      allow list: if isVerified() && (
+        isBootstrappedOwner() || (isActiveStudent() && request.auth.uid in resource.data.studentIds)
+        || isOwnerOrAdmin() || (isTeacher() && request.auth.uid in resource.data.teacherIds)
+      );
+      allow create: if isValidId(assignmentId) && isVerified() && isValidExamAssignCreate(incoming(), assignmentId)
+        && exists(/databases/$(database)/documents/exams/$(incoming().examId))
+        && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in incoming().teacherIds && incoming().createdBy == request.auth.uid && request.auth.uid in get(/databases/$(database)/documents/exams/$(incoming().examId)).data.teacherIds));
+      allow update: if isValidId(assignmentId) && isVerified() && isValidExamAssignMut(incoming()) && (
+        (isOwnerOrAdmin() && examValidTeachers(incoming().teacherIds) && incoming().diff(existing()).affectedKeys().hasOnly(examAssignMutKeys().concat(['teacherIds'])))
+        || (isTeacher() && request.auth.uid in existing().teacherIds && incoming().diff(existing()).affectedKeys().hasOnly(examAssignMutKeys()))
+      );
+      allow delete: if isValidId(assignmentId) && isOwnerOrAdmin();
+    }
+
+    match /examAttempts/{attemptId} {
+      allow get: if isValidId(attemptId) && isVerified() && (
+        isBootstrappedOwner()
+        || (resource != null && existing().studentId == request.auth.uid)
+        || (resource == null && isActiveStudent() && attemptId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '_[0-9]+$'))
+        || isOwnerOrAdmin() || (resource != null && isTeacher() && request.auth.uid in existing().teacherIds)
+      );
+      allow list: if isVerified() && (
+        isBootstrappedOwner() || resource.data.studentId == request.auth.uid
+        || isOwnerOrAdmin() || (isTeacher() && request.auth.uid in resource.data.teacherIds)
+      );
+      allow create: if isValidId(attemptId) && isVerified() && isValidExamAttemptCreate(incoming(), attemptId)
+        && isActiveStudent() && exists(/databases/$(database)/documents/examAssignments/$(incoming().assignmentId))
+        && matchesAssignForAttempt(incoming(), get(/databases/$(database)/documents/examAssignments/$(incoming().assignmentId)).data, request.auth.uid)
+        && prevExamAttemptDone(incoming().examId, request.auth.uid, incoming().attemptNo);
+      allow update: if isValidId(attemptId) && isVerified() && (
+        (existing().studentId == request.auth.uid && isValidStudentAttemptDelta(incoming(), existing()))
+        || (isTeacher() && request.auth.uid in existing().teacherIds && isValidTeacherAttemptDelta(incoming(), existing()))
+        || (isOwnerOrAdmin() && incoming().updatedAt == request.time)
+      );
+      allow delete: if isValidId(attemptId) && isOwnerOrAdmin();
+    }
+
+    match /examResults/{attemptId} {
+      allow get: if isValidId(attemptId) && isVerified() && resource != null && (
+        isBootstrappedOwner() || (existing().studentId == request.auth.uid && existing().returnedToStudent == true)
+        || isOwnerOrAdmin() || (isTeacher() && request.auth.uid in existing().teacherIds)
+      );
+      allow list: if isVerified() && (
+        isBootstrappedOwner() || (resource.data.studentId == request.auth.uid && resource.data.returnedToStudent == true)
+        || isOwnerOrAdmin() || (isTeacher() && request.auth.uid in resource.data.teacherIds)
+      );
+      allow create: if isValidId(attemptId) && isVerified() && isValidExamResultCreate(incoming(), attemptId)
+        && exists(/databases/$(database)/documents/examAttempts/$(attemptId))
+        && incoming().examId == get(/databases/$(database)/documents/examAttempts/$(attemptId)).data.examId
+        && incoming().studentId == get(/databases/$(database)/documents/examAttempts/$(attemptId)).data.studentId
+        && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in incoming().teacherIds && request.auth.uid in get(/databases/$(database)/documents/examAttempts/$(attemptId)).data.teacherIds));
+      allow update: if isValidId(attemptId) && isVerified() && isValidExamResultMut(incoming()) && (
+        (isOwnerOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(examResultMutKeys().concat(['teacherIds'])))
+        || (isTeacher() && request.auth.uid in existing().teacherIds && incoming().diff(existing()).affectedKeys().hasOnly(examResultMutKeys()))
+      );
+      allow delete: if isValidId(attemptId) && isOwnerOrAdmin();
+    }
+
+    match /examProctorReports/{attemptId} {
+      allow get: if isValidId(attemptId) && isVerified() && resource != null && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in existing().teacherIds));
+      allow list: if isVerified() && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in resource.data.teacherIds));
+      allow create: if isValidId(attemptId) && isVerified() && isValidExamReportCreate(incoming(), attemptId)
+        && exists(/databases/$(database)/documents/examAttempts/$(attemptId))
+        && incoming().examId == get(/databases/$(database)/documents/examAttempts/$(attemptId)).data.examId
+        && incoming().studentId == get(/databases/$(database)/documents/examAttempts/$(attemptId)).data.studentId
+        && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in incoming().teacherIds && request.auth.uid in get(/databases/$(database)/documents/examAttempts/$(attemptId)).data.teacherIds));
+      allow update: if isValidId(attemptId) && isVerified() && isValidExamReportMut(incoming()) && (
+        (isOwnerOrAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(examReportMutKeys().concat(['teacherIds'])))
+        || (isTeacher() && request.auth.uid in existing().teacherIds && incoming().diff(existing()).affectedKeys().hasOnly(examReportMutKeys()))
+      );
+      allow delete: if isValidId(attemptId) && isOwnerOrAdmin();
+    }
+
+    match /examProctorPhotos/{photoId} {
+      allow get: if isValidId(photoId) && isVerified() && resource != null && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in existing().teacherIds));
+      allow list: if isVerified() && (isOwnerOrAdmin() || (isTeacher() && request.auth.uid in resource.data.teacherIds));
+      allow create: if isValidId(photoId) && isVerified() && isValidExamPhotoCreate(incoming(), photoId)
+        && exists(/databases/$(database)/documents/examAttempts/$(incoming().attemptId))
+        && matchesAttemptForPhoto(incoming(), get(/databases/$(database)/documents/examAttempts/$(incoming().attemptId)).data, request.auth.uid);
+      allow update: if false;
+      allow delete: if isValidId(photoId) && isOwnerOrAdmin();
+    }
   }
 }
+
+
 
 

@@ -34,6 +34,7 @@ import {
   LandingPageConfig,
   MessageTemplate,
   PublicSiteConfig,
+  UserProfile,
 } from '../types/hq';
 import { DEFAULT_LANDING_CONFIG } from '../data/placementBank';
 import {
@@ -79,6 +80,7 @@ interface SettingsExportsWorkspaceProps {
   onDemoDeleteTemplate: (id: string) => void;
   onToast: (msg: string) => void;
   auditLog?: AuditLogEntry[];
+  students?: UserProfile[];
 }
 
 function downloadBlob(content: string, filename: string, mime: string) {
@@ -117,6 +119,7 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
   onDemoDeleteTemplate,
   onToast,
   auditLog = [],
+  students = [],
 }) => {
   const navigate = useNavigate();
   const { t } = useTranslation();
@@ -214,6 +217,26 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
     normalizeTimeZone(generalSettings.timezone || DEFAULT_SCHOOL_TIMEZONE)
   );
   const [domainsText, setDomainsText] = useState((generalSettings.allowedPracticeDomains || []).join('\n'));
+
+  // Exam Portal for students rollout setting (default OFF)
+  const [examPortalMode, setExamPortalMode] = useState<'off' | 'test_students' | 'on'>(
+    generalSettings.examPortalMode || 'off'
+  );
+  const [examTestStudentIds, setExamTestStudentIds] = useState<string[]>(
+    Array.isArray(generalSettings.examPortalTestStudentIds)
+      ? generalSettings.examPortalTestStudentIds
+      : []
+  );
+  const [examStudentSearch, setExamStudentSearch] = useState('');
+
+  useEffect(() => {
+    setExamPortalMode(generalSettings.examPortalMode || 'off');
+    setExamTestStudentIds(
+      Array.isArray(generalSettings.examPortalTestStudentIds)
+        ? generalSettings.examPortalTestStudentIds
+        : []
+    );
+  }, [generalSettings.examPortalMode, generalSettings.examPortalTestStudentIds]);
 
   // Optional International Payments (OFF by default)
   const [intlEnabled, setIntlEnabled] = useState<boolean>(
@@ -366,12 +389,33 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
       internationalPaymentsEnabled: intlEnabled,
       internationalCurrencies: intlCurrencies,
       internationalPaymentMethods: intlMethods,
+      examPortalMode,
+      examPortalTestStudentIds: examTestStudentIds.slice(0, 100),
       updatedAt: new Date().toISOString(),
     };
     await persistGeneralSettings(
       updated,
       `School profile saved! Default school time zone: ${getCityLabelForTimeZone(updated.timezone)} (${updated.timezone}).`
     );
+  };
+
+  const handleSaveExamPortalRollout = async () => {
+    const updated: GeneralSettings = {
+      ...generalSettings,
+      schoolName: schoolName.trim() || generalSettings.schoolName || 'Heinfinity English',
+      tagline: tagline.trim() || generalSettings.tagline || 'Say it out loud.',
+      timezone: normalizeTimeZone(schoolTimezone),
+      examPortalMode,
+      examPortalTestStudentIds: examTestStudentIds.slice(0, 100),
+      updatedAt: new Date().toISOString(),
+    };
+    const label =
+      examPortalMode === 'on'
+        ? 'On for all students'
+        : examPortalMode === 'test_students'
+          ? `Test students only (${examTestStudentIds.length} selected)`
+          : 'Off (hidden from all students)';
+    await persistGeneralSettings(updated, `Exam Portal for students updated: ${label}.`);
   };
 
   const handleSaveInternationalPayments = async () => {
@@ -795,6 +839,121 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
             <Save className="w-4 h-4" />
             Save School Settings
           </button>
+
+          {/* Exam Portal for students rollout switch (Owner only, default Off) */}
+          <div className="mt-6 pt-6 border-t border-[#EFE5E3] dark:border-[#2E272B] space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h4 className="font-heading text-base text-[#1F1A1C] dark:text-[#F4EDEF]">
+                  Exam Portal for students
+                </h4>
+                <p className="text-[11px] text-[#6E6468] dark:text-[#A99EA2] mt-0.5">
+                  Keep Exams hidden until you have tested the SAMPLE exam. When Off, students do not see the Exams menu and no exam queries are sent.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveExamPortalRollout()}
+                className="hq-btn-primary text-xs shrink-0"
+              >
+                <Save className="w-4 h-4" />
+                Save Exam Portal setting
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {(
+                [
+                  { id: 'off', label: 'Off (default)', desc: 'Hidden from all students' },
+                  { id: 'test_students', label: 'Test students only', desc: 'Visible only to selected students' },
+                  { id: 'on', label: 'On', desc: 'Visible to all students' },
+                ] as const
+              ).map((opt) => (
+                <label
+                  key={opt.id}
+                  className={`p-3 rounded-xl border cursor-pointer flex items-start gap-2.5 transition-colors ${
+                    examPortalMode === opt.id
+                      ? 'border-[#8A1F31] bg-[#FDF6F7] dark:bg-[#2A191D]'
+                      : 'border-[#EFE5E3] dark:border-[#2E272B] bg-white dark:bg-[#181417]'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="examPortalMode"
+                    checked={examPortalMode === opt.id}
+                    onChange={() => setExamPortalMode(opt.id)}
+                    className="mt-0.5 accent-[#8A1F31]"
+                  />
+                  <div>
+                    <div className="font-semibold text-xs text-[#1F1A1C] dark:text-[#F4EDEF]">{opt.label}</div>
+                    <div className="text-[11px] text-[#6E6468] dark:text-[#A99EA2]">{opt.desc}</div>
+                  </div>
+                </label>
+              ))}
+            </div>
+
+            {examPortalMode === 'test_students' && (
+              <div className="p-4 rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#181417] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-xs">
+                    Choose test students by name ({examTestStudentIds.length} selected)
+                  </span>
+                  <input
+                    type="text"
+                    value={examStudentSearch}
+                    onChange={(e) => setExamStudentSearch(e.target.value)}
+                    placeholder="Search student name or email..."
+                    className="hq-input text-xs w-60"
+                  />
+                </div>
+                <div className="max-h-48 overflow-y-auto divide-y divide-[#EFE5E3] dark:divide-[#2E272B] border border-[#EFE5E3] dark:border-[#2E272B] rounded-lg bg-white dark:bg-[#1F1A1D]">
+                  {students
+                    .filter((s) => s.role === 'student')
+                    .filter((s) => {
+                      const q = examStudentSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        (s.displayName || '').toLowerCase().includes(q) ||
+                        (s.name || '').toLowerCase().includes(q) ||
+                        (s.email || '').toLowerCase().includes(q)
+                      );
+                    })
+                    .map((s) => {
+                      const checked = examTestStudentIds.includes(s.uid);
+                      return (
+                        <label
+                          key={s.uid}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer hover:bg-stone-50 dark:hover:bg-stone-800/40"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setExamTestStudentIds((prev) =>
+                                  e.target.checked
+                                    ? Array.from(new Set([...prev, s.uid])).slice(0, 100)
+                                    : prev.filter((id) => id !== s.uid)
+                                )
+                              }
+                              className="accent-[#8A1F31]"
+                            />
+                            <span className="font-medium truncate">
+                              {s.displayName || s.name || s.email}
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-[#6E6468] truncate">{s.email}</span>
+                        </label>
+                      );
+                    })}
+                  {students.filter((s) => s.role === 'student').length === 0 && (
+                    <p className="p-3 text-xs text-[#6E6468]">No student accounts loaded yet.</p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </form>
       )}
 

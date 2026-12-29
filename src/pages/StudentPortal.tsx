@@ -255,6 +255,7 @@ import {
   normalizeClassSessionsForStudent,
   SessionLessonResolverContext,
 } from '../utils/sessionLessonResolver';
+import { StudentExamsWorkspace } from '../components/exam/StudentExamsWorkspace';
 
 type StudentTab =
   | 'guide'
@@ -265,6 +266,7 @@ type StudentTab =
   | 'schedule'
   | 'comms'
   | 'work'
+  | 'exams'
   | 'grades'
   | 'invoices'
   | 'attendance'
@@ -338,6 +340,7 @@ export const StudentPortal: React.FC = () => {
         'overview',
         'lessons',
         'schedule',
+        'exams',
         'attendance',
         'reports',
         'billing',
@@ -355,6 +358,8 @@ export const StudentPortal: React.FC = () => {
       setActiveTab('overview');
     }
   }, [location.pathname, location.search]);
+
+  const [openExamsCount, setOpenExamsCount] = useState(0);
 
   const selectStudentTab = (tab: StudentTab) => {
     setActiveTab(tab);
@@ -434,6 +439,7 @@ export const StudentPortal: React.FC = () => {
   const [generalSettings, setGeneralSettings] = useState<GeneralSettings>(
     demoData.generalSettings
   );
+  const [generalSettingsLoaded, setGeneralSettingsLoaded] = useState<boolean>(false);
   const schoolTimeZone = useMemo(
     () => normalizeTimeZone(generalSettings?.timezone || DEFAULT_SCHOOL_TIMEZONE),
     [generalSettings?.timezone]
@@ -797,6 +803,7 @@ export const StudentPortal: React.FC = () => {
     setUnitProgress(dd.unitProgress.filter((up) => up.studentId === targetStudentId));
     setAllowedDomains(dd.generalSettings.allowedPracticeDomains);
     setGeneralSettings(dd.generalSettings);
+    setGeneralSettingsLoaded(true);
     setQuizzes(dd.quizzes.filter((q) => q.published));
     setQuizAttempts(dd.quizAttempts.filter((a) => a.studentId === targetStudentId));
     setSubmissions(dd.submissions.filter((s) => s.studentId === targetStudentId));
@@ -930,9 +937,12 @@ export const StudentPortal: React.FC = () => {
         if (genSnap && genSnap.exists()) {
           const gen = genSnap.data() as GeneralSettings;
           setGeneralSettings(gen);
+          setGeneralSettingsLoaded(true);
           if (gen.allowedPracticeDomains?.length) {
             setAllowedDomains(gen.allowedPracticeDomains);
           }
+        } else {
+          setGeneralSettingsLoaded(false);
         }
         if (pubSnap && pubSnap.exists()) {
           setPublicSiteConfig({
@@ -3451,6 +3461,23 @@ export const StudentPortal: React.FC = () => {
     [isGuardian, localGuideProgress, effectiveProfile?.guideProgress]
   );
 
+  const examPortalMode = generalSettingsLoaded
+    ? generalSettings?.examPortalMode || 'off'
+    : 'off';
+  const canStudentAccessExams =
+    !isGuardian &&
+    Boolean(targetStudentId) &&
+    (examPortalMode === 'on' ||
+      (examPortalMode === 'test_students' &&
+        Array.isArray(generalSettings?.examPortalTestStudentIds) &&
+        generalSettings.examPortalTestStudentIds.includes(targetStudentId)));
+
+  useEffect(() => {
+    if (activeTab === 'exams' && !canStudentAccessExams) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, canStudentAccessExams]);
+
   const studentSidebarGroups: SidebarNavGroup[] = [
     {
       title: t('nav.myClasses'),
@@ -3498,6 +3525,18 @@ export const StudentPortal: React.FC = () => {
           active: activeTab === 'work',
           onClick: () => selectStudentTab('work'),
         },
+        ...(canStudentAccessExams
+          ? [
+              {
+                id: 'exams',
+                label: t('nav.exams', 'Exams'),
+                icon: <FileText className="w-[18px] h-[18px]" />,
+                active: activeTab === 'exams',
+                badge: openExamsCount > 0 ? openExamsCount : undefined,
+                onClick: () => selectStudentTab('exams'),
+              },
+            ]
+          : []),
       ],
     },
     {
@@ -3669,6 +3708,11 @@ export const StudentPortal: React.FC = () => {
           title: t('nav.homework', 'Homework'),
           summary: t('student.workSub'),
         };
+      case 'exams':
+        return {
+          title: t('nav.exams', 'Exams'),
+          summary: t('nav.examStudentSub', 'Calm, timed exams assigned for your class and level.'),
+        };
       case 'grades':
         return {
           title: t('student.certificatesHeading'),
@@ -3759,7 +3803,7 @@ export const StudentPortal: React.FC = () => {
       }}
     >
       <div className="space-y-6">
-        {!isGuardian && activeTab !== 'guide' && (
+        {!isGuardian && activeTab !== 'guide' && activeTab !== 'exams' && (
           <StudentTabHelpBox studentId={targetStudentId} tabId={activeTab} />
         )}
         <FirstSignInTourModal
@@ -5208,6 +5252,16 @@ export const StudentPortal: React.FC = () => {
             </div>
           );
         })()}
+
+        {/* EXAMS PORTAL (strictly gated by Owner examPortalMode setting) */}
+        {activeTab === 'exams' && canStudentAccessExams && targetStudentId && (
+          <StudentExamsWorkspace
+            studentUid={targetStudentId}
+            studentName={displayName}
+            onPracticeWeakPoint={() => selectStudentTab('practice')}
+            onOpenCountChange={setOpenExamsCount}
+          />
+        )}
 
         {/* TAB 2B: HOMEWORK ONLY (/app/homework) — Quizzes live strictly in Practice & Quizzes */}
         {activeTab === 'work' && (
