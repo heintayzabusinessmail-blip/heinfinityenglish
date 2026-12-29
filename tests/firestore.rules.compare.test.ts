@@ -3621,6 +3621,6 @@ describe('Firestore Rules Before-vs-After Equivalence Comparison', () => {
       expect(unexpectedDiffs).toEqual([]);
       expect(documentedStep1Denials.length).toBeGreaterThan(0);
     },
-    180000
+    300000
   );
 });

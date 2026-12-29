@@ -179,6 +179,8 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
 
   const formatFriendlyError = useCallback(
     (err: unknown, fallback: string): string => {
+      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      console.warn('[Exams Firestore]', { code, message: err instanceof Error ? err.message : String(err || '') });
       if (isPermissionDeniedError(err)) {
         return isOwnerOrAdmin
           ? 'Exam rules are not published in Firebase yet.'

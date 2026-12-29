@@ -45,27 +45,25 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Shared document paths & accessors
-    function uPath(id) { return /databases/$(database)/documents/users/$(id); }
-    function rPath(email) { return /databases/$(database)/documents/roles/$(email); }
-    function cPath(id) { return /databases/$(database)/documents/classes/$(id); }
-    function jcPath(code) { return /databases/$(database)/documents/joinCodes/$(code); }
-    function sPath(id) { return /databases/$(database)/documents/sessions/$(id); }
-    function invPath(id) { return /databases/$(database)/documents/invoices/$(id); }
-    function exPath(id) { return /databases/$(database)/documents/exams/$(id); }
-    function eaPath(id) { return /databases/$(database)/documents/examAssignments/$(id); }
-    function attPath(id) { return /databases/$(database)/documents/examAttempts/$(id); }
-
-    function userDoc() { return get(uPath(me())).data; }
-    function cExists(id) { return exists(cPath(id)); }
-    function cDoc(id) { return get(cPath(id)).data; }
-    function jcExists(code) { return exists(jcPath(code)); }
-    function jcDoc(code) { return get(jcPath(code)).data; }
-    function sDoc(id) { return get(sPath(id)).data; }
-    function exExists(id) { return exists(exPath(id)); }
-    function exDoc(id) { return get(exPath(id)).data; }
-    function attExists(id) { return exists(attPath(id)); }
-    function attDoc(id) { return get(attPath(id)).data; }
+    // Shared document accessors (literal paths directly inside exists/get)
+    function uExists() { return exists(/databases/$(database)/documents/users/$(me())); }
+    function userDoc() { return get(/databases/$(database)/documents/users/$(me())).data; }
+    function rExists(email) { return exists(/databases/$(database)/documents/roles/$(email)); }
+    function rDoc(email) { return get(/databases/$(database)/documents/roles/$(email)).data; }
+    function cExists(id) { return exists(/databases/$(database)/documents/classes/$(id)); }
+    function cDoc(id) { return get(/databases/$(database)/documents/classes/$(id)).data; }
+    function jcExists(code) { return exists(/databases/$(database)/documents/joinCodes/$(code)); }
+    function jcDoc(code) { return get(/databases/$(database)/documents/joinCodes/$(code)).data; }
+    function sExists(id) { return exists(/databases/$(database)/documents/sessions/$(id)); }
+    function sDoc(id) { return get(/databases/$(database)/documents/sessions/$(id)).data; }
+    function invExists(id) { return exists(/databases/$(database)/documents/invoices/$(id)); }
+    function invDoc(id) { return get(/databases/$(database)/documents/invoices/$(id)).data; }
+    function exExists(id) { return exists(/databases/$(database)/documents/exams/$(id)); }
+    function exDoc(id) { return get(/databases/$(database)/documents/exams/$(id)).data; }
+    function eaExists(id) { return exists(/databases/$(database)/documents/examAssignments/$(id)); }
+    function eaDoc(id) { return get(/databases/$(database)/documents/examAssignments/$(id)).data; }
+    function attExists(id) { return exists(/databases/$(database)/documents/examAttempts/$(id)); }
+    function attDoc(id) { return get(/databases/$(database)/documents/examAttempts/$(id)).data; }
 
     // Bootstrapped owner identity (zero DB reads, enforces email_verified == true)
     function isBootstrappedOwner() {
@@ -73,7 +71,7 @@ service cloud.firestore {
     }
 
     function hasUserDoc() {
-      return isVerified() && exists(uPath(me()));
+      return isVerified() && uExists();
     }
 
     function getUserRole() {
@@ -148,9 +146,9 @@ service cloud.firestore {
     }
 
     function hasActiveRoleInvite(d) {
-      return exists(rPath(request.auth.token.email))
-        && get(rPath(request.auth.token.email)).data.active == true
-        && d.role == get(rPath(request.auth.token.email)).data.role
+      return rExists(request.auth.token.email)
+        && rDoc(request.auth.token.email).active == true
+        && d.role == rDoc(request.auth.token.email).role
         && d.role in ['admin', 'teacher', 'guardian', 'student']
         && (!('trustedTeacher' in d) || d.trustedTeacher == false)
         && !('parentProctorAgreed' in d);
@@ -473,7 +471,7 @@ service cloud.firestore {
     }
 
     function isSessionAttendanceWindowAllowed(sessionId, d) {
-      return exists(sPath(sessionId))
+      return sExists(sessionId)
         && d.studentId in sDoc(sessionId).studentIds
         && sDoc(sessionId).startAtUtc is timestamp
         && request.time >= sDoc(sessionId).startAtUtc - duration.value(15, 'm')
@@ -1314,7 +1312,7 @@ service cloud.firestore {
 
     match /enrollments/{enrollmentId} {
       allow get: if okId(enrollmentId) && canReadClassScoped(existing());
-      allow list: if isVerified() && canReadClassScoped(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me() || me() in resource.data.teacherIds);
       allow create: if isOwner() || (okId(enrollmentId) && isValidEnrollment(incoming()) && (
         isAdminOrTeacher(incoming()) || validEnrollJoinCode(incoming())
       ));
@@ -1354,13 +1352,13 @@ service cloud.firestore {
         )
       );
       allow list: if isVerified() && (
-        isOwnerOrAdmin() || isTeacherInOpt(resource.data)
+        isOwnerOrAdmin() || ('teacherIds' in resource.data && me() in resource.data.teacherIds)
         || (
           resource.data.published == true
           && (
             ('studentIds' in resource.data && me() in resource.data.studentIds)
             || isStudentLevelAllowed(resource.data.levelId)
-            || inClassOrOpen(resource.data)
+            || ('classId' in resource.data && isValidId(resource.data.classId) && cExists(resource.data.classId) && (me() in cDoc(resource.data.classId).studentIds || cDoc(resource.data.classId).joinCodeActive == true))
           )
         )
       );
@@ -1373,7 +1371,7 @@ service cloud.firestore {
 
     match /unitProgress/{progressId} {
       allow get: if okId(progressId) && canReadClassScopedOptT(existing());
-      allow list: if isVerified() && canReadClassScopedOptT(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me() || ('teacherIds' in resource.data && me() in resource.data.teacherIds));
       allow create: if okId(progressId) && isValidUnitProgress(incoming()) && (
         isOwnerOrAdmin() || (isTeacher() && isTeacherInOpt(incoming()))
       );
@@ -1385,7 +1383,7 @@ service cloud.firestore {
 
     match /sessions/{sessionId} {
       allow get: if okId(sessionId) && canReadSession(existing());
-      allow list: if isVerified() && canReadSession(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || me() in resource.data.teacherIds || me() in resource.data.studentIds || ('guardianIds' in resource.data && me() in resource.data.guardianIds) || inClassStudents(resource.data.classId));
       allow create: if isOwner() || (okId(sessionId) && isValidSession(incoming()) && isAdminOrTeacher(incoming()));
       allow update: if isOwner() || (okId(sessionId) && isValidSession(incoming()) && (
         isOwnerOrAdmin()
@@ -1416,7 +1414,7 @@ service cloud.firestore {
 
     match /attendance/{attendanceId} {
       allow get: if okId(attendanceId) && canReadClassScoped(existing());
-      allow list: if isVerified() && canReadClassScoped(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me() || me() in resource.data.teacherIds);
       allow create: if okId(attendanceId) && isValidAttendance(incoming())
         && isSessionAttendanceWindowAllowed(incoming().sessionId, incoming())
         && (
@@ -1486,7 +1484,7 @@ service cloud.firestore {
         isOwnerOrAdmin() || (resource == null && isActiveStudent())
         || (resource != null && canReadClassScopedOptT(existing()))
       );
-      allow list: if isVerified() && canReadClassScopedOptT(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me() || ('teacherIds' in resource.data && me() in resource.data.teacherIds));
       allow create: if okId(attemptId) && isValidQuizAttempt(incoming()) && (
         isOwnerOrAdmin()
         || (incoming().studentId == me() && noKeys(incoming(), ['overrideHistory', 'overriddenBy', 'overriddenAt', 'manualOverrideReason']))
@@ -1499,7 +1497,7 @@ service cloud.firestore {
 
     match /submissions/{submissionId} {
       allow get: if okId(submissionId) && canReadClassScoped(existing());
-      allow list: if isVerified() && canReadClassScoped(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me() || me() in resource.data.teacherIds);
       allow create: if okId(submissionId) && isValidSubmission(incoming()) && (
         isOwnerOrAdmin()
         || (
@@ -1528,7 +1526,7 @@ service cloud.firestore {
 
     match /grades/{gradeId} {
       allow get: if okId(gradeId) && canReadClassScoped(existing());
-      allow list: if isVerified() && canReadClassScoped(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me() || me() in resource.data.teacherIds);
       allow create: if okId(gradeId) && isValidGrade(incoming()) && isAdminOrTeacher(incoming());
       allow update: if okId(gradeId) && isValidGrade(incoming()) && (
         isOwnerOrAdmin()
@@ -1549,14 +1547,14 @@ service cloud.firestore {
 
     match /reportCards/{reportCardId} {
       allow get: if okId(reportCardId) && canReadClassScoped(existing());
-      allow list: if isVerified() && canReadClassScoped(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me() || me() in resource.data.teacherIds);
       allow create, update: if okId(reportCardId) && isValidReportCard(incoming()) && isAdminOrTeacher(incoming());
       allow delete: if isValidId(reportCardId) && isOwner();
     }
 
     match /certificates/{certId} {
       allow get: if isValidCode(certId) && (existing().revoked == false || isOwnerOrAdmin() || (isVerified() && existing().studentId == me()));
-      allow list: if isVerified() && canReadClassScoped(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me() || me() in resource.data.teacherIds);
       allow create, update: if isValidCode(certId) && isVerified() && isValidCertificate(incoming()) && isAdminOrTeacher(incoming());
       allow delete: if isValidCode(certId) && isOwner();
     }
@@ -1581,7 +1579,7 @@ service cloud.firestore {
 
     match /invoices/{invoiceId} {
       allow get: if okId(invoiceId) && canReadStudent(existing());
-      allow list: if isVerified() && canReadStudent(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me());
       allow create: if isOwner() || (okId(invoiceId) && isValidInvoice(incoming()) && (
         isStaff()
         || (
@@ -1603,13 +1601,13 @@ service cloud.firestore {
 
     match /payments/{paymentId} {
       allow get: if okId(paymentId) && canReadStudent(existing());
-      allow list: if isVerified() && canReadStudent(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me());
       allow create: if okId(paymentId) && isValidPaymentProof(incoming()) && (
         isOwnerOrAdmin()
         || (
           incoming().studentId == me() && incoming().status == 'Pending'
           && noKeys(incoming(), ['verifiedBy', 'verifiedAt', 'receiptNumber'])
-          && exists(invPath(incoming().invoiceId)) && get(invPath(incoming().invoiceId)).data.studentId == me()
+          && invExists(incoming().invoiceId) && invDoc(incoming().invoiceId).studentId == me()
         )
       );
       allow update: if okId(paymentId) && isValidPaymentProof(incoming()) && (
@@ -1624,14 +1622,14 @@ service cloud.firestore {
 
     match /refunds/{refundId} {
       allow get: if okId(refundId) && canReadStudent(existing());
-      allow list: if isVerified() && canReadStudent(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me());
       allow create, update: if isValidId(refundId) && isOwnerOrAdmin() && isValidRefund(incoming());
       allow delete: if isValidId(refundId) && isOwner();
     }
 
     match /credits/{creditId} {
       allow get: if okId(creditId) && canReadStudent(existing());
-      allow list: if isVerified() && canReadStudent(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me());
       allow create, update: if isValidId(creditId) && isOwnerOrAdmin() && isValidStoreCredit(incoming());
       allow delete: if isValidId(creditId) && isOwner();
     }
@@ -1679,7 +1677,7 @@ service cloud.firestore {
 
     match /rescheduleRequests/{reqId} {
       allow get: if okId(reqId) && canReadClassScoped(existing());
-      allow list: if isVerified() && canReadClassScoped(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me() || me() in resource.data.teacherIds);
       allow create: if okId(reqId) && isValidRescheduleRequest(incoming()) && (
         isOwnerOrAdmin() || (incoming().studentId == me() && incoming().status == 'Pending' && noKeys(incoming(), ['reviewedBy', 'reviewNote']))
       );
@@ -1717,7 +1715,7 @@ service cloud.firestore {
 
     match /messages/{messageId} {
       allow get: if okId(messageId) && canReadClassScoped(existing());
-      allow list: if isVerified() && canReadClassScoped(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me() || me() in resource.data.teacherIds);
       allow create: if okId(messageId) && isValidDirectMessage(incoming()) && incoming().senderUid == me() && (
         isOwnerOrAdmin() || incoming().studentId == me() || (isTeacher() && me() in incoming().teacherIds)
       );
@@ -1944,21 +1942,21 @@ service cloud.firestore {
 
     match /studentMastery/{studentId} {
       allow get: if okId(studentId) && canReadMastery(existing());
-      allow list: if isVerified() && canReadMastery(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || resource.data.guardianUid == me() || (isTeacher() && 'teacherIds' in resource.data && me() in resource.data.teacherIds));
       allow create, update: if okId(studentId) && isValidStudentMastery(incoming()) && (isOwnerOrAdmin() || (studentId == me() && incoming().studentId == me()));
       allow delete: if isValidId(studentId) && isOwnerOrAdmin();
     }
 
     match /presence/{studentId} {
       allow get: if okId(studentId) && canReadStudentTeacherOpt(existing());
-      allow list: if isVerified() && canReadStudentTeacherOpt(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || (isTeacher() && 'teacherIds' in resource.data && me() in resource.data.teacherIds));
       allow create, update: if okId(studentId) && isValidPresence(incoming()) && studentId == me() && incoming().studentId == me() && incoming().lastActiveAt == request.time;
       allow delete: if isValidId(studentId) && isOwner();
     }
 
     match /activityEvents/{eventId} {
       allow get: if okId(eventId) && canReadStudentTeacherOpt(existing());
-      allow list: if isVerified() && canReadStudentTeacherOpt(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || (isTeacher() && 'teacherIds' in resource.data && me() in resource.data.teacherIds));
       allow create: if okId(eventId) && isValidActivityEvent(incoming()) && incoming().studentId == me() && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(eventId) && isOwner();
@@ -1975,7 +1973,7 @@ service cloud.firestore {
         )
       );
       allow list: if isVerified() && (
-        isAdminOrTeacher(resource.data) || me() in resource.data.studentIds
+        isOwnerOrAdmin() || (isTeacher() && me() in resource.data.teacherIds) || me() in resource.data.studentIds
         || ('guardianIds' in resource.data && me() in resource.data.guardianIds)
         || me() in cDoc(resource.data.classId).studentIds
       );
@@ -2001,7 +1999,7 @@ service cloud.firestore {
         )
       );
       allow list: if isVerified() && (
-        isAdminOrTeacher(resource.data) || me() in resource.data.studentIds
+        isOwnerOrAdmin() || (isTeacher() && me() in resource.data.teacherIds) || me() in resource.data.studentIds
         || ('guardianIds' in resource.data && me() in resource.data.guardianIds)
         || ('assignedStudentIds' in resource.data && me() in resource.data.assignedStudentIds)
         || (resource.data.status == 'published' && me() in cDoc(resource.data.classId).studentIds)
@@ -2242,7 +2240,7 @@ service cloud.firestore {
 
     match /exams/{examId} {
       allow get: if isValidExamId(examId) && isVerified() && resource != null && isAdminOrTeacher(existing());
-      allow list: if isVerified() && isAdminOrTeacher(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || (isTeacher() && me() in resource.data.teacherIds));
       allow create: if isValidExamId(examId) && isVerified() && isValidExamDoc(incoming(), examId) && incoming().createdAt == request.time
         && (isOwnerOrAdmin() || (isTeacher() && me() in incoming().teacherIds && incoming().createdBy == me()));
       allow update: if isValidExamId(examId) && isVerified() && isValidExamDoc(incoming(), examId) && sameFields(['createdBy', 'createdAt'])
@@ -2255,7 +2253,7 @@ service cloud.firestore {
         isAdminOrTeacher(existing())
         || (isActiveStudent() && attExists(existing().examId + '_' + me() + '_1'))
       );
-      allow list: if isVerified() && isAdminOrTeacher(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || (isTeacher() && me() in resource.data.teacherIds));
       allow create: if okId(chunkId) && isValidExamContentCreate(incoming(), chunkId) && canWriteExamChild(incoming());
       allow update: if okId(chunkId) && isValidExamContentBody(incoming()) && (
         (isOwnerOrAdmin() && onlyChanged(['teacherIds', 'chunkCount', 'items', 'passages', 'audioAssets', 'essayTopics', 'partMeta', 'instructions', 'updatedAt']))
@@ -2266,7 +2264,7 @@ service cloud.firestore {
 
     match /examKeys/{keyId} {
       allow get: if okId(keyId) && resource != null && isAdminOrTeacher(existing());
-      allow list: if isVerified() && isAdminOrTeacher(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || (isTeacher() && me() in resource.data.teacherIds));
       allow create: if okId(keyId) && isValidExamKeyDoc(incoming(), keyId) && canWriteExamChild(incoming());
       allow update: if okId(keyId) && incoming().updatedAt == request.time
         && mapMax(incoming().answersByQuestionId, 200) && mapMax(incoming().acceptedOverridesByQuestionId, 200) && (
@@ -2278,7 +2276,7 @@ service cloud.firestore {
 
     match /examAssignments/{assignmentId} {
       allow get: if okId(assignmentId) && resource != null && (isAdminOrTeacher(existing()) || (isActiveStudent() && me() in existing().studentIds));
-      allow list: if isVerified() && (isAdminOrTeacher(resource.data) || (isActiveStudent() && me() in resource.data.studentIds));
+      allow list: if isVerified() && (isOwnerOrAdmin() || (isTeacher() && me() in resource.data.teacherIds) || (isActiveStudent() && me() in resource.data.studentIds));
       allow create: if okId(assignmentId) && isValidExamAssignCreate(incoming(), assignmentId)
         && exExists(incoming().examId)
         && (isOwnerOrAdmin() || (isTeacher() && me() in incoming().teacherIds && incoming().createdBy == me() && me() in exDoc(incoming().examId).teacherIds));
@@ -2295,10 +2293,10 @@ service cloud.firestore {
         || (resource != null && (existing().studentId == me() || (isTeacher() && me() in existing().teacherIds)))
         || (resource == null && isActiveStudent() && attemptId.matches('^[a-zA-Z0-9_\\-]+_' + me() + '_[0-9]+$'))
       );
-      allow list: if isVerified() && (isAdminOrTeacher(resource.data) || resource.data.studentId == me());
+      allow list: if isVerified() && (isOwnerOrAdmin() || resource.data.studentId == me() || (isTeacher() && me() in resource.data.teacherIds));
       allow create: if okId(attemptId) && isValidExamAttemptCreate(incoming(), attemptId)
-        && isActiveStudent() && exists(eaPath(incoming().assignmentId))
-        && matchesAssignForAttempt(incoming(), get(eaPath(incoming().assignmentId)).data, me())
+        && isActiveStudent() && eaExists(incoming().assignmentId)
+        && matchesAssignForAttempt(incoming(), eaDoc(incoming().assignmentId), me())
         && prevExamAttemptDone(incoming().examId, me(), incoming().attemptNo);
       allow update: if okId(attemptId) && (
         (existing().studentId == me() && isValidStudentAttemptDelta(incoming(), existing()))
@@ -2310,7 +2308,7 @@ service cloud.firestore {
 
     match /examResults/{attemptId} {
       allow get: if okId(attemptId) && resource != null && (isAdminOrTeacher(existing()) || (existing().studentId == me() && existing().returnedToStudent == true));
-      allow list: if isVerified() && (isAdminOrTeacher(resource.data) || (resource.data.studentId == me() && resource.data.returnedToStudent == true));
+      allow list: if isVerified() && (isOwnerOrAdmin() || (resource.data.studentId == me() && resource.data.returnedToStudent == true) || (isTeacher() && me() in resource.data.teacherIds));
       allow create: if okId(attemptId) && isValidExamResultCreate(incoming(), attemptId) && canWriteAttemptChild(incoming(), attemptId);
       allow update: if okId(attemptId) && isValidExamResultMut(incoming()) && (
         (isOwnerOrAdmin() && onlyChanged(examResultMutKeys().concat(['teacherIds'])))
@@ -2321,7 +2319,7 @@ service cloud.firestore {
 
     match /examProctorReports/{attemptId} {
       allow get: if okId(attemptId) && resource != null && isAdminOrTeacher(existing());
-      allow list: if isVerified() && isAdminOrTeacher(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || (isTeacher() && me() in resource.data.teacherIds));
       allow create: if okId(attemptId) && isValidExamReportCreate(incoming(), attemptId) && canWriteAttemptChild(incoming(), attemptId);
       allow update: if okId(attemptId) && isValidExamReportMut(incoming()) && (
         (isOwnerOrAdmin() && onlyChanged(examReportMutKeys().concat(['teacherIds'])))
@@ -2332,7 +2330,7 @@ service cloud.firestore {
 
     match /examProctorPhotos/{photoId} {
       allow get: if okId(photoId) && resource != null && isAdminOrTeacher(existing());
-      allow list: if isVerified() && isAdminOrTeacher(resource.data);
+      allow list: if isVerified() && (isOwnerOrAdmin() || (isTeacher() && me() in resource.data.teacherIds));
       allow create: if okId(photoId) && isValidExamPhotoCreate(incoming(), photoId)
         && attExists(incoming().attemptId) && matchesAttemptForPhoto(incoming(), attDoc(incoming().attemptId), me());
       allow update: if false;

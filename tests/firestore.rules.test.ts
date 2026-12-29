@@ -1444,5 +1444,32 @@ describe('Heinfinity English — Full firestore.rules security suite (a–y)', (
       })
     );
   });
+
+  it('z4) owner and teacher can list exams and examAssignments on empty and populated collections; student refused on exams', async () => {
+    const owner = ctxFor(OWNER_UID, OWNER_EMAIL);
+    const t1 = ctxFor(TEACHER_1_UID, 't1@test.local');
+    const s1 = ctxFor(STUDENT_1_UID, 's1@test.local');
+
+    // Empty collections (exact StaffExamsWorkspace home queries)
+    await assertSucceeds(getDocs(query(collection(owner, 'exams'), limit(120))));
+    await assertSucceeds(getDocs(query(collection(owner, 'examAssignments'), limit(120))));
+    await assertSucceeds(
+      getDocs(query(collection(t1, 'exams'), where('teacherIds', 'array-contains', TEACHER_1_UID), limit(120)))
+    );
+    await assertSucceeds(
+      getDocs(
+        query(collection(t1, 'examAssignments'), where('teacherIds', 'array-contains', TEACHER_1_UID), limit(120))
+      )
+    );
+    await assertFails(getDocs(query(collection(s1, 'exams'), limit(120))));
+
+    // Populated collections
+    await assertSucceeds(setDoc(doc(owner, 'exams', EXAM_ID), makeExamPayload([TEACHER_1_UID], OWNER_UID)));
+    await assertSucceeds(getDocs(query(collection(owner, 'exams'), limit(120))));
+    await assertSucceeds(
+      getDocs(query(collection(t1, 'exams'), where('teacherIds', 'array-contains', TEACHER_1_UID), limit(120)))
+    );
+  });
 });
+
 
