@@ -90,8 +90,11 @@ export interface ExamAudioAsset {
   id: string; // Opaque ID (never reveals answer)
   partNumber: number;
   title: string;
-  sourceType: 'mp3_url' | 'youtube_unlisted' | 'tts_sample';
+  sourceType: 'mp3_url' | 'youtube' | 'youtube_unlisted' | 'tts_sample';
   url?: string;
+  youtubeVideoId?: string;
+  startSeconds?: number;
+  endSeconds?: number;
   sampleSpokenText?: string; // Only for built-in SAMPLE demo audio synthesis
   maxPlays: number; // Default 2
 }
@@ -160,6 +163,8 @@ export interface ExamQuestionKeyEntry {
   fromQuestionBank?: boolean;
   bankQuestionId?: string;
   transcript?: string; // Teacher-only audio transcript (NEVER stored in examContent)
+  answerTimeSeconds?: number; // Teacher-only timestamp inside listening clip (NEVER in examContent)
+  evidenceNote?: string; // Short teacher-only evidence note <= 12 words (NEVER full transcript, NEVER in examContent)
   // For multiple_choice / true_false_ng: opaque option ID
   correctOptionId?: string;
   // For matching: map of leftId -> rightId

@@ -26,7 +26,15 @@ import {
   Undo2,
   Volume2,
   X,
+  Youtube,
 } from 'lucide-react';
+import { auth } from '../../firebase/config';
+import {
+  formatMmSs,
+  isYouTubeAudioAsset,
+  resolveYouTubeAssetMeta,
+} from '../../utils/youtubeListening';
+import { YouTubeListeningModal } from './YouTubeListeningModal';
 import type { Level, QuestionBankItem } from '../../types/hq';
 import type {
   ExamAudioAsset,
@@ -167,6 +175,7 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
   const [audioTestStatus, setAudioTestStatus] = useState<
     Record<string, 'idle' | 'testing' | 'ok' | 'failed'>
   >({});
+  const [showYouTubeModal, setShowYouTubeModal] = useState(false);
 
   // Check My Exam modal
   const [checkReport, setCheckReport] = useState<ExamCheckReport | null>(null);
@@ -563,10 +572,37 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
     setBulkSelectedIds([]);
   };
 
-  // Test audio link in real HTML5 Audio
+  // Test audio link (MP3 via HTML5 Audio, YouTube via server oEmbed check)
+  const checkYouTubeVideoStillWorks = async (asset: ExamAudioAsset): Promise<boolean> => {
+    const meta = resolveYouTubeAssetMeta(asset);
+    if (!meta) return false;
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      const resp = await fetch('/api/exam/youtube-questions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ action: 'check_video', videoUrl: meta.canonicalUrl }),
+      });
+      const data = (await resp.json()) as { ok?: boolean };
+      return Boolean(resp.ok && data.ok);
+    } catch {
+      return false;
+    }
+  };
+
   const handleTestAudio = (asset: ExamAudioAsset) => {
     if (asset.sourceType === 'tts_sample') {
       setAudioTestStatus((prev) => ({ ...prev, [asset.id]: 'ok' }));
+      return;
+    }
+    if (isYouTubeAudioAsset(asset)) {
+      setAudioTestStatus((prev) => ({ ...prev, [asset.id]: 'testing' }));
+      void checkYouTubeVideoStillWorks(asset).then((ok) => {
+        setAudioTestStatus((prev) => ({ ...prev, [asset.id]: ok ? 'ok' : 'failed' }));
+      });
       return;
     }
     const playUrl = normalizeAudioPlayUrl(asset.url || '');
@@ -605,9 +641,20 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
     setCheckReport(report);
   };
 
-  // Finish -> checks Red issues first, marks exam `ready`
+  // Finish -> checks YouTube videos still work + Red issues first, marks exam `ready`
   const handleFinishExam = async () => {
-    const report = checkExamDraft(draft, failedAudioIds);
+    const nextFailed = new Set(failedAudioIds);
+    const ytAssets = draft.audioAssets.filter((a) => isYouTubeAudioAsset(a));
+    if (ytAssets.length > 0) {
+      for (const yt of ytAssets) {
+        setAudioTestStatus((prev) => ({ ...prev, [yt.id]: 'testing' }));
+        const ok = await checkYouTubeVideoStillWorks(yt);
+        setAudioTestStatus((prev) => ({ ...prev, [yt.id]: ok ? 'ok' : 'failed' }));
+        if (ok) nextFailed.delete(yt.id);
+        else nextFailed.add(yt.id);
+      }
+    }
+    const report = checkExamDraft(draft, nextFailed);
     if (!report.canFinish) {
       setCheckReport(report);
       return;
@@ -1399,34 +1446,53 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
                       {isMy ? `နားထောင်ရန် အသံဖိုင်များ (${draft.audioAssets.length})` : `Listening audio (${draft.audioAssets.length})`}
                     </span>
                     {!isLocked && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingAudioId(null);
-                          setAudioTitle('');
-                          setAudioUrl('');
-                          setAudioMaxPlays(2);
-                          setAudioTranscript('');
-                          setShowAudioEditor((v) => !v);
-                        }}
-                        className="text-xs font-medium text-rose-800 dark:text-rose-300 hover:underline"
-                      >
-                        + {isMy ? 'အသံဖိုင် ထည့်မည်' : 'Add audio'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowYouTubeModal(true)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-900 text-white text-xs font-medium hover:bg-rose-800"
+                        >
+                          <Youtube className="w-3.5 h-3.5" />
+                          Make questions from YouTube
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingAudioId(null);
+                            setAudioTitle('');
+                            setAudioUrl('');
+                            setAudioMaxPlays(2);
+                            setAudioTranscript('');
+                            setShowAudioEditor((v) => !v);
+                          }}
+                          className="text-xs font-medium text-rose-800 dark:text-rose-300 hover:underline"
+                        >
+                          + {isMy ? 'အသံဖိုင် ထည့်မည်' : 'Add MP3 audio'}
+                        </button>
+                      </div>
                     )}
                   </div>
                   {draft.audioAssets.map((a) => {
                     const st = audioTestStatus[a.id] || 'idle';
+                    const isYt = isYouTubeAudioAsset(a);
+                    const ytMeta = isYt ? resolveYouTubeAssetMeta(a) : null;
                     return (
                       <div
                         key={a.id}
                         className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 rounded px-2.5 py-2"
                       >
                         <div className="min-w-0">
-                          <div className="font-medium truncate">{a.title}</div>
+                          <div className="font-medium truncate flex items-center gap-1.5">
+                            {isYt && <Youtube className="w-3.5 h-3.5 text-rose-700 shrink-0" />}
+                            <span>{a.title}</span>
+                          </div>
                           <div className="text-[11px] text-stone-500">
                             Max plays: {a.maxPlays} ·{' '}
-                            {draft.audioTranscripts[a.id] ? 'Transcript saved (teacher-only)' : 'No transcript'}
+                            {isYt && ytMeta
+                              ? `YouTube clip ${formatMmSs(ytMeta.startSeconds)}–${ytMeta.endSeconds !== undefined ? formatMmSs(ytMeta.endSeconds) : 'end'} · No transcript required`
+                              : draft.audioTranscripts[a.id]
+                                ? 'Transcript saved (teacher-only)'
+                                : 'No transcript'}
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -2189,6 +2255,56 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* YouTube Listening Question Maker Modal */}
+      {showYouTubeModal && activePart && activePart.code === 'L' && (
+        <YouTubeListeningModal
+          isOpen={showYouTubeModal}
+          examId={draft.id}
+          examLevelId={draft.levelId}
+          partNumber={activePart.partNumber}
+          defaultUnitTag={draft.unitTags?.[0] || ''}
+          onClose={() => setShowYouTubeModal(false)}
+          onAddToExam={({ audioAsset, items, answersByQuestionId }) => {
+            updateDraft((prev) => {
+              const startIdx = prev.items.length;
+              const reindexed = items.map((it, idx) => ({
+                ...it,
+                orderIndex: startIdx + idx,
+              }));
+              const nextPartBlueprint = prev.blueprint.map((p) => {
+                if (p.partNumber !== activePart.partNumber) return p;
+                const partTotal = prev.items.filter((x) => x.partNumber === p.partNumber).length + reindexed.length;
+                return {
+                  ...p,
+                  itemCount: Math.max(p.itemCount, partTotal),
+                  addedCount: partTotal,
+                  points: Math.max(
+                    p.points,
+                    prev.items
+                      .filter((x) => x.partNumber === p.partNumber)
+                      .reduce((s, x) => s + Number(x.points || 0), 0) +
+                      reindexed.reduce((s, x) => s + Number(x.points || 0), 0)
+                  ),
+                };
+              });
+              return {
+                ...prev,
+                blueprint: nextPartBlueprint,
+                audioAssets: [...prev.audioAssets, audioAsset],
+                items: [...prev.items, ...reindexed],
+                answersByQuestionId: {
+                  ...prev.answersByQuestionId,
+                  ...answersByQuestionId,
+                },
+              };
+            });
+            setSaveMessage(
+              `Added ${items.length} YouTube listening question${items.length === 1 ? '' : 's'} — remember to save your exam.`
+            );
+          }}
+        />
       )}
     </div>
   );

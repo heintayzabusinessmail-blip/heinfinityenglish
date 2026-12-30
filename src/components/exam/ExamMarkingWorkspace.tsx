@@ -31,6 +31,7 @@ import {
   gradeExamAttempt,
   sumEssayRubric,
 } from '../../utils/examGrading';
+import { excuseAudioKey, getExcusedAudioIds } from '../../utils/youtubeListening';
 import {
   loadExamContentAndKeyForStaff,
   loadProctorPhotosForAttempt,
@@ -208,6 +209,14 @@ export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
   const essayTopics = useMemo(
     () => loadedChunks.flatMap((c) => c.essayTopics || []),
     [loadedChunks]
+  );
+  const loadedAudioAssets = useMemo(
+    () => loadedChunks.flatMap((c) => c.audioAssets || []),
+    [loadedChunks]
+  );
+  const excusedAudioIds = useMemo(
+    () => getExcusedAudioIds(fillBlankOverrides),
+    [fillBlankOverrides]
   );
 
   const similarityMatches = useMemo(() => {
@@ -584,9 +593,60 @@ export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
 
             {/* Parts 1-7 Auto-marked Review + Fill-blank Overrides */}
             <div className="bg-white border border-stone-200 rounded-lg p-5 space-y-3">
-              <h3 className="text-base font-semibold text-stone-900">
-                Parts 1–7 · Auto-marked Items ({liveGraded.autoScore} / {liveGraded.autoMaxScore})
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-semibold text-stone-900">
+                  Parts 1–7 · Auto-marked Items ({liveGraded.autoScore} / {liveGraded.autoMaxScore})
+                </h3>
+              </div>
+
+              {loadedAudioAssets.length > 0 && (
+                <div className="p-3 rounded-md bg-stone-50 border border-stone-200 space-y-2 text-xs">
+                  <div className="font-semibold text-stone-700">
+                    Listening parts (if video/audio failed for this student)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {loadedAudioAssets.map((aud) => {
+                      const isExcused = excusedAudioIds.has(aud.id);
+                      return (
+                        <button
+                          key={aud.id}
+                          type="button"
+                          onClick={() => {
+                            const key = excuseAudioKey(aud.id);
+                            setFillBlankOverrides((prev) => {
+                              const next = { ...prev };
+                              if (isExcused) {
+                                delete next[key];
+                              } else {
+                                next[key] = {
+                                  accepted: true,
+                                  note: `Removed ${aud.title} (video/audio failed)`,
+                                };
+                              }
+                              return next;
+                            });
+                          }}
+                          className={`px-2.5 py-1.5 rounded border text-xs font-medium ${
+                            isExcused
+                              ? 'border-amber-600 bg-amber-50 text-amber-900'
+                              : 'border-stone-300 bg-white text-stone-700 hover:bg-stone-100'
+                          }`}
+                        >
+                          {isExcused
+                            ? `Restore "${aud.title}"`
+                            : `Remove "${aud.title}" for this student`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {excusedAudioIds.size > 0 && (
+                    <p className="text-[11px] text-amber-800">
+                      Totals are calculated from the remaining points only. Press Save draft or Return to save.
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div className="divide-y divide-stone-200 max-h-80 overflow-y-auto">
                 {liveGraded.questionOutcomes
                   .filter((q) => q.type !== 'essay')

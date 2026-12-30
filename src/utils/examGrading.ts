@@ -13,6 +13,7 @@ import type {
   ExamUnitScoreSummary,
   ExamWeakPointSummary,
 } from '../types/exam';
+import { getExcusedAudioIds } from './youtubeListening';
 
 /**
  * Standalone Exam Marking Engine (Parts 1-7 auto-marking + essay score totals + proctor report analysis).
@@ -306,11 +307,28 @@ export function gradeExamAttempt(params: {
   const topicAcc = new Map<string, { label: string; unitTag?: string; missed: number; total: number }>();
 
   const { score: essayScore } = sumEssayRubric(essayRubric);
+  const excusedAudioIds = getExcusedAudioIds(fillBlankOverrides);
 
   for (const item of items) {
     const keyEntry = keyDoc.answersByQuestionId[item.id];
     const keyOverride = keyDoc.acceptedOverridesByQuestionId?.[item.id];
     const fbOverride = fillBlankOverrides[item.id];
+
+    // If teacher removed this listening clip for this student (e.g. video failed), mark from remaining points
+    if (item.audioId && excusedAudioIds.has(item.audioId) && item.type !== 'essay') {
+      outcomes.push({
+        questionId: item.id,
+        partNumber: item.partNumber,
+        partCode: item.partCode,
+        type: item.type,
+        earned: 0,
+        max: 0,
+        correct: true,
+        studentDisplay: 'Excused (video/audio removed by teacher)',
+      });
+      continue;
+    }
+
     const outcome = gradeSingleExamItem({
       item,
       keyEntry,

@@ -7,6 +7,7 @@ import { GoogleGenAI } from '@google/genai';
 import { parseAttachedB2CsvToBankAndQuizzes } from './src/utils/b2BankLoader';
 import { gradeSingleQuestion } from './src/utils/quizEngine';
 import type { QuizAnswerRecord, QuizQuestion } from './src/types/hq';
+import { handleYouTubeQuestionsRequest } from './api/exam/youtube-questions';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -950,6 +951,26 @@ async function startServer() {
         detail: err instanceof Error ? err.message : 'Failed to send email.',
       });
     }
+  });
+
+  app.post('/api/exam/youtube-questions', async (req, res) => {
+    const apiRes = {
+      status: (code: number) => {
+        res.status(code);
+        return apiRes;
+      },
+      json: (payload: unknown) => {
+        res.json(payload);
+      },
+    };
+    await handleYouTubeQuestionsRequest(
+      {
+        method: req.method,
+        headers: req.headers as Record<string, string | string[] | undefined>,
+        body: req.body,
+      },
+      apiRes
+    );
   });
 
   if (!isProduction) {

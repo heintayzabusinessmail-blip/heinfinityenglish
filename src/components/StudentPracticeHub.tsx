@@ -295,7 +295,14 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
 
   const computedMastery = useMemo(() => {
     if (masteryDoc && masteryDoc.studentId === studentId && attempts.length === 0) {
-      return masteryDoc;
+      return {
+        ...masteryDoc,
+        xp: Number(masteryDoc.xp ?? 0),
+        streakDays: Number(masteryDoc.streakDays ?? 0),
+        weeklyMinutes: Number(masteryDoc.weeklyMinutes ?? 0),
+        badges: Array.isArray(masteryDoc.badges) ? masteryDoc.badges : [],
+        byTag: masteryDoc.byTag && typeof masteryDoc.byTag === 'object' ? masteryDoc.byTag : {},
+      };
     }
     return computeStudentMasteryDoc({
       studentId,
@@ -643,7 +650,7 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
               <Sparkles className="w-4 h-4 text-[#8A1F31]" />
             </div>
             <p className="font-heading text-2xl font-bold text-[#1F1A1C] dark:text-[#F4EDEF] mt-1 tabular-nums">
-              {computedMastery.xp.toLocaleString()}{' '}
+              {Number(computedMastery.xp || 0).toLocaleString()}{' '}
               <span className="text-xs font-medium text-[#6E6468]">XP</span>
             </p>
           </div>
@@ -813,8 +820,8 @@ export const StudentPracticeHub: React.FC<StudentPracticeHubProps> = ({
                   </span>
                 </div>
                 <div className="flex items-center gap-4 text-xs tabular-nums">
-                  <span className="text-[#6E6468]">{row.streakDays}d streak</span>
-                  <span className="font-semibold">{row.xp.toLocaleString()} XP</span>
+                  <span className="text-[#6E6468]">{Number(row.streakDays || 0)}d streak</span>
+                  <span className="font-semibold">{Number(row.xp || 0).toLocaleString()} XP</span>
                 </div>
               </div>
             ))}

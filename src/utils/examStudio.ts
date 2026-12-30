@@ -18,6 +18,13 @@ import type {
 } from '../types/exam';
 import { getDefaultDifficultyForLevel } from './examBlueprint';
 import { clampInt } from './proctorEngine';
+import {
+  buildYouTubeUrlWithBounds,
+  clampEvidenceNote,
+  isYouTubeAudioAsset,
+  parseYouTubeUrl,
+  resolveYouTubeAssetMeta,
+} from './youtubeListening';
 
 // ============================================================================
 // 1. CONSTANTS, TEMPLATES & RULE LIMITS
@@ -336,6 +343,8 @@ const FORBIDDEN_CONTENT_KEYS = [
   'explanation',
   'difficulty',
   'transcript',
+  'answerTimeSeconds',
+  'evidenceNote',
   'correctDisplay',
   'fromQuestionBank',
   'bankQuestionId',
@@ -422,6 +431,18 @@ export function sanitizeAudioForStudentContent(asset: ExamAudioAsset): ExamAudio
     maxPlays: clampInt(asset.maxPlays ?? 2, 1, 5),
   };
   if (asset.url) clean.url = asset.url.trim().slice(0, 1000);
+  if (asset.sourceType === 'youtube' || asset.sourceType === 'youtube_unlisted' || asset.youtubeVideoId) {
+    const meta = resolveYouTubeAssetMeta(asset);
+    if (meta) {
+      clean.sourceType = 'youtube';
+      clean.youtubeVideoId = meta.videoId;
+      clean.startSeconds = meta.startSeconds;
+      if (meta.endSeconds !== undefined) {
+        clean.endSeconds = meta.endSeconds;
+      }
+      clean.url = meta.canonicalUrl;
+    }
+  }
   if (asset.sourceType === 'tts_sample' && asset.sampleSpokenText) {
     clean.sampleSpokenText = asset.sampleSpokenText.slice(0, 2000);
   }
@@ -579,6 +600,12 @@ export function packExamDraftForFirestore(
     if (item.grammarTopic) entry.grammarTopic = item.grammarTopic;
     if (item.audioId && draft.audioTranscripts[item.audioId]) {
       entry.transcript = draft.audioTranscripts[item.audioId].slice(0, 8000);
+    }
+    if (entry.evidenceNote) {
+      entry.evidenceNote = clampEvidenceNote(entry.evidenceNote, 12);
+    }
+    if (entry.answerTimeSeconds !== undefined) {
+      entry.answerTimeSeconds = Math.max(0, Math.floor(Number(entry.answerTimeSeconds) || 0));
     }
     // Firestore forbids nested arrays: guarantee altWordOrders is always a flat string[]
     if (Array.isArray(entry.altWordOrders)) {
@@ -832,12 +859,27 @@ export function checkExamDraft(
     // Listening audio required for Part code 'L'
     if (part?.code === 'L' || item.partCode === 'L') {
       const aud = item.audioId ? audioMap.get(item.audioId) : undefined;
-      const hasSource = aud && (aud.sourceType === 'tts_sample' ? Boolean(aud.sampleSpokenText?.trim()) : Boolean(aud.url?.trim()));
+      const ytMeta = aud && isYouTubeAudioAsset(aud) ? resolveYouTubeAssetMeta(aud) : null;
+      const hasSource =
+        aud &&
+        (aud.sourceType === 'tts_sample'
+          ? Boolean(aud.sampleSpokenText?.trim())
+          : isYouTubeAudioAsset(aud)
+            ? Boolean(ytMeta?.videoId)
+            : Boolean(aud.url?.trim()));
       if (!aud || !hasSource) {
         red.push({
           id: `missing_audio_${item.id}`,
           severity: 'red',
-          message: `${qLabel}: listening question has no audio link attached.`,
+          message: `${qLabel}: listening question has no audio or YouTube video attached.`,
+          questionId: item.id,
+          partNumber: item.partNumber,
+        });
+      } else if (ytMeta && ytMeta.endSeconds !== undefined && ytMeta.endSeconds <= ytMeta.startSeconds) {
+        red.push({
+          id: `bad_yt_bounds_${item.id}`,
+          severity: 'red',
+          message: `${qLabel}: YouTube clip "${aud.title}" has an invalid start/end time.`,
           questionId: item.id,
           partNumber: item.partNumber,
         });
@@ -1419,33 +1461,76 @@ export function parseExamRows(
           });
         }
       } else if (partCode === 'L' || row.media_url) {
+        const ytParsed = row.media_url ? parseYouTubeUrl(row.media_url) : null;
         if (!audioMap.has(tid)) {
           audioMap.set(tid, {
             id: tid,
             partNumber: partNo,
             title: row.text_title || `Audio ${audioMap.size + 1}`,
-            sourceType: 'mp3_url',
-            url: row.media_url || '',
+            sourceType: ytParsed ? 'youtube' : 'mp3_url',
+            url: ytParsed
+              ? buildYouTubeUrlWithBounds(
+                  ytParsed.videoId,
+                  ytParsed.startSeconds,
+                  ytParsed.endSeconds
+                )
+              : row.media_url || '',
+            ...(ytParsed
+              ? {
+                  youtubeVideoId: ytParsed.videoId,
+                  startSeconds: ytParsed.startSeconds ?? 0,
+                  ...(ytParsed.endSeconds !== undefined
+                    ? { endSeconds: ytParsed.endSeconds }
+                    : {}),
+                }
+              : {}),
             maxPlays: 2,
           });
         } else if (row.media_url && !audioMap.get(tid)?.url) {
-          audioMap.get(tid)!.url = row.media_url;
+          const target = audioMap.get(tid)!;
+          if (ytParsed) {
+            target.sourceType = 'youtube';
+            target.youtubeVideoId = ytParsed.videoId;
+            target.startSeconds = ytParsed.startSeconds ?? 0;
+            if (ytParsed.endSeconds !== undefined) target.endSeconds = ytParsed.endSeconds;
+            target.url = buildYouTubeUrlWithBounds(
+              ytParsed.videoId,
+              ytParsed.startSeconds,
+              ytParsed.endSeconds
+            );
+          } else {
+            target.url = row.media_url;
+          }
         }
-        if (row.passage_or_transcript) {
+        if (row.passage_or_transcript && !ytParsed) {
           audioTranscripts[tid] = row.passage_or_transcript;
         }
       }
     } else if (partCode === 'L' && row.media_url) {
       const autoAudId = `aud_p${partNo}_${rowNumber}`;
+      const ytParsed = parseYouTubeUrl(row.media_url);
       audioMap.set(autoAudId, {
         id: autoAudId,
         partNumber: partNo,
         title: row.text_title || `Part ${partNo} Audio`,
-        sourceType: 'mp3_url',
-        url: row.media_url,
+        sourceType: ytParsed ? 'youtube' : 'mp3_url',
+        url: ytParsed
+          ? buildYouTubeUrlWithBounds(
+              ytParsed.videoId,
+              ytParsed.startSeconds,
+              ytParsed.endSeconds
+            )
+          : row.media_url,
+        ...(ytParsed
+          ? {
+              youtubeVideoId: ytParsed.videoId,
+              startSeconds: ytParsed.startSeconds ?? 0,
+              ...(ytParsed.endSeconds !== undefined ? { endSeconds: ytParsed.endSeconds } : {}),
+            }
+          : {}),
         maxPlays: 2,
       });
-      if (row.passage_or_transcript) {
+      if (row.passage_or_transcript && !ytParsed) {
         audioTranscripts[autoAudId] = row.passage_or_transcript;
       }
     }
@@ -2251,10 +2336,20 @@ export function exportExamDraftToCsv(draft: ExamStudioDraft): string {
         const aud = audioMap.get(item.audioId)!;
         r.text_id = aud.id;
         r.text_title = aud.title;
-        r.media_url = aud.url || '';
-        if (!emittedTextIds.has(aud.id)) {
-          r.passage_or_transcript = draft.audioTranscripts[aud.id] || key?.transcript || '';
-          emittedTextIds.add(aud.id);
+        if (isYouTubeAudioAsset(aud)) {
+          const meta = resolveYouTubeAssetMeta(aud);
+          r.media_url = meta ? meta.canonicalUrl : aud.url || '';
+          // Never export a full transcript for YouTube clips
+          if (!emittedTextIds.has(aud.id)) {
+            r.passage_or_transcript = '';
+            emittedTextIds.add(aud.id);
+          }
+        } else {
+          r.media_url = aud.url || '';
+          if (!emittedTextIds.has(aud.id)) {
+            r.passage_or_transcript = draft.audioTranscripts[aud.id] || key?.transcript || '';
+            emittedTextIds.add(aud.id);
+          }
         }
       }
       return r;

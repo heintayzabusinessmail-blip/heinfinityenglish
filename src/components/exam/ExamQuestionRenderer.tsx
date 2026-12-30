@@ -10,6 +10,8 @@ import type {
 import { countEssayWords } from '../../utils/examGrading';
 import { getShuffledOptionsForQuestion } from '../../utils/proctorEngine';
 import { normalizeAudioPlayUrl } from '../../utils/examStudio';
+import { isYouTubeAudioAsset, resolveYouTubeAssetMeta } from '../../utils/youtubeListening';
+import { YouTubeExamPlayer } from './YouTubeExamPlayer';
 
 interface ExamQuestionRendererProps {
   item: ExamStudentItem;
@@ -22,6 +24,9 @@ interface ExamQuestionRendererProps {
   audioAsset?: ExamAudioAsset;
   audioPlaysUsed: number;
   onIncrementAudioPlay: (audioId: string) => void;
+  attemptId?: string;
+  onAskTeacherAboutAudio?: (audioId: string) => void;
+  notifiedAudioIds?: Record<string, boolean>;
   essayTopic?: ExamEssayTopic;
   fontSizeScale: 'sm' | 'md' | 'lg';
   darkMode: boolean;
@@ -45,6 +50,9 @@ export const ExamQuestionRenderer: React.FC<ExamQuestionRendererProps> = ({
   audioAsset,
   audioPlaysUsed,
   onIncrementAudioPlay,
+  attemptId,
+  onAskTeacherAboutAudio,
+  notifiedAudioIds,
   essayTopic,
   fontSizeScale,
   darkMode,
@@ -226,6 +234,41 @@ export const ExamQuestionRenderer: React.FC<ExamQuestionRendererProps> = ({
 
   const renderAudioPlayer = () => {
     if (!audioAsset) return null;
+
+    if (isYouTubeAudioAsset(audioAsset)) {
+      const ytMeta = resolveYouTubeAssetMeta(audioAsset);
+      if (ytMeta) {
+        return (
+          <div
+            className={`mb-5 p-4 border rounded-lg space-y-2 ${
+              darkMode ? 'bg-slate-800/70 border-slate-700' : 'bg-stone-50 border-stone-200'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 text-sm font-medium">
+              <Volume2 className="w-4 h-4" />
+              <span>{audioAsset.title}</span>
+            </div>
+            <YouTubeExamPlayer
+              videoId={ytMeta.videoId}
+              title={audioAsset.title}
+              startSeconds={ytMeta.startSeconds}
+              endSeconds={ytMeta.endSeconds}
+              mode="student"
+              attemptId={attemptId}
+              audioId={audioAsset.id}
+              maxPlays={maxPlays}
+              playsUsed={audioPlaysUsed}
+              onPlayStarted={() => onIncrementAudioPlay(audioAsset.id)}
+              onAskTeacher={
+                onAskTeacherAboutAudio ? () => onAskTeacherAboutAudio(audioAsset.id) : undefined
+              }
+              teacherNotified={Boolean(notifiedAudioIds?.[audioAsset.id])}
+            />
+          </div>
+        );
+      }
+    }
+
     const formatTime = (sec: number) => {
       const m = Math.floor(sec / 60);
       const s = Math.floor(sec % 60);

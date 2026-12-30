@@ -43,6 +43,7 @@ import {
   uploadProctorPhoto,
 } from '../../services/examService';
 import { ExamQuestionRenderer } from './ExamQuestionRenderer';
+import { isActiveElementYouTubePlayer } from '../../utils/youtubeListening';
 
 interface ExamTakingScreenProps {
   assignment: ExamAssignmentDoc;
@@ -103,6 +104,7 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
     const backup = loadLocalExamBackup(initialAttempt.id);
     return { ...(initialAttempt.listeningPlays || {}), ...(backup?.listeningPlays || {}) };
   });
+  const [notifiedAudioIds, setNotifiedAudioIds] = useState<Record<string, boolean>>({});
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [fontSizeScale, setFontSizeScale] = useState<'sm' | 'md' | 'lg'>('md');
@@ -505,7 +507,16 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
         handleReturn();
       }
     };
-    const onBlur = () => handleLeave();
+    const onBlur = () => {
+      // Tapping inside our official YouTube player fires window blur while the page stays visible.
+      // Do NOT count a screen exit if the page is visible and focus moved into our YouTube player.
+      window.setTimeout(() => {
+        if (document.visibilityState === 'visible' && isActiveElementYouTubePlayer(document)) {
+          return;
+        }
+        handleLeave();
+      }, 0);
+    };
     const onFocus = () => handleReturn();
 
     document.addEventListener('visibilitychange', onVisChange);
@@ -691,13 +702,28 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
   };
 
   const handleIncrementAudioPlay = (audioId: string) => {
+    const nextCount = (listeningPlaysRef.current[audioId] || 0) + 1;
+    dirtyListeningPlaysRef.current[audioId] = nextCount;
     setListeningPlays((prev) => {
-      const nextCount = (prev[audioId] || 0) + 1;
       const next = { ...prev, [audioId]: nextCount };
-      dirtyListeningPlaysRef.current[audioId] = nextCount;
+      listeningPlaysRef.current = next;
       persistLocalBackup(answersRef.current, flaggedRef.current, next);
       return next;
     });
+    // Persist immediately so reloading the page never grants extra plays
+    void flushDeltaSave();
+  };
+
+  const handleAskTeacherAboutAudio = (audioId: string) => {
+    setNotifiedAudioIds((prev) => ({ ...prev, [audioId]: true }));
+    pendingEventsRef.current.push({
+      id: makeUniqueEntryId('yt_help'),
+      type: 'offline_detected',
+      detail: `Student asked teacher for help: video/audio ${audioId} failed to load`,
+      atMs: Date.now(),
+    });
+    setProctorNotice('Your teacher has been notified that the video had a problem. Please answer the other questions while you wait.');
+    void flushDeltaSave();
   };
 
   const handleBlockedCopyPaste = (type: 'copy_blocked' | 'paste_blocked' | 'context_blocked') => {
@@ -1225,6 +1251,9 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
                 audioAsset={currentItem.audioId ? audioById.get(currentItem.audioId) : undefined}
                 audioPlaysUsed={currentItem.audioId ? listeningPlays[currentItem.audioId] || 0 : 0}
                 onIncrementAudioPlay={handleIncrementAudioPlay}
+                attemptId={attempt.id}
+                onAskTeacherAboutAudio={handleAskTeacherAboutAudio}
+                notifiedAudioIds={notifiedAudioIds}
                 essayTopic={currentItem.type === 'essay' ? assignedEssayTopic : undefined}
                 fontSizeScale={fontSizeScale}
                 darkMode={darkMode}
