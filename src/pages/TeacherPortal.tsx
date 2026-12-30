@@ -3299,6 +3299,9 @@ export const TeacherPortal: React.FC = () => {
           <StaffExamsWorkspace
             actorUid={teacherUid}
             actorName={effectiveProfile.displayName || 'Teacher'}
+            actorEmail={effectiveProfile.email}
+            actorRole={effectiveProfile.role}
+            isOwner={effectiveProfile.role === 'owner'}
             isOwnerOrAdmin={effectiveProfile.role === 'owner' || effectiveProfile.role === 'admin'}
             classes={classes}
             enrollments={enrollments}

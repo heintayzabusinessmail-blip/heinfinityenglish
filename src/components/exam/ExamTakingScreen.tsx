@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   Camera,
@@ -7,9 +8,11 @@ import {
   ChevronRight,
   Clock,
   Flag,
+  GripHorizontal,
   Lock,
   Menu,
   Moon,
+  RefreshCw,
   Send,
   Sun,
   WifiOff,
@@ -21,6 +24,7 @@ import type {
   ExamContentChunkDoc,
   ExamEssayWritingSnapshot,
   ExamProctorEvent,
+  ExamProctorPhotoDoc,
   ExamStudentAnswerValue,
   ExamStudentItem,
 } from '../../types/exam';
@@ -29,8 +33,10 @@ import {
   EXAM_LIMITS,
   captureCompactProctorPhoto,
   fetchServerClockOffsetMs,
+  isVideoFrameTooDark,
   makeExamReceiptCode,
   makeUniqueEntryId,
+  stopMediaStream,
 } from '../../utils/proctorEngine';
 import {
   clearLocalExamBackup,
@@ -49,6 +55,7 @@ interface ExamTakingScreenProps {
   assignment: ExamAssignmentDoc;
   initialAttempt: ExamAttemptDoc;
   initialDeviceConflict?: boolean;
+  initialStartPhotoDataUrl?: string | null;
   chunks: ExamContentChunkDoc[];
   items: ExamStudentItem[];
   onExitToPortal: () => void;
@@ -83,10 +90,13 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
   assignment,
   initialAttempt,
   initialDeviceConflict = false,
+  initialStartPhotoDataUrl = null,
   chunks,
   items,
   onExitToPortal,
 }) => {
+  const { i18n } = useTranslation();
+  const isMy = i18n.language === 'my';
   // Merge local offline backup if newer than attempt answers
   const mergedInitialAnswers = useMemo(() => {
     const backup = loadLocalExamBackup(initialAttempt.id);
@@ -141,11 +151,45 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [nowMs, setNowMs] = useState(Date.now());
 
-  // Camera state
+  // Camera state (Optional + no consent stays off; Required or Optional+consented turns camera on)
+  const cameraEnabled =
+    attempt.maxPhotosPerAttempt > 0 &&
+    (attempt.cameraMode === 'required' ||
+      (attempt.cameraMode === 'optional' && Boolean(attempt.proctorConsentAt)));
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStoppedAtMs, setCameraStoppedAtMs] = useState<number | null>(null);
+  const [cameraBypassedAfterWait, setCameraBypassedAfterWait] = useState(false);
+  const [restartingCamera, setRestartingCamera] = useState(false);
+  const [cameraRestartNonce, setCameraRestartNonce] = useState(0);
+  const [cameraPipMinimized, setCameraPipMinimized] = useState(false);
+  const [pipPos, setPipPos] = useState<{ x: number; y: number }>(() => ({
+    x: typeof window !== 'undefined' ? Math.max(12, window.innerWidth - 148) : 16,
+    y: 68,
+  }));
+  const pipDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    dragging: boolean;
+  }>({ startX: 0, startY: 0, origX: 0, origY: 0, dragging: false });
   const photoCountRef = useRef<number>(initialAttempt.photoCount || 0);
+  const startPhotoUploadedRef = useRef(false);
+  const lastEventPhotoAtRef = useRef<number>(0);
+  const lastDarkEventAtRef = useRef<number>(0);
+  const darkConsecutiveRef = useRef<number>(0);
+  const tryCapturePhotoRef = useRef<
+    ((reason: ExamProctorPhotoDoc['reason'], preCapturedDataUrl?: string | null) => Promise<void>) | null
+  >(null);
+
+  const stopExamCamera = useCallback(() => {
+    stopMediaStream(mediaStreamRef.current, videoRef.current);
+    mediaStreamRef.current = null;
+    setCameraActive(false);
+  }, []);
 
   // Delta tracking refs (NEVER send whole attempt!)
   const attemptRef = useRef<ExamAttemptDoc>(initialAttempt);
@@ -488,6 +532,14 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
       });
 
       const exits = localScreenExitsRef.current;
+      // Capture an event photo when returning from a logged screen exit (throttled to avoid burning all slots)
+      if (Date.now() - lastEventPhotoAtRef.current > 45 * 1000) {
+        lastEventPhotoAtRef.current = Date.now();
+        window.setTimeout(() => {
+          void tryCapturePhotoRef.current?.('screen_exit');
+        }, 1200);
+      }
+
       if (attemptRef.current.proctorLevel === 'strict' && exits >= 3 && !attemptRef.current.lockedByProctor) {
         setProctorNotice('You left the exam screen 3 times. The exam is paused for teacher review.');
         void flushDeltaSave({ triggerLock: true });
@@ -573,29 +625,112 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
     return () => window.clearInterval(timer);
   }, [attempt.lockedByProctor, viewMode]);
 
-  // Optional/required webcam stream + compact JPEG photo capture
+  // Always turn camera OFF cleanly when tab closes, navigates away, or exam ends
+  useEffect(() => {
+    const onPageExit = () => {
+      stopExamCamera();
+    };
+    window.addEventListener('pagehide', onPageExit);
+    window.addEventListener('beforeunload', onPageExit);
+    return () => {
+      window.removeEventListener('pagehide', onPageExit);
+      window.removeEventListener('beforeunload', onPageExit);
+      stopExamCamera();
+    };
+  }, [stopExamCamera]);
+
+  // Keep movable camera picture strictly inside viewport on window resize / phone rotate
+  useEffect(() => {
+    const onResize = () => {
+      setPipPos((prev) => ({
+        x: Math.max(8, Math.min(window.innerWidth - 132, prev.x)),
+        y: Math.max(60, Math.min(window.innerHeight - 132, prev.y)),
+      }));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Optional/required webcam stream + compact <=240px/<=15KB JPEG photo capture + camera-stopped safeguard
   useEffect(() => {
     if (
-      attempt.cameraMode === 'off' ||
-      attempt.maxPhotosPerAttempt <= 0 ||
+      !cameraEnabled ||
+      cameraBypassedAfterWait ||
       viewMode === 'receipt' ||
       viewMode === 'teacher_ended'
     ) {
+      stopExamCamera();
+      tryCapturePhotoRef.current = null;
       return;
     }
+
     let cancelled = false;
-    let photoInterval: number | undefined;
     let startTimeout: number | undefined;
+    let periodicTimeout: number | undefined;
+    let healthInterval: number | undefined;
+    let muteGraceTimeout: number | undefined;
+
+    const triggerCameraStopped = () => {
+      if (cancelled || saveHaltedRef.current) return;
+      setCameraActive(false);
+      // Save student answers immediately when camera stops
+      void flushDeltaSave();
+      setCameraStoppedAtMs((prev) => prev ?? Date.now());
+    };
+
+    const tryCapture = async (
+      reason: ExamProctorPhotoDoc['reason'],
+      preCapturedDataUrl?: string | null
+    ) => {
+      if (cancelled || saveHaltedRef.current) return;
+      if (photoCountRef.current >= attemptRef.current.maxPhotosPerAttempt) return;
+      const dataUrl = preCapturedDataUrl || captureCompactProctorPhoto(videoRef.current);
+      if (!dataUrl) return;
+      const idx = photoCountRef.current;
+      photoCountRef.current += 1;
+      // If upload fails, exam MUST continue seamlessly
+      const ok = await uploadProctorPhoto({
+        attempt: attemptRef.current,
+        photoIndex: idx,
+        reason,
+        imageDataUrl: dataUrl,
+      }).catch(() => false);
+      if (!ok) {
+        photoCountRef.current = Math.max(0, photoCountRef.current - 1);
+      }
+    };
+
+    tryCapturePhotoRef.current = tryCapture;
+
+    const scheduleNextRandomPhoto = () => {
+      if (cancelled) return;
+      const maxSlots = Math.max(2, attemptRef.current.maxPhotosPerAttempt);
+      const baseMs = Math.max(
+        3 * 60 * 1000,
+        Math.floor((attemptRef.current.allowedMinutes * 60 * 1000) / maxSlots)
+      );
+      // Randomize ±25% so check-in photos occur at natural varied times
+      const jitter = 0.75 + Math.random() * 0.5;
+      const delayMs = Math.max(90 * 1000, Math.round(baseMs * jitter));
+      periodicTimeout = window.setTimeout(async () => {
+        if (cancelled) return;
+        await tryCapture('periodic');
+        scheduleNextRandomPhoto();
+      }, delayMs);
+    };
 
     const initCamera = async () => {
       try {
-        if (!navigator.mediaDevices?.getUserMedia) return;
+        if (!navigator.mediaDevices?.getUserMedia) {
+          triggerCameraStopped();
+          return;
+        }
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
           audio: false,
         });
         if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
+          stopMediaStream(stream);
           return;
         }
         mediaStreamRef.current = stream;
@@ -604,35 +739,71 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
           videoRef.current.play().catch(() => undefined);
         }
         setCameraActive(true);
+        setCameraStoppedAtMs(null);
+        setRestartingCamera(false);
+        darkConsecutiveRef.current = 0;
 
-        const tryCapture = async (reason: 'start' | 'periodic') => {
-          if (cancelled || saveHaltedRef.current) return;
-          if (photoCountRef.current >= attemptRef.current.maxPhotosPerAttempt) return;
-          const dataUrl = captureCompactProctorPhoto(videoRef.current);
-          if (!dataUrl) return;
-          const idx = photoCountRef.current;
-          photoCountRef.current += 1;
-          const ok = await uploadProctorPhoto({
-            attempt: attemptRef.current,
-            photoIndex: idx,
-            reason,
-            imageDataUrl: dataUrl,
-          }).catch(() => false);
-          if (!ok) {
-            photoCountRef.current = Math.max(0, photoCountRef.current - 1);
-          }
-        };
-
-        if (photoCountRef.current === 0) {
-          startTimeout = window.setTimeout(() => void tryCapture('start'), 3500);
+        // Monitor hardware track stop / mute
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack) {
+          videoTrack.onended = () => triggerCameraStopped();
+          videoTrack.onmute = () => {
+            if (muteGraceTimeout) window.clearTimeout(muteGraceTimeout);
+            muteGraceTimeout = window.setTimeout(() => {
+              if (!cancelled && videoTrack.muted) {
+                triggerCameraStopped();
+              }
+            }, 4000);
+          };
+          videoTrack.onunmute = () => {
+            if (muteGraceTimeout) window.clearTimeout(muteGraceTimeout);
+          };
         }
-        const spacingMs = Math.max(
-          4 * 60 * 1000,
-          Math.floor((attemptRef.current.allowedMinutes * 60 * 1000) / Math.max(2, attemptRef.current.maxPhotosPerAttempt))
-        );
-        photoInterval = window.setInterval(() => void tryCapture('periodic'), spacingMs);
+
+        // Start photo: use confirmed Step 3 start photo immediately if provided, else capture from live video
+        if (photoCountRef.current === 0 && !startPhotoUploadedRef.current) {
+          startPhotoUploadedRef.current = true;
+          if (initialStartPhotoDataUrl) {
+            void tryCapture('start', initialStartPhotoDataUrl);
+          } else {
+            startTimeout = window.setTimeout(() => void tryCapture('start'), 3000);
+          }
+        }
+
+        // Random periodic photos across the exam
+        scheduleNextRandomPhoto();
+
+        // Gentle 8-second health + dark-covered lens check
+        healthInterval = window.setInterval(() => {
+          if (cancelled || saveHaltedRef.current) return;
+          const activeTrack = mediaStreamRef.current?.getVideoTracks()[0];
+          if (!activeTrack || activeTrack.readyState !== 'live' || !mediaStreamRef.current?.active) {
+            triggerCameraStopped();
+            return;
+          }
+          if (isVideoFrameTooDark(videoRef.current)) {
+            darkConsecutiveRef.current += 1;
+            if (
+              darkConsecutiveRef.current >= 2 &&
+              Date.now() - lastDarkEventAtRef.current > 3 * 60 * 1000
+            ) {
+              lastDarkEventAtRef.current = Date.now();
+              pendingEventsRef.current.push({
+                id: makeUniqueEntryId('dark'),
+                type: 'camera_dark',
+                atMs: Date.now(),
+                detail: 'Camera picture looked very dark or covered',
+              });
+              void tryCapture('dark_camera');
+              void flushDeltaSave();
+            }
+          } else {
+            darkConsecutiveRef.current = 0;
+          }
+        }, 8000);
       } catch {
-        setCameraActive(false);
+        setRestartingCamera(false);
+        triggerCameraStopped();
       }
     };
 
@@ -641,13 +812,21 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
     return () => {
       cancelled = true;
       if (startTimeout) window.clearTimeout(startTimeout);
-      if (photoInterval) window.clearInterval(photoInterval);
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
-        mediaStreamRef.current = null;
-      }
+      if (periodicTimeout) window.clearTimeout(periodicTimeout);
+      if (healthInterval) window.clearInterval(healthInterval);
+      if (muteGraceTimeout) window.clearTimeout(muteGraceTimeout);
+      tryCapturePhotoRef.current = null;
+      stopExamCamera();
     };
-  }, [attempt.cameraMode, attempt.maxPhotosPerAttempt, viewMode]);
+  }, [
+    cameraEnabled,
+    cameraBypassedAfterWait,
+    cameraRestartNonce,
+    viewMode,
+    initialStartPhotoDataUrl,
+    flushDeltaSave,
+    stopExamCamera,
+  ]);
 
   // Keyboard shortcuts (1-4 for options, N next, B back, F flag) when not typing
   useEffect(() => {
@@ -769,6 +948,7 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
 
   const handleConfirmSubmit = async () => {
     setSubmitting(true);
+    stopExamCamera();
     const isLate = serverNowMs > examEndsAtMs + 2 * 60 * 1000;
     await flushDeltaSave({
       submit: { isLate, explanation: studentExplanation },
@@ -782,12 +962,32 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
     setUnlockingNow(false);
   };
 
-  // Lock auto-unlock countdown
+  const handleContinueAfterCameraOffWait = async () => {
+    pendingEventsRef.current.push({
+      id: makeUniqueEntryId('camoff'),
+      type: 'camera_off',
+      atMs: Date.now(),
+      detail: 'Camera off - check (continued after 2-minute camera stop)',
+    });
+    setCameraBypassedAfterWait(true);
+    setCameraStoppedAtMs(null);
+    setProctorNotice(
+      isMy
+        ? 'ကင်မရာပိတ်သွားကြောင်း မှတ်တမ်းတင်ပြီး စာမေးပွဲ ဆက်ဖြေနိုင်ပါပြီ။'
+        : 'Marked as "Camera off - check". You may finish your exam.'
+    );
+    await flushDeltaSave();
+  };
+
+  // Lock auto-unlock countdown & 2-minute camera-off wait countdown
   const lockRefMs = localLockStartedAtMs || timestampToMs(attempt.lockedAt) || Date.now();
   const lockSecondsLeft = Math.max(
     0,
     Math.ceil((lockRefMs + EXAM_LIMITS.LOCK_AUTO_UNLOCK_MS - nowMs) / 1000)
   );
+  const cameraOffSecondsLeft = cameraStoppedAtMs
+    ? Math.max(0, Math.ceil((cameraStoppedAtMs + EXAM_LIMITS.CAMERA_OFF_WAIT_MS - nowMs) / 1000))
+    : 0;
 
   // Styling tokens (Cambridge paper-like calm light & dark modes)
   const bgCls = darkMode ? 'bg-slate-950 text-slate-100' : 'bg-[#FAF8F5] text-stone-900';
@@ -1101,24 +1301,7 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
         >
           {renderNavigator()}
 
-          {attempt.cameraMode !== 'off' && (
-            <div className="mt-auto pt-5">
-              <div className="border rounded-md overflow-hidden border-stone-300 dark:border-slate-700">
-                <video
-                  ref={videoRef}
-                  muted
-                  playsInline
-                  className="w-full h-28 object-cover bg-black"
-                />
-                <div className={`px-2.5 py-1.5 text-[11px] flex items-center gap-1.5 ${mutedCls}`}>
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>{cameraActive ? 'Camera check active' : 'Camera unavailable'}</span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div className={`mt-4 pt-3 border-t border-stone-200 dark:border-slate-800 text-[11px] ${mutedCls}`}>
+          <div className={`mt-auto pt-4 border-t border-stone-200 dark:border-slate-800 text-[11px] ${mutedCls}`}>
             {savingNow
               ? 'Saving answers...'
               : `Last synced ${new Date(lastSavedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`}
@@ -1374,6 +1557,150 @@ export const ExamTakingScreen: React.FC<ExamTakingScreenProps> = ({
           </div>
         </div>
       )}
+
+      {/* Small Movable Camera Picture ("Camera on") — works on phones & desktop without covering buttons */}
+      {cameraEnabled && !cameraBypassedAfterWait && (
+        <div
+          style={{ left: `${pipPos.x}px`, top: `${pipPos.y}px` }}
+          className={`fixed z-40 rounded-lg overflow-hidden shadow-lg border transition-shadow select-none ${
+            darkMode
+              ? 'bg-slate-900 border-slate-700 text-slate-100'
+              : 'bg-white border-stone-300 text-stone-900'
+          } ${cameraPipMinimized ? 'w-28' : 'w-28 sm:w-36'}`}
+        >
+          <div
+            onPointerDown={(e) => {
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+              pipDragRef.current = {
+                startX: e.clientX,
+                startY: e.clientY,
+                origX: pipPos.x,
+                origY: pipPos.y,
+                dragging: true,
+              };
+            }}
+            onPointerMove={(e) => {
+              if (!pipDragRef.current.dragging) return;
+              const nextX = pipDragRef.current.origX + (e.clientX - pipDragRef.current.startX);
+              const nextY = pipDragRef.current.origY + (e.clientY - pipDragRef.current.startY);
+              const maxX = Math.max(8, window.innerWidth - 132);
+              const maxY = Math.max(60, window.innerHeight - 132);
+              setPipPos({
+                x: Math.max(8, Math.min(maxX, nextX)),
+                y: Math.max(60, Math.min(maxY, nextY)),
+              });
+            }}
+            onPointerUp={() => {
+              pipDragRef.current.dragging = false;
+            }}
+            onPointerCancel={() => {
+              pipDragRef.current.dragging = false;
+            }}
+            title={isMy ? 'ဆွဲရွှေ့နိုင်သည်' : 'Drag to move'}
+            className="px-2 py-1 flex items-center justify-between gap-1 cursor-grab active:cursor-grabbing touch-none text-[10px] font-semibold bg-stone-100 dark:bg-slate-800 border-b border-stone-200 dark:border-slate-700"
+          >
+            <span className="inline-flex items-center gap-1 truncate">
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  cameraActive ? 'bg-emerald-500' : 'bg-amber-500'
+                }`}
+              />
+              {cameraActive
+                ? isMy
+                  ? 'ကင်မရာ ဖွင့်ထားသည်'
+                  : 'Camera on'
+                : isMy
+                  ? 'ကင်မရာ စစ်နေသည်'
+                  : 'Camera'}
+            </span>
+            <span className="inline-flex items-center gap-1 shrink-0">
+              <GripHorizontal className="w-3 h-3 text-stone-400" />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCameraPipMinimized((v) => !v);
+                }}
+                aria-label="Resize camera box"
+                className="text-[10px] px-1 rounded hover:bg-stone-200 dark:hover:bg-slate-700"
+              >
+                {cameraPipMinimized ? '+' : '−'}
+              </button>
+            </span>
+          </div>
+          <video
+            ref={videoRef}
+            playsInline
+            muted
+            autoPlay
+            className={`w-full bg-black object-cover ${
+              cameraPipMinimized ? 'h-0 opacity-0 pointer-events-none' : 'h-20 sm:h-24'
+            }`}
+          />
+        </div>
+      )}
+
+      {/* Camera Stopped Overlay: saves answers immediately, covers questions, allows continue after 2 minutes as "Camera off - check" */}
+      {cameraEnabled &&
+        cameraStoppedAtMs !== null &&
+        !cameraBypassedAfterWait &&
+        !deviceConflict &&
+        !attempt.lockedByProctor && (
+          <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+            <div className={`max-w-md w-full border rounded-xl p-6 space-y-4 ${cardCls}`}>
+              <div className="w-11 h-11 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 flex items-center justify-center">
+                <Camera className="w-5 h-5" />
+              </div>
+              <h2 className="text-lg font-semibold">
+                {isMy
+                  ? 'ကျေးဇူးပြုပြီး သင့်ကင်မရာကို ပြန်ဖွင့်ပေးပါ။'
+                  : 'Please turn your camera on again.'}
+              </h2>
+              <p className={`text-sm leading-relaxed ${mutedCls}`}>
+                {isMy
+                  ? 'သင့်အဖြေများကို လုံခြုံစွာ သိမ်းထားပြီးပါပြီ။ ကင်မရာကို ပြန်ဖွင့်ပြီး စာမေးပွဲ ဆက်ဖြေပါ။'
+                  : 'Your answers have been saved safely. Turn your camera back on to see your questions again.'}
+              </p>
+
+              <button
+                type="button"
+                disabled={restartingCamera}
+                onClick={() => {
+                  setRestartingCamera(true);
+                  setCameraRestartNonce((n) => n + 1);
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 bg-rose-800 hover:bg-rose-900 disabled:opacity-60 text-white rounded-lg text-sm font-semibold min-h-[48px]"
+              >
+                <RefreshCw className={`w-4 h-4 ${restartingCamera ? 'animate-spin' : ''}`} />
+                {restartingCamera
+                  ? isMy
+                    ? 'ကင်မရာ ဖွင့်နေပါတယ်...'
+                    : 'Turning camera on...'
+                  : isMy
+                    ? 'ကင်မရာ ပြန်ဖွင့်မယ်'
+                    : 'Turn camera on'}
+              </button>
+
+              <div className="pt-2 border-t border-stone-200 dark:border-slate-700 space-y-2.5">
+                {cameraOffSecondsLeft > 0 ? (
+                  <p className={`text-xs tabular-nums ${mutedCls}`}>
+                    {isMy
+                      ? `ကင်မရာ ပြန်ဖွင့်မရပါက ${formatCountdown(cameraOffSecondsLeft)} အကြာတွင် "Camera off - check" မှတ်တမ်းဖြင့် ဆက်ဖြေနိုင်ပါမည်။`
+                      : `If your camera cannot turn back on, you can continue in ${formatCountdown(cameraOffSecondsLeft)} (marked "Camera off - check").`}
+                  </p>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleContinueAfterCameraOffWait()}
+                    className="w-full py-2.5 px-4 border border-stone-300 dark:border-slate-600 hover:bg-stone-50 dark:hover:bg-slate-800 rounded-lg text-sm font-medium min-h-[44px]"
+                  >
+                    {isMy ? 'စာမေးပွဲ ဆက်ဖြေမယ်' : 'Continue exam'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
       {/* Proctor Lock Overlay (polls teacher unlock every 30s while visible + 10-min auto-unlock) */}
       {attempt.lockedByProctor && !deviceConflict && (

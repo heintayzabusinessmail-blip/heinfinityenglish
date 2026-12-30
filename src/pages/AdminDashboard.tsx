@@ -355,6 +355,7 @@ import { DEFAULT_WEBSITE_COURSES, isLegacySeededWebsiteCourse } from '../utils/w
 import { StudentPracticeLevelsCard } from '../components/StudentPracticeLevelsCard';
 import { OwnerErrorLogsWorkspace } from '../components/OwnerErrorLogsWorkspace';
 import { StaffExamsWorkspace } from '../components/exam/StaffExamsWorkspace';
+import { setStudentParentProctorAgreed } from '../services/examService';
 
 type AdminTab =
   | 'guide'
@@ -7748,6 +7749,41 @@ export const AdminDashboard: React.FC = () => {
                           </span>
                         )}
                       </div>
+                      {u.role === 'student' && (
+                        <div className="pt-2.5 border-t border-[#EFE5E3] dark:border-[#2E272B] flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-[#6E6468] dark:text-[#A89CA0]">
+                            Parent agreed to exam camera
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const next = !u.parentProctorAgreed;
+                              if (useLocalDemo) {
+                                setDemoData((prev) => ({
+                                  ...prev,
+                                  users: prev.users.map((x) =>
+                                    x.uid === u.uid ? { ...x, parentProctorAgreed: next } : x
+                                  ),
+                                }));
+                              } else {
+                                await setStudentParentProctorAgreed(u.uid, next);
+                              }
+                              setBanner(
+                                next
+                                  ? `Turned on parent exam camera agreement for ${u.displayName}.`
+                                  : `Turned off parent exam camera agreement for ${u.displayName}.`
+                              );
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                              u.parentProctorAgreed
+                                ? 'bg-[#EEF7F1] border-[#2E8B57]/40 text-[#1E633D]'
+                                : 'bg-white dark:bg-[#231D20] border-[#E7DCD9] dark:border-[#3A3035] text-[#6E6468] dark:text-[#C4B8BC]'
+                            }`}
+                          >
+                            {u.parentProctorAgreed ? 'Agreed: On' : 'Not agreed'}
+                          </button>
+                        </div>
+                      )}
                       {isOwner && u.uid !== effectiveProfile?.uid && (
                         <div className="pt-2.5 border-t border-[#EFE5E3] dark:border-[#2E272B] space-y-2">
                           <div className="flex items-center justify-between gap-2">
@@ -8095,11 +8131,15 @@ export const AdminDashboard: React.FC = () => {
           <StaffExamsWorkspace
             actorUid={actor.uid}
             actorName={effectiveProfile.displayName || 'Owner'}
+            actorEmail={effectiveProfile.email}
+            actorRole={effectiveRole || 'owner'}
+            isOwner={isOwner}
             isOwnerOrAdmin={true}
             classes={classes}
             enrollments={enrollments}
             students={studentsList}
             levels={levels}
+            onOpenStudentRecord={() => setActiveTab('users')}
           />
         )}
 

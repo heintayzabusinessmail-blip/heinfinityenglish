@@ -8,6 +8,7 @@ import { parseAttachedB2CsvToBankAndQuizzes } from './src/utils/b2BankLoader';
 import { gradeSingleQuestion } from './src/utils/quizEngine';
 import type { QuizAnswerRecord, QuizQuestion } from './src/types/hq';
 import { handleYouTubeQuestionsRequest } from './api/exam/youtube-questions';
+import { handleDriveAudioRequest } from './api/exam/drive-audio';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -140,6 +141,10 @@ async function runGeminiJsonInteraction<T>(params: {
 
 async function startServer() {
   const app = express();
+  app.use((_req, res, next) => {
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -971,6 +976,13 @@ async function startServer() {
       },
       apiRes
     );
+  });
+
+  app.get('/api/exam/drive-audio', async (req, res) => {
+    await handleDriveAudioRequest(req as never, res);
+  });
+  app.head('/api/exam/drive-audio', async (req, res) => {
+    await handleDriveAudioRequest(req as never, res);
   });
 
   if (!isProduction) {

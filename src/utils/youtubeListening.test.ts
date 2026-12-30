@@ -10,6 +10,7 @@ import {
   assertExamContentHasNoSecrets,
   checkExamDraft,
   exportExamDraftToCsv,
+  normalizeAudioPlayUrl,
   packExamDraftForFirestore,
   parseExamCsvString,
   type ExamStudioDraft,
@@ -36,6 +37,21 @@ describe('YouTube listening helpers', () => {
     });
     expect(parseYouTubeUrl('https://evil.example.com/watch?v=dQw4w9WgXcQ')).toBeNull();
     expect(parseYouTubeUrl('https://www.youtube.com/watch?v=short')).toBeNull();
+  });
+
+  it('routes Google Drive audio links through same-origin proxy and leaves direct MP3 URLs intact', () => {
+    expect(
+      normalizeAudioPlayUrl('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing')
+    ).toBe('/api/exam/drive-audio?id=1AbCdEfGhIjKlMnOpQrStUvWxYz');
+    expect(
+      normalizeAudioPlayUrl('https://drive.google.com/open?id=1AbCdEfGhIjKlMnOpQrStUvWxYz')
+    ).toBe('/api/exam/drive-audio?id=1AbCdEfGhIjKlMnOpQrStUvWxYz');
+    expect(
+      normalizeAudioPlayUrl('https://docs.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQrStUvWxYz')
+    ).toBe('/api/exam/drive-audio?id=1AbCdEfGhIjKlMnOpQrStUvWxYz');
+    expect(normalizeAudioPlayUrl('https://cdn.example.com/listening/track1.mp3')).toBe(
+      'https://cdn.example.com/listening/track1.mp3'
+    );
   });
 
   it('clamps evidence notes to 12 words max', () => {

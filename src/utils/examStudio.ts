@@ -3014,13 +3014,31 @@ export function convertBankItemToExamQuestion(params: {
   return null;
 }
 
+export function extractGoogleDriveAudioId(rawUrl: string): string | null {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return null;
+  const isGoogleDrive =
+    /(?:^|\/\/)(?:drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com)\//i.test(
+      trimmed
+    );
+  if (!isGoogleDrive) return null;
+
+  const fileMatch = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]{10,120})/i);
+  if (fileMatch?.[1]) return fileMatch[1];
+
+  const queryMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,120})/i);
+  if (queryMatch?.[1]) return queryMatch[1];
+
+  return null;
+}
+
 export function normalizeAudioPlayUrl(rawUrl: string): string {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return '';
-  // Convert Google Drive share link to direct stream link
-  const driveMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
-  if (driveMatch && driveMatch[1]) {
-    return `https://drive.google.com/uc?export=download&id=${driveMatch[1]}`;
+  // Route Google Drive share links through our same-origin audio proxy so Chrome/Safari/iOS play them reliably
+  const driveId = extractGoogleDriveAudioId(trimmed);
+  if (driveId) {
+    return `/api/exam/drive-audio?id=${encodeURIComponent(driveId)}`;
   }
   return trimmed;
 }

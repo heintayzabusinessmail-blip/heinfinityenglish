@@ -4,11 +4,15 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Eye,
   Save,
   Send,
   ShieldAlert,
   ShieldCheck,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -39,6 +43,8 @@ import {
   timestampToMs,
 } from '../../services/examService';
 
+import { loadPrivateCameraExceptionReason } from '../../utils/proctorEngine';
+
 interface ExamMarkingWorkspaceProps {
   exams: ExamDoc[];
   assignments: ExamAssignmentDoc[];
@@ -47,6 +53,11 @@ interface ExamMarkingWorkspaceProps {
   reports: ExamProctorReportDoc[];
   actorUid: string;
   actorName: string;
+  isOwner?: boolean;
+  isOwnerOrAdmin?: boolean;
+  hasOldPhotos?: boolean;
+  cleaningPhotos?: boolean;
+  onCleanupOldPhotos?: () => void;
   onDataUpdated: () => void;
 }
 
@@ -65,6 +76,11 @@ export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
   reports,
   actorUid,
   actorName,
+  isOwner = false,
+  isOwnerOrAdmin = false,
+  hasOldPhotos = false,
+  cleaningPhotos = false,
+  onCleanupOldPhotos,
   onDataUpdated,
 }) => {
   const [queueTab, setQueueTab] = useState<'to_mark' | 'draft' | 'returned'>('to_mark');
@@ -89,9 +105,11 @@ export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
   const [speakingNotes, setSpeakingNotes] = useState('');
   const [privateNotes, setPrivateNotes] = useState('');
 
-  // On-demand proctor photos
+  // On-demand proctor photos (lazy-loaded ONLY when teacher opens the Camera section)
+  const [cameraSectionOpen, setCameraSectionOpen] = useState(false);
   const [photos, setPhotos] = useState<ExamProctorPhotoDoc[] | null>(null);
   const [loadingPhotos, setLoadingPhotos] = useState(false);
+  const [photoLoadError, setPhotoLoadError] = useState<string | null>(null);
 
   // Saving state
   const [saving, setSaving] = useState(false);
@@ -156,7 +174,9 @@ export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
       setLoadedChunks([]);
       setLoadedItems([]);
       setLoadedKey(null);
+      setCameraSectionOpen(false);
       setPhotos(null);
+      setPhotoLoadError(null);
       return;
     }
 
@@ -164,7 +184,9 @@ export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
     setLoadingPaper(true);
     setPaperError(null);
     setStatusMessage(null);
+    setCameraSectionOpen(false);
     setPhotos(null);
+    setPhotoLoadError(null);
 
     const res = resultByAttemptId.get(selectedAttempt.id);
     const rep = reportByAttemptId.get(selectedAttempt.id);
@@ -262,17 +284,67 @@ export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
     });
   }, [selectedAttempt, selectedExam, selectedAssignment, loadedKey, loadedItems, essayRubric, fillBlankOverrides]);
 
+  const canViewPhotos = Boolean(
+    selectedAttempt && (isOwnerOrAdmin || selectedAttempt.teacherIds.includes(actorUid))
+  );
+
   const handleLoadPhotos = async () => {
-    if (!selectedAttempt) return;
+    if (!selectedAttempt || !canViewPhotos) return;
     setLoadingPhotos(true);
+    setPhotoLoadError(null);
     try {
       const list = await loadProctorPhotosForAttempt(selectedAttempt.id);
       setPhotos(list);
     } catch {
+      setPhotoLoadError('Could not open camera photos. Please check your permissions or try again.');
       setPhotos([]);
     } finally {
       setLoadingPhotos(false);
     }
+  };
+
+  const handleToggleCameraSection = () => {
+    const nextOpen = !cameraSectionOpen;
+    setCameraSectionOpen(nextOpen);
+    if (
+      nextOpen &&
+      selectedAttempt &&
+      canViewPhotos &&
+      photos === null &&
+      selectedAttempt.photoCount > 0
+    ) {
+      void handleLoadPhotos();
+    }
+  };
+
+  const formatPhotoReason = (reason: ExamProctorPhotoDoc['reason']): string => {
+    switch (reason) {
+      case 'start':
+        return 'Start photo';
+      case 'periodic':
+        return 'Scheduled check-in';
+      case 'screen_exit':
+        return 'After screen exit';
+      case 'dark_camera':
+        return 'Camera covered / dark';
+      case 'manual_check':
+        return 'Teacher check';
+      case 'face_away':
+        return 'Camera check';
+      case 'multi_face':
+        return 'Camera check';
+      default:
+        return 'Check-in';
+    }
+  };
+
+  const formatEventTime = (ms: number): string => {
+    if (!ms || !Number.isFinite(ms)) return '—';
+    return new Date(ms).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
   };
 
   const handleSave = async (returnToStudent: boolean) => {
@@ -354,7 +426,29 @@ export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
     level === 'serious_check' ? 'Serious check' : level === 'check' ? 'Check' : 'Clear';
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+    <div className="space-y-4">
+      {/* Owner-only 30-day photo cleanup reminder */}
+      {isOwner && hasOldPhotos && onCleanupOldPhotos && (
+        <div className="p-3.5 rounded-lg border border-amber-300 bg-amber-50 flex flex-wrap items-center justify-between gap-3 text-sm text-amber-950">
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              Some exam camera photos are older than 30 days. Delete them to keep student privacy protected.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={cleaningPhotos}
+            onClick={onCleanupOldPhotos}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-900 hover:bg-amber-950 disabled:opacity-60 text-white rounded-md text-xs font-semibold min-h-[36px]"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {cleaningPhotos ? 'Deleting...' : 'Delete photos older than 30 days'}
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
       {/* Left Queue Column */}
       <div className="lg:col-span-4 bg-white border border-stone-200 rounded-lg overflow-hidden">
         <div className="grid grid-cols-3 border-b border-stone-200 text-xs font-medium">
@@ -778,41 +872,249 @@ export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
                   </div>
                 )}
 
-                {/* On-demand photos */}
-                {selectedAttempt.photoCount > 0 && (
-                  <div className="space-y-2">
-                    {photos === null ? (
-                      <button
-                        type="button"
-                        disabled={loadingPhotos}
-                        onClick={handleLoadPhotos}
-                        className="inline-flex items-center gap-2 px-3.5 py-2 border border-stone-300 hover:bg-stone-50 rounded text-xs font-medium"
-                      >
-                        <Camera className="w-4 h-4" />
-                        {loadingPhotos
-                          ? 'Loading photos...'
-                          : `View captured check-in photos (${selectedAttempt.photoCount})`}
-                      </button>
-                    ) : photos.length === 0 ? (
-                      <p className="text-xs text-stone-500">No photos stored for this attempt.</p>
-                    ) : (
-                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-                        {photos.map((p) => (
-                          <div key={p.id} className="border border-stone-200 rounded overflow-hidden">
-                            <img
-                              src={p.imageDataUrl}
-                              alt={`Check-in ${p.photoIndex + 1}`}
-                              className="w-full h-24 object-cover"
-                            />
-                            <p className="px-2 py-1 text-[10px] text-stone-500 truncate">
-                              #{p.photoIndex + 1} · {p.reason}
-                            </p>
-                          </div>
-                        ))}
+                {/* Dedicated Collapsible Camera Section (Lazy-loads photos only when teacher opens it) */}
+                {(() => {
+                  const cameraProblemEvents = (selectedAttempt.proctorEvents || []).filter(
+                    (e) => e.type === 'camera_off' || e.type === 'camera_dark'
+                  );
+                  const screenExitEvents = (selectedAttempt.proctorEvents || []).filter(
+                    (e) => e.type === 'screen_exit'
+                  );
+                  const hasCameraOffFlag = cameraProblemEvents.some((e) => e.type === 'camera_off');
+                  const hasNoCameraException = Boolean(
+                    selectedAssignment?.cameraExceptionsByStudent?.[selectedAttempt.studentId]
+                  );
+                  const cachedExceptionReason = loadPrivateCameraExceptionReason(
+                    selectedAttempt.assignmentId,
+                    selectedAttempt.studentId
+                  );
+                  const startPhoto =
+                    photos?.find((p) => p.reason === 'start' || p.photoIndex === 0) || null;
+                  const otherPhotos = (photos || []).filter((p) => p.id !== startPhoto?.id);
+                  const cameraModeDisplay =
+                    selectedAttempt.cameraMode === 'required'
+                      ? 'Required'
+                      : selectedAttempt.cameraMode === 'optional'
+                        ? selectedAttempt.proctorConsentAt
+                          ? 'Optional (camera used)'
+                          : 'Optional (no camera)'
+                        : 'Off';
+
+                  return (
+                    <div className="border border-stone-200 rounded-lg overflow-hidden">
+                      <div className="p-3.5 bg-stone-50 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Camera className="w-4 h-4 text-rose-800 shrink-0" />
+                          <span className="text-sm font-semibold text-stone-900">Camera</span>
+                          <span className="text-xs px-2 py-0.5 rounded border border-stone-300 bg-white text-stone-700">
+                            {cameraModeDisplay} · {selectedAttempt.photoCount}{' '}
+                            {selectedAttempt.photoCount === 1 ? 'photo' : 'photos'}
+                          </span>
+                          {hasCameraOffFlag && (
+                            <span className="text-xs font-semibold px-2 py-0.5 rounded border border-rose-300 bg-rose-50 text-rose-900">
+                              Camera off - check
+                            </span>
+                          )}
+                          {hasNoCameraException && (
+                            <span className="text-xs font-medium px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-amber-900">
+                              No-camera allowed
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleToggleCameraSection}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-stone-100 border border-stone-300 rounded-md text-xs font-semibold text-stone-800 min-h-[34px]"
+                        >
+                          {cameraSectionOpen ? (
+                            <>
+                              Hide camera <ChevronUp className="w-3.5 h-3.5" />
+                            </>
+                          ) : (
+                            <>
+                              Open camera ({selectedAttempt.photoCount}){' '}
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            </>
+                          )}
+                        </button>
                       </div>
-                    )}
-                  </div>
-                )}
+
+                      {cameraSectionOpen && (
+                        <div className="p-4 space-y-4 bg-white border-t border-stone-200">
+                          {hasNoCameraException && (
+                            <div className="p-2.5 rounded border border-amber-200 bg-amber-50/70 text-xs text-amber-950">
+                              <span className="font-semibold">Teacher allowed no camera.</span>
+                              {cachedExceptionReason && (
+                                <span> Private reason: {cachedExceptionReason}</span>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Photos (role-gated + lazy-loaded) */}
+                          {!canViewPhotos ? (
+                            <div className="p-3 rounded border border-stone-200 bg-stone-50 text-xs text-stone-600">
+                              Only the school Owner, Admin, or assigned class teacher can open exam camera photos.
+                            </div>
+                          ) : selectedAttempt.photoCount === 0 ? (
+                            <p className="text-xs text-stone-500">
+                              No camera photos were captured for this attempt.
+                            </p>
+                          ) : loadingPhotos ? (
+                            <p className="text-xs text-stone-500">Loading camera photos...</p>
+                          ) : photoLoadError ? (
+                            <div className="p-3 rounded border border-rose-200 bg-rose-50 text-xs text-rose-800 flex items-center justify-between gap-2">
+                              <span>{photoLoadError}</span>
+                              <button
+                                type="button"
+                                onClick={() => void handleLoadPhotos()}
+                                className="px-2.5 py-1 bg-white border border-rose-300 rounded font-medium"
+                              >
+                                Try again
+                              </button>
+                            </div>
+                          ) : photos && photos.length === 0 ? (
+                            <p className="text-xs text-stone-500">
+                              No photos remain stored for this attempt (photos older than 30 days are deleted).
+                            </p>
+                          ) : photos ? (
+                            <div className="space-y-4">
+                              {/* Start Photo Highlight */}
+                              {startPhoto && (
+                                <div className="space-y-1.5">
+                                  <p className="text-xs font-semibold text-stone-700">
+                                    Start photo
+                                  </p>
+                                  <div className="inline-flex flex-col sm:flex-row items-start sm:items-center gap-3 p-2.5 rounded-lg border-2 border-rose-200 bg-rose-50/40 max-w-md">
+                                    <img
+                                      src={startPhoto.imageDataUrl}
+                                      alt="Start check-in photo"
+                                      className="w-36 h-28 object-cover rounded border border-stone-200 bg-stone-900 shrink-0"
+                                    />
+                                    <div className="text-xs space-y-1">
+                                      <p className="font-semibold text-stone-900">
+                                        {formatPhotoReason(startPhoto.reason)}
+                                      </p>
+                                      <p className="text-stone-600 tabular-nums">
+                                        Time:{' '}
+                                        {startPhoto.capturedAt
+                                          ? new Date(timestampToMs(startPhoto.capturedAt)).toLocaleString()
+                                          : 'At exam start'}
+                                      </p>
+                                      <p className="text-[11px] text-stone-500">
+                                        Teacher review only · Deleted after 30 days
+                                      </p>
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Other Check-in Photos */}
+                              {otherPhotos.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <p className="text-xs font-semibold text-stone-700">
+                                    Exam check-in photos ({otherPhotos.length})
+                                  </p>
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                                    {otherPhotos.map((p) => (
+                                      <div
+                                        key={p.id}
+                                        className="border border-stone-200 rounded-md overflow-hidden bg-stone-50"
+                                      >
+                                        <img
+                                          src={p.imageDataUrl}
+                                          alt={`Check-in ${p.photoIndex + 1}`}
+                                          className="w-full h-24 object-cover bg-stone-900"
+                                        />
+                                        <div className="px-2 py-1.5 space-y-0.5">
+                                          <p className="text-[11px] font-medium text-stone-800 truncate">
+                                            #{p.photoIndex + 1} · {formatPhotoReason(p.reason)}
+                                          </p>
+                                          <p className="text-[10px] text-stone-500 tabular-nums">
+                                            {p.capturedAt
+                                              ? formatEventTime(timestampToMs(p.capturedAt))
+                                              : 'Recorded'}
+                                          </p>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          ) : null}
+
+                          {/* Camera problems & Screen exits timeline */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-stone-200 text-xs">
+                            <div className="p-3 rounded-md bg-stone-50 border border-stone-200 space-y-1.5">
+                              <p className="font-semibold text-stone-800">
+                                Camera problems ({cameraProblemEvents.length})
+                              </p>
+                              {cameraProblemEvents.length === 0 ? (
+                                <p className="text-stone-500">No camera problems recorded.</p>
+                              ) : (
+                                <ul className="space-y-1">
+                                  {cameraProblemEvents.map((ev) => (
+                                    <li key={ev.id} className="text-rose-900 flex items-start gap-1.5">
+                                      <span className="tabular-nums font-medium shrink-0">
+                                        {formatEventTime(ev.atMs)}
+                                      </span>
+                                      <span>
+                                        ·{' '}
+                                        {ev.type === 'camera_off'
+                                          ? 'Camera off - check'
+                                          : 'Camera image very dark / covered'}
+                                        {ev.detail ? ` (${ev.detail})` : ''}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+
+                            <div className="p-3 rounded-md bg-stone-50 border border-stone-200 space-y-1.5">
+                              <p className="font-semibold text-stone-800">
+                                Screen exits ({selectedAttempt.screenExitCount} ·{' '}
+                                {selectedAttempt.totalAwaySeconds}s away)
+                              </p>
+                              {screenExitEvents.length === 0 ? (
+                                <p className="text-stone-500">No screen exits recorded.</p>
+                              ) : (
+                                <ul className="space-y-1 max-h-32 overflow-y-auto">
+                                  {screenExitEvents.map((ev) => (
+                                    <li key={ev.id} className="text-stone-700 tabular-nums">
+                                      {formatEventTime(ev.atMs)} · Left screen
+                                      {typeof ev.awaySeconds === 'number'
+                                        ? ` (${ev.awaySeconds}s)`
+                                        : ''}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Owner-only 30-day cleanup control */}
+                          {isOwner && onCleanupOldPhotos && (
+                            <div className="pt-3 border-t border-stone-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <span className="text-stone-500">
+                                Photos are for teacher review only and should be removed after 30 days.
+                              </span>
+                              <button
+                                type="button"
+                                disabled={cleaningPhotos}
+                                onClick={onCleanupOldPhotos}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-stone-300 hover:bg-stone-50 disabled:opacity-60 rounded text-xs font-medium text-stone-800"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-rose-700" />
+                                {cleaningPhotos ? 'Deleting...' : 'Delete photos older than 30 days'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Editable 3-question Speaking Check */}
                 {proctorSummary.flagLevel !== 'clear' && (
@@ -933,6 +1235,7 @@ export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
             </div>
           </>
         )}
+      </div>
       </div>
     </div>
   );

@@ -254,10 +254,10 @@ export function getGoogleDriveAudioDirectUrl(url?: string): {
   previewEmbedUrl: string;
 } {
   const fileId = extractGoogleDriveFileId(url);
-  if (fileId && /drive\.google\.com/i.test(url || '')) {
+  if (fileId && /(?:drive|docs)\.google\.com|drive\.usercontent\.google\.com/i.test(url || '')) {
     return {
       isDriveAudio: true,
-      streamUrl: `https://docs.google.com/uc?export=download&id=${fileId}`,
+      streamUrl: `/api/exam/drive-audio?id=${encodeURIComponent(fileId)}`,
       previewEmbedUrl: `https://drive.google.com/file/d/${fileId}/preview`,
     };
   }

@@ -138,7 +138,10 @@ export const ExamPreviewModal: React.FC<ExamPreviewModalProps> = ({
             PREVIEW
           </span>
           <span className="truncate">
-            {draft.title} · {isMy ? 'ကင်မရာမဖွင့်ပါ၊ ဒေတာမသိမ်းပါ' : 'No camera · No data saved'}
+            {draft.title} ·{' '}
+            {isMy
+              ? 'အစမ်းကြည့်ရှုမှုတွင် ကင်မရာ မသုံးပါ။ ဒေတာ မသိမ်းပါ။'
+              : 'The camera is not used in Preview. No data saved.'}
           </span>
         </div>
 

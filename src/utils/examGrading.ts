@@ -482,6 +482,20 @@ export function buildProctorSummaryFromAttempt(
     check = true;
     reasons.push(`Paste attempt blocked ${pasteCount} times.`);
   }
+  const cameraOffEvents = (attempt.proctorEvents || []).filter((e) => e.type === 'camera_off');
+  if (cameraOffEvents.length >= 1) {
+    check = true;
+    reasons.push(
+      `Camera off - check: camera stopped during the exam (${cameraOffEvents.length} time(s)).`
+    );
+  }
+  const cameraDarkEvents = (attempt.proctorEvents || []).filter((e) => e.type === 'camera_dark');
+  if (cameraDarkEvents.length >= 1) {
+    check = true;
+    reasons.push(
+      `Camera was covered or very dark during the exam (${cameraDarkEvents.length} time(s)).`
+    );
+  }
   const multiFace = (attempt.proctorEvents || []).filter((e) => e.type === 'multi_face').length;
   if (multiFace >= 1) {
     serious = true;

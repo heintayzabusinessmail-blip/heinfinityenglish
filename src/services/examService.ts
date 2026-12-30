@@ -245,6 +245,8 @@ export async function createExamAssignment(params: {
   exam: ExamDoc;
   contentChunkIds: string[];
   actorUid: string;
+  actorEmail?: string;
+  actorRole?: string;
   teacherIds: string[];
   studentIds: string[];
   classId?: string;
@@ -255,14 +257,19 @@ export async function createExamAssignment(params: {
   attemptsAllowed: number;
   proctorLevel: ExamAssignmentDoc['proctorLevel'];
   cameraMode: ExamCameraMode;
+  requestedMaxPhotos?: 6 | 12;
   showAnswersAfterReturn: boolean;
   cameraExceptionStudentIds?: string[];
+  cameraExceptionReasonsByStudent?: Record<string, string>;
 }): Promise<{ assignment: ExamAssignmentDoc; reducedPhotosNotice: boolean }> {
   const assignmentId = `asg_${params.exam.id.slice(0, 24)}_${Date.now().toString(36)}`.slice(0, 80);
-  const { maxPhotos, totalStudentsThatDay } = await computeMaxPhotosForDay(
+  const { maxPhotos: dayCapPhotos, totalStudentsThatDay } = await computeMaxPhotosForDay(
     params.opensAt,
     params.studentIds.length
   );
+  const chosenMaxPhotos = params.requestedMaxPhotos === 6 ? 6 : 12;
+  const effectiveMaxPhotos =
+    params.cameraMode === 'off' ? 0 : Math.min(chosenMaxPhotos, dayCapPhotos);
 
   // Create assignment with EMPTY extra/exception maps as required by firestore.rules!
   const createPayload = {
@@ -283,7 +290,7 @@ export async function createExamAssignment(params: {
     contentChunkIds: params.contentChunkIds,
     proctorLevel: params.proctorLevel,
     cameraMode: params.cameraMode,
-    maxPhotosPerAttempt: params.cameraMode === 'off' ? 0 : maxPhotos,
+    maxPhotosPerAttempt: effectiveMaxPhotos,
     passMarkPct: clampInt(params.exam.passMarkPct, 1, 100),
     totalPoints: clampInt(params.exam.totalPoints, 1, 500),
     partCount: clampInt(params.exam.partCount, 1, 12),
@@ -312,13 +319,73 @@ export async function createExamAssignment(params: {
       updatedAt: serverTimestamp(),
     });
     recordSessionWriteUnits(2, 'examAssignments:setCamExceptions');
+
+    // Store private teacher reasons strictly off the student-readable assignment doc (in staff-only auditLog)
+    const reasons = params.cameraExceptionReasonsByStudent || {};
+    for (const uid of params.cameraExceptionStudentIds) {
+      const reason = (reasons[uid] || '').trim();
+      if (reason) {
+        await logPrivateCameraExceptionAudit({
+          assignmentId,
+          studentId: uid,
+          allowed: true,
+          reason,
+          actorUid: params.actorUid,
+          actorEmail: params.actorEmail,
+          actorRole: params.actorRole,
+        });
+      }
+    }
   }
 
   const saved = await getDoc(ref);
   return {
     assignment: saved.data() as ExamAssignmentDoc,
-    reducedPhotosNotice: totalStudentsThatDay > 40 && params.cameraMode !== 'off',
+    reducedPhotosNotice:
+      totalStudentsThatDay > 40 && params.cameraMode !== 'off' && chosenMaxPhotos > 6,
   };
+}
+
+/**
+ * Staff-only private audit log for camera exception reasons (NEVER readable by students).
+ */
+async function logPrivateCameraExceptionAudit(params: {
+  assignmentId: string;
+  studentId: string;
+  allowed: boolean;
+  reason: string;
+  actorUid: string;
+  actorEmail?: string;
+  actorRole?: string;
+}): Promise<void> {
+  try {
+    const email = (params.actorEmail || auth.currentUser?.email || 'staff@heinfinity.local').slice(
+      0,
+      200
+    );
+    const logId = `camexc_${params.assignmentId.slice(0, 28)}_${Date.now().toString(36)}`.slice(
+      0,
+      120
+    );
+    await setDoc(doc(db, 'auditLog', logId), {
+      id: logId,
+      actorUid: params.actorUid,
+      actorEmail: email,
+      actorRole: (params.actorRole || 'teacher').slice(0, 32),
+      action: params.allowed ? 'exam_camera_exception_allowed' : 'exam_camera_exception_removed',
+      entityType: 'examAssignment',
+      entityId: params.assignmentId.slice(0, 128),
+      newValue: JSON.stringify({
+        studentId: params.studentId,
+        allowed: params.allowed,
+        reason: params.reason.trim().slice(0, 400),
+      }).slice(0, 1800),
+      createdAt: new Date().toISOString(),
+    });
+    recordSessionWriteUnits(1, 'auditLog:camException');
+  } catch {
+    // Non-blocking: private reason is also kept in examProctorReports when an attempt exists
+  }
 }
 
 export async function updateExamAssignmentStudents(
@@ -352,11 +419,18 @@ export async function grantStudentExtraAttempt(
 export async function setStudentCameraException(
   assignment: ExamAssignmentDoc,
   studentId: string,
-  enabled: boolean
+  enabled: boolean,
+  privateMeta?: {
+    reason?: string;
+    actorUid?: string;
+    actorEmail?: string;
+    actorRole?: string;
+    latestAttempt?: ExamAttemptDoc | null;
+  }
 ): Promise<void> {
   const nextMap = { ...(assignment.cameraExceptionsByStudent || {}) };
   if (enabled) {
-    nextMap[studentId] = true; // Store ONLY true — private reason stays in examProctorReports
+    nextMap[studentId] = true; // Store ONLY true — private reason stays strictly staff-only
   } else {
     delete nextMap[studentId];
   }
@@ -365,6 +439,89 @@ export async function setStudentCameraException(
     updatedAt: serverTimestamp(),
   });
   recordSessionWriteUnits(2, 'examAssignments:camException');
+
+  const trimmedReason = (privateMeta?.reason || '').trim();
+  if (enabled && trimmedReason && privateMeta?.actorUid) {
+    await logPrivateCameraExceptionAudit({
+      assignmentId: assignment.id,
+      studentId,
+      allowed: true,
+      reason: trimmedReason,
+      actorUid: privateMeta.actorUid,
+      actorEmail: privateMeta.actorEmail,
+      actorRole: privateMeta.actorRole,
+    });
+
+    // If an attempt already exists, also save the private note into staff-only examProctorReports
+    const att = privateMeta.latestAttempt;
+    if (att) {
+      try {
+        const repRef = doc(db, 'examProctorReports', att.id);
+        const repSnap = await getDoc(repRef).catch(() => null);
+        const noteLine = `[Allow no camera reason]: ${trimmedReason}`;
+        if (repSnap && repSnap.exists()) {
+          const existing = repSnap.data() as ExamProctorReportDoc;
+          const mergedNotes = existing.privateTeacherNotes
+            ? `${existing.privateTeacherNotes}\n${noteLine}`.slice(0, 3000)
+            : noteLine.slice(0, 3000);
+          await updateDoc(repRef, {
+            privateTeacherNotes: mergedNotes,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const summary = buildProctorSummaryFromAttempt(att, []);
+          await setDoc(repRef, {
+            id: att.id,
+            attemptId: att.id,
+            examId: att.examId,
+            assignmentId: att.assignmentId,
+            studentId: att.studentId,
+            teacherIds: att.teacherIds,
+            flagLevel: summary.flagLevel,
+            reasons: summary.reasons.slice(0, 30),
+            speakingCheckQuestions: summary.speakingCheckQuestions.slice(0, 6),
+            speakingCheckNotes: '',
+            privateTeacherNotes: noteLine.slice(0, 3000),
+            similarityMatches: [],
+            decision: 'pending',
+            decisionReason: '',
+            decidedBy: '',
+            decidedAt: null,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Non-blocking
+      }
+    }
+  }
+}
+
+/**
+ * Updates `parentProctorAgreed` on a student's user record.
+ * Strictly obeys firestore.rules (onlyChanged(['parentProctorAgreed', 'updatedAt']), ISO string updatedAt).
+ */
+export async function setStudentParentProctorAgreed(
+  studentUid: string,
+  agreed: boolean
+): Promise<void> {
+  await updateDoc(doc(db, 'users', studentUid), {
+    parentProctorAgreed: Boolean(agreed),
+    updatedAt: new Date().toISOString(),
+  });
+  recordSessionWriteUnits(1, 'users:parentProctorAgreed');
+}
+
+/**
+ * Re-reads a single assignment for a student (used by "Check again" after teacher allows no camera).
+ */
+export async function reloadSingleAssignmentForStudent(
+  assignmentId: string
+): Promise<ExamAssignmentDoc | null> {
+  const snap = await getDoc(doc(db, 'examAssignments', assignmentId));
+  recordSessionReadUnits(1, 'examAssignments:studentRecheck');
+  return snap.exists() ? ({ ...(snap.data() as ExamAssignmentDoc), id: snap.id }) : null;
 }
 
 // ============================================================================
@@ -1179,6 +1336,22 @@ export async function saveOrReturnExamMarking(params: {
 }
 
 /**
+ * Owner-only check: returns true if at least one proctor photo is older than 30 days (1 read).
+ */
+export async function checkHasOldExamProctorPhotos(daysOld = 30): Promise<boolean> {
+  try {
+    const cutoff = Timestamp.fromDate(new Date(Date.now() - daysOld * 24 * 60 * 60 * 1000));
+    const snap = await getDocs(
+      query(collection(db, 'examProctorPhotos'), where('capturedAt', '<=', cutoff), limit(1))
+    );
+    recordSessionReadUnits(1, 'examProctorPhotos:ownerOldCheck');
+    return !snap.empty;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Owner-only cleanup: deletes proctor photos older than 30 days.
  */
 export async function deleteOldExamProctorPhotos(daysOld = 30): Promise<number> {
@@ -1662,6 +1835,9 @@ export async function updateExamAssignmentSettings(params: {
   assignmentId: string;
   closesAt?: Date;
   status?: 'open' | 'closed';
+  cameraMode?: ExamCameraMode;
+  proctorLevel?: ExamAssignmentDoc['proctorLevel'];
+  maxPhotosPerAttempt?: number;
   extraMinutesByStudent?: Record<string, number>;
   extraAttemptsByStudent?: Record<string, number>;
   cameraExceptionsByStudent?: Record<string, boolean>;
@@ -1674,6 +1850,15 @@ export async function updateExamAssignmentSettings(params: {
   }
   if (params.status) {
     payload.status = params.status;
+  }
+  if (params.cameraMode) {
+    payload.cameraMode = params.cameraMode;
+  }
+  if (params.proctorLevel) {
+    payload.proctorLevel = params.proctorLevel;
+  }
+  if (typeof params.maxPhotosPerAttempt === 'number') {
+    payload.maxPhotosPerAttempt = clampInt(params.maxPhotosPerAttempt, 0, 12);
   }
   if (params.extraMinutesByStudent) {
     payload.extraMinutesByStudent = params.extraMinutesByStudent;

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
   Archive,
   BookOpen,
+  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -35,6 +36,7 @@ import type {
   ExamType,
 } from '../../types/exam';
 import {
+  checkHasOldExamProctorPhotos,
   createExamDraftInFirestore,
   deleteOldExamProctorPhotos,
   duplicateExamInFirestore,
@@ -66,11 +68,15 @@ import { ExamTeacherGuideView } from './ExamTeacherGuideView';
 interface StaffExamsWorkspaceProps {
   actorUid: string;
   actorName: string;
+  actorEmail?: string;
+  actorRole?: string;
+  isOwner?: boolean;
   isOwnerOrAdmin: boolean;
   classes: ClassCohort[];
   enrollments: Enrollment[];
   students: UserProfile[];
   levels: Level[];
+  onOpenStudentRecord?: (studentUid: string) => void;
 }
 
 type ComputedExamStatus = 'draft' | 'ready' | 'assigned' | 'finished' | 'archived';
@@ -100,11 +106,15 @@ function formatExamTypeLabel(t: ExamType, isMy: boolean): string {
 export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
   actorUid,
   actorName,
+  actorEmail,
+  actorRole,
+  isOwner = false,
   isOwnerOrAdmin,
   classes,
   enrollments,
   students,
   levels,
+  onOpenStudentRecord,
 }) => {
   const { i18n } = useTranslation();
   const isMy = i18n.language === 'my';
@@ -173,9 +183,10 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
     assignment?: ExamAssignmentDoc | null;
   } | null>(null);
 
-  // Monitor actions & photo cleanup
+  // Monitor actions & Owner-only 30-day photo cleanup
   const [monitorBusyId, setMonitorBusyId] = useState<string | null>(null);
   const [cleaningPhotos, setCleaningPhotos] = useState(false);
+  const [hasOldPhotos, setHasOldPhotos] = useState(false);
 
   const formatFriendlyError = useCallback(
     (err: unknown, fallback: string): string => {
@@ -228,6 +239,20 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
   useEffect(() => {
     void loadHome();
   }, [loadHome]);
+
+  // Owner-only 1-read check for photos older than 30 days
+  useEffect(() => {
+    if (!isOwner) return;
+    let active = true;
+    checkHasOldExamProctorPhotos(30)
+      .then((found) => {
+        if (active) setHasOldPhotos(found);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [isOwner]);
 
   // Lazy-load attempts/results/reports ONLY when teacher opens Marking or Live Monitor
   useEffect(() => {
@@ -536,10 +561,12 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
     setCleaningPhotos(true);
     try {
       const count = await deleteOldExamProctorPhotos(30);
+      const stillHas = await checkHasOldExamProctorPhotos(30);
+      setHasOldPhotos(stillHas);
       setNotice(
         count > 0
-          ? `Deleted ${count} proctor photos older than 30 days.`
-          : 'No proctor photos older than 30 days found.'
+          ? `Deleted ${count} exam photo(s) older than 30 days.`
+          : 'No exam photos older than 30 days found.'
       );
     } catch (err) {
       setError(formatFriendlyError(err, 'Could not delete old photos.'));
@@ -772,6 +799,25 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
         </div>
       )}
 
+      {/* Owner-only reminder when photos older than 30 days exist */}
+      {isOwner && hasOldPhotos && (
+        <div className="p-3.5 border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 rounded-md text-xs text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-3">
+          <span className="flex items-center gap-2 font-medium">
+            <Camera className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-300" />
+            Some exam camera photos are older than 30 days.
+          </span>
+          <button
+            type="button"
+            disabled={cleaningPhotos}
+            onClick={() => void handleCleanupOldPhotos()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-800 hover:bg-amber-900 disabled:opacity-50 text-white rounded text-xs font-semibold"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {cleaningPhotos ? 'Deleting...' : 'Delete photos older than 30 days'}
+          </button>
+        </div>
+      )}
+
       {/* TAB 1: MY EXAMS */}
       {activeTab === 'exams' && (
         <div className="space-y-4">
@@ -919,6 +965,15 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
                               onClick: () => void handleToggleArchive(exam, false),
                             };
 
+                const latestAssignment = getExamLatestAssignment(exam.id);
+                const cameraLabel = latestAssignment
+                  ? latestAssignment.cameraMode === 'required'
+                    ? 'Required'
+                    : latestAssignment.cameraMode === 'optional'
+                      ? 'Optional'
+                      : 'Off'
+                  : null;
+
                 return (
                   <div
                     key={exam.id}
@@ -931,6 +986,23 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
                         <span>Level {exam.levelId}</span>
                         <span>·</span>
                         <span>{formatExamTypeLabel(exam.examType, isMy)}</span>
+                        {cameraLabel && (
+                          <>
+                            <span>·</span>
+                            <span
+                              className={`inline-flex items-center gap-1 font-semibold ${
+                                latestAssignment?.cameraMode === 'required'
+                                  ? 'text-rose-800 dark:text-rose-300'
+                                  : latestAssignment?.cameraMode === 'optional'
+                                    ? 'text-amber-800 dark:text-amber-300'
+                                    : 'text-stone-600 dark:text-slate-400'
+                              }`}
+                            >
+                              <Camera className="w-3 h-3" />
+                              Camera: {cameraLabel}
+                            </span>
+                          </>
+                        )}
                         {exam.isSample && (
                           <>
                             <span>·</span>
@@ -1086,14 +1158,16 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
           )}
 
           {/* Owner-only 30-day photo cleanup */}
-          {isOwnerOrAdmin && (
+          {isOwner && (
             <section className="bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-stone-900 dark:text-slate-100">
-                  Proctor photo retention
+                  Camera photo retention (Owner only)
                 </h3>
                 <p className="text-xs text-stone-500 dark:text-slate-400 mt-0.5">
-                  Delete exam check-in photos older than 30 days to keep database storage lean.
+                  {hasOldPhotos
+                    ? 'Reminder: there are exam camera photos older than 30 days ready to delete.'
+                    : 'Exam check-in photos are kept for up to 30 days and then deleted.'}
                 </p>
               </div>
               <button
@@ -1103,7 +1177,7 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
                 className="inline-flex items-center gap-2 px-3.5 py-2 border border-stone-300 dark:border-slate-600 hover:bg-stone-50 dark:hover:bg-slate-800 rounded-md text-xs font-medium text-stone-800 dark:text-slate-200"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                {cleaningPhotos ? 'Cleaning...' : 'Delete exam photos older than 30 days'}
+                {cleaningPhotos ? 'Deleting...' : 'Delete photos older than 30 days'}
               </button>
             </section>
           )}
@@ -1120,6 +1194,11 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
           reports={reports}
           actorUid={actorUid}
           actorName={actorName}
+          isOwner={isOwner}
+          isOwnerOrAdmin={isOwnerOrAdmin}
+          hasOldPhotos={hasOldPhotos}
+          cleaningPhotos={cleaningPhotos}
+          onCleanupOldPhotos={isOwner ? () => void handleCleanupOldPhotos() : undefined}
           onDataUpdated={() => void loadMarkingAndMonitor()}
         />
       )}
@@ -1487,6 +1566,7 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
           mode={assignModalState.mode}
           exam={assignModalState.exam}
           assignment={assignModalState.assignment}
+          allAssignments={assignments}
           attempts={attempts}
           results={results}
           classes={classes}
@@ -1494,8 +1574,11 @@ export const StaffExamsWorkspace: React.FC<StaffExamsWorkspaceProps> = ({
           students={students}
           levels={levels}
           actorUid={actorUid}
+          actorEmail={actorEmail}
+          actorRole={actorRole}
           isOwnerOrAdmin={isOwnerOrAdmin}
           examPortalMode={examPortalMode}
+          onOpenStudentRecord={onOpenStudentRecord}
           onSaved={async (msg) => {
             setNotice(msg);
             await loadHome();

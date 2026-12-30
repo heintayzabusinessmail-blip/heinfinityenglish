@@ -175,6 +175,7 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
   const [audioTestStatus, setAudioTestStatus] = useState<
     Record<string, 'idle' | 'testing' | 'ok' | 'failed'>
   >({});
+  const [audioTestError, setAudioTestError] = useState<Record<string, string>>({});
   const [showYouTubeModal, setShowYouTubeModal] = useState(false);
 
   // Check My Exam modal
@@ -608,18 +609,51 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
     const playUrl = normalizeAudioPlayUrl(asset.url || '');
     if (!playUrl) {
       setAudioTestStatus((prev) => ({ ...prev, [asset.id]: 'failed' }));
+      setAudioTestError((prev) => ({ ...prev, [asset.id]: 'No audio link provided.' }));
       return;
     }
     setAudioTestStatus((prev) => ({ ...prev, [asset.id]: 'testing' }));
+    setAudioTestError((prev) => {
+      const next = { ...prev };
+      delete next[asset.id];
+      return next;
+    });
     const audio = new Audio(playUrl);
     let settled = false;
-    const finish = (ok: boolean) => {
+    const finish = (ok: boolean, errDetail?: string) => {
       if (settled) return;
       settled = true;
       audio.pause();
       setAudioTestStatus((prev) => ({ ...prev, [asset.id]: ok ? 'ok' : 'failed' }));
+      if (!ok && errDetail) {
+        setAudioTestError((prev) => ({ ...prev, [asset.id]: errDetail }));
+      }
     };
-    const timer = window.setTimeout(() => finish(false), 9000);
+    const inspectFailure = async () => {
+      if (playUrl.startsWith('/api/exam/drive-audio')) {
+        try {
+          const resp = await fetch(playUrl, { headers: { Range: 'bytes=0-1023' } });
+          if (!resp.ok) {
+            const data = (await resp.json().catch(() => ({}))) as { error?: string };
+            finish(
+              false,
+              data.error ||
+                'Could not play Google Drive file. Check that sharing is "Anyone with the link" (Viewer).'
+            );
+            return;
+          }
+        } catch {
+          // Fall through to generic message
+        }
+      }
+      finish(
+        false,
+        playUrl.startsWith('/api/exam/drive-audio')
+          ? 'Could not play Google Drive file. Make sure sharing is set to "Anyone with the link" (Viewer) and the file is MP3/M4A/WAV.'
+          : 'Could not play this audio link. Check that the URL points directly to an MP3/M4A/WAV file.'
+      );
+    };
+    const timer = window.setTimeout(() => void inspectFailure(), 14000);
     audio.oncanplaythrough = () => {
       window.clearTimeout(timer);
       finish(true);
@@ -630,7 +664,7 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
     };
     audio.onerror = () => {
       window.clearTimeout(timer);
-      finish(false);
+      void inspectFailure();
     };
     audio.load();
   };
@@ -1494,6 +1528,11 @@ export const ExamStudioEditor: React.FC<ExamStudioEditorProps> = ({
                                 ? 'Transcript saved (teacher-only)'
                                 : 'No transcript'}
                           </div>
+                          {st === 'failed' && audioTestError[a.id] && (
+                            <div className="text-[11px] text-rose-700 dark:text-rose-300 mt-0.5">
+                              {audioTestError[a.id]}
+                            </div>
+                          )}
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <button
