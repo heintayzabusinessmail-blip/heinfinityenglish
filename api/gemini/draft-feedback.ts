@@ -79,6 +79,9 @@ function formatGeminiErrorMessage(rawMessage: string): string {
   if (rawMessage.includes('UNAVAILABLE') || rawMessage.includes('503')) {
     return 'Gemini AI is temporarily busy. Please try again in a few seconds.';
   }
+  if (rawMessage.includes('timed out')) {
+    return 'AI took too long to respond. Please press Try again.';
+  }
   return rawMessage || 'Failed to generate draft feedback.';
 }
 
@@ -92,8 +95,8 @@ function parseSupportedMediaDataUrl(
 ): { type: 'image' | 'audio'; mime_type: string; data: string } | null {
   if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
-  // Cap at ~2.8MB base64 (~2MB binary) so requests stay fast and within payload limits
-  if (!trimmed.startsWith('data:') || trimmed.length > 2_800_000) return null;
+  // Keep payload lean (<= 1.4MB base64 / ~1MB binary) for fast turnaround
+  if (!trimmed.startsWith('data:') || trimmed.length > 1_400_000) return null;
   const match = /^data:((?:image|audio)\/[a-zA-Z0-9.+-]+)(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/.exec(
     trimmed
   );
@@ -110,41 +113,87 @@ function parseSupportedMediaDataUrl(
   return null;
 }
 
-async function runGeminiJsonInteraction<T>(params: {
-  input: string | InteractionContentBlock[];
+function extractJsonObject<T>(rawText: string): T {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)) as T;
+    }
+    throw new Error('Model did not return valid JSON.');
+  }
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Gemini request timed out.')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function runFastGeminiJsonInteraction<T>(params: {
+  textPrompt: string;
+  mediaBlock: { type: 'image' | 'audio'; mime_type: string; data: string } | null;
   systemInstruction: string;
-  schema: Record<string, unknown>;
 }): Promise<T> {
   const ai = getGeminiClient();
-  const attempts: Array<{ model: string; thinkingLevel: 'low' | 'minimal'; delayMs: number }> = [
-    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 0 },
-    { model: 'gemini-helium', thinkingLevel: 'low', delayMs: 600 },
-    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', delayMs: 0 },
+
+  // Unconstrained JSON mode + thinking_level: "minimal" responds in ~2s instead of 30s+
+  const attempts: Array<{
+    model: string;
+    thinkingLevel: 'minimal';
+    includeMedia: boolean;
+    timeoutMs: number;
+  }> = [
+    { model: 'gemini-helium', thinkingLevel: 'minimal', includeMedia: Boolean(params.mediaBlock), timeoutMs: 20_000 },
+    // If multimodal media fails (e.g. unsupported browser audio codec), fall back seamlessly to text context
+    ...(params.mediaBlock
+      ? [{ model: 'gemini-helium', thinkingLevel: 'minimal' as const, includeMedia: false, timeoutMs: 18_000 }]
+      : []),
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal', includeMedia: false, timeoutMs: 18_000 },
   ];
 
   let lastError: unknown = null;
   for (const attempt of attempts) {
-    if (attempt.delayMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, attempt.delayMs));
-    }
+    const inputPayload: string | InteractionContentBlock[] =
+      attempt.includeMedia && params.mediaBlock
+        ? [params.mediaBlock, { type: 'text', text: params.textPrompt }]
+        : params.textPrompt;
+
     try {
-      const interaction = await ai.interactions.create({
-        model: attempt.model,
-        input: params.input as never,
-        system_instruction: params.systemInstruction,
-        generation_config: { thinking_level: attempt.thinkingLevel },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: params.schema,
-        },
-        store: false,
-      });
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: attempt.model,
+          input: inputPayload as never,
+          system_instruction: params.systemInstruction,
+          generation_config: { thinking_level: attempt.thinkingLevel },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+          },
+          store: false,
+        }),
+        attempt.timeoutMs
+      );
       const rawText = (interaction.output_text ?? '').trim();
       if (!rawText) {
         throw new Error(`Model ${attempt.model} returned an empty response.`);
       }
-      return JSON.parse(rawText) as T;
+      return extractJsonObject<T>(rawText);
     } catch (err) {
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
@@ -240,10 +289,10 @@ export async function handleDraftFeedbackRequest(
 
   const toneGuide =
     tone === 'concise'
-      ? 'Keep the overall feedback concise (1-2 short, punchy sentences).'
+      ? 'Keep draftFeedback concise (1-2 short, punchy sentences).'
       : tone === 'detailed'
-        ? 'Provide thorough, encouraging feedback (4-5 sentences) with clear examples and actionable advice.'
-        : 'Provide warm, constructive feedback (2-3 clear sentences).';
+        ? 'Make draftFeedback thorough and encouraging (4-5 sentences) with clear examples and actionable advice.'
+        : 'Make draftFeedback warm and constructive (2-3 clear sentences).';
 
   const modeGuide =
     mode === 'polish' && existingFeedback
@@ -273,12 +322,12 @@ export async function handleDraftFeedbackRequest(
       ? `Rubric Criteria: ${criteriaList
           .map((c) => `${c.key} (${c.label}, 0-${c.maxPoints}${c.step === 0.5 ? ', 0.5 steps' : ''})`)
           .join(', ')}`
-      : '',
+      : 'Rubric Criteria: none',
     attachmentInfo ? `Attachment / Submission Format: ${attachmentInfo.slice(0, 500)}` : '',
     textToMark
       ? `\nStudent Written Response:\n${textToMark.slice(0, 6000)}`
       : mediaBlock
-        ? `\nStudent submitted an attached ${mediaBlock.type} file (included in this request). Review it carefully.`
+        ? `\nStudent submitted an attached ${mediaBlock.type} file. Review it carefully.`
         : '\n(No written text body was pasted; base the editable feedback draft on the task, attachment info, scores, and teacher notes without inventing unseen errors.)',
     existingFeedback ? `\nTeacher’s Current Draft Feedback:\n${existingFeedback.slice(0, 3000)}` : '',
     teacherNotes ? `\nTeacher’s Extra Guidance / Notes:\n${teacherNotes.slice(0, 1000)}` : '',
@@ -286,82 +335,51 @@ export async function handleDraftFeedbackRequest(
 
   const promptText = promptParts.join('\n');
 
-  const inputPayload: string | InteractionContentBlock[] = mediaBlock
-    ? [mediaBlock, { type: 'text', text: promptText }]
-    : promptText;
-
   const systemInstruction = [
     'You are an encouraging CELTA & TESOL certified English teacher assistant at Heinfinity English in Myanmar.',
     'Help the teacher draft editable, realistic, constructive feedback for ANY type of assignment (homework, writing, speaking, audio, worksheet photo, quiz, exam essay, or gradebook report).',
     languageGuide,
     toneGuide,
     modeGuide,
-    'Never invent fake quotes or claim to have read text that was not provided. If the student submitted a link/file you cannot view directly, draft helpful, editable template feedback based on the task, scores, and teacher notes so the teacher can quickly customize it.',
-    'Also provide: (1) highlights with goodPoint, fix, and nextStep, (2) corrections: short before -> after sentence fixes if student text/audio had errors (or empty string if not applicable), and (3) suggestedScoresList matching each provided rubric criterion key (empty array if no rubric criteria were provided).',
-    'Return valid JSON only.',
+    'Never invent fake quotes or claim to have read text that was not provided. If the student submitted a link/file you cannot view directly, draft helpful, editable feedback based on the task, scores, and teacher notes so the teacher can quickly customize it.',
+    'Return ONLY a single valid JSON object matching this exact structure:',
+    '{"draftFeedback":"string","corrections":"string (short before -> after fixes, or empty string)","highlights":{"goodPoint":"string","fix":"string","nextStep":"string"},"suggestedScoresList":[{"key":"exact criterion key","criterion":"criterion label","score":0,"reason":"short reason"}]}',
+    'If Rubric Criteria is none, return "suggestedScoresList": [].',
   ].join(' ');
 
   try {
-    const parsed = await runGeminiJsonInteraction<{
+    const parsed = await runFastGeminiJsonInteraction<{
       draftFeedback?: string;
       corrections?: string;
-      highlights?: { goodPoint: string; fix: string; nextStep: string };
-      suggestedScoresList?: { key: string; criterion: string; score: number; reason: string }[];
+      highlights?: { goodPoint?: string; fix?: string; nextStep?: string };
+      suggestedScoresList?: Array<{
+        key?: string;
+        criterion?: string;
+        score?: number;
+        reason?: string;
+      }>;
     }>({
-      input: inputPayload,
+      textPrompt: promptText,
+      mediaBlock,
       systemInstruction,
-      schema: {
-        type: 'object',
-        properties: {
-          draftFeedback: {
-            type: 'string',
-            description: 'Ready-to-edit overall feedback for the student.',
-          },
-          corrections: {
-            type: 'string',
-            description:
-              'Optional concrete sentence corrections (e.g. "I go yesterday" -> "I went yesterday"). Empty string if none.',
-          },
-          highlights: {
-            type: 'object',
-            properties: {
-              goodPoint: { type: 'string' },
-              fix: { type: 'string' },
-              nextStep: { type: 'string' },
-            },
-            required: ['goodPoint', 'fix', 'nextStep'],
-          },
-          suggestedScoresList: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                key: { type: 'string' },
-                criterion: { type: 'string' },
-                score: { type: 'number' },
-                reason: { type: 'string' },
-              },
-              required: ['key', 'criterion', 'score', 'reason'],
-            },
-          },
-        },
-        required: ['draftFeedback', 'corrections', 'highlights', 'suggestedScoresList'],
-      },
     });
 
-    const criteriaByKey = new Map(criteriaList.map((c) => [c.key, c]));
+    const criteriaByKey = new Map(criteriaList.map((c) => [c.key.toLowerCase(), c]));
+    const criteriaByLabel = new Map(criteriaList.map((c) => [c.label.toLowerCase(), c]));
     const suggestedScoresMap: Record<string, number> = {};
-    const sanitizedList = (parsed.suggestedScoresList || [])
+    const sanitizedList = (Array.isArray(parsed.suggestedScoresList) ? parsed.suggestedScoresList : [])
       .map((item) => {
-        const meta = criteriaByKey.get(item.key);
+        const keyNorm = String(item?.key || '').trim().toLowerCase();
+        const labelNorm = String(item?.criterion || '').trim().toLowerCase();
+        const meta = criteriaByKey.get(keyNorm) || criteriaByLabel.get(labelNorm);
         if (!meta) return null;
-        const clamped = clampCriterionScore(Number(item.score), meta.maxPoints, meta.step);
+        const clamped = clampCriterionScore(Number(item?.score), meta.maxPoints, meta.step);
         suggestedScoresMap[meta.key] = clamped;
         return {
           key: meta.key,
           criterion: meta.label,
           score: clamped,
-          reason: String(item.reason || '').slice(0, 240),
+          reason: String(item?.reason || '').trim().slice(0, 240),
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);

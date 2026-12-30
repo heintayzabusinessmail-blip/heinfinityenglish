@@ -61,7 +61,7 @@ async function resolveCompactMediaDataUrl(rawUrl?: string): Promise<string | und
   if (!rawUrl) return undefined;
   const trimmed = rawUrl.trim();
   if (trimmed.startsWith('data:image/') || trimmed.startsWith('data:audio/')) {
-    return trimmed.length <= 2_600_000 ? trimmed : undefined;
+    return trimmed.length <= 1_200_000 ? trimmed : undefined;
   }
   if (!trimmed.startsWith('blob:')) return undefined;
   try {
@@ -69,7 +69,7 @@ async function resolveCompactMediaDataUrl(rawUrl?: string): Promise<string | und
     const blob = await resp.blob();
     if (
       blob.size === 0 ||
-      blob.size > 1_800_000 ||
+      blob.size > 900_000 ||
       (!blob.type.startsWith('image/') && !blob.type.startsWith('audio/'))
     ) {
       return undefined;
@@ -78,7 +78,7 @@ async function resolveCompactMediaDataUrl(rawUrl?: string): Promise<string | und
       const reader = new FileReader();
       reader.onloadend = () => {
         const result = typeof reader.result === 'string' ? reader.result : undefined;
-        resolve(result && result.length <= 2_600_000 ? result : undefined);
+        resolve(result && result.length <= 1_200_000 ? result : undefined);
       };
       reader.onerror = () => resolve(undefined);
       reader.readAsDataURL(blob);
@@ -172,12 +172,27 @@ export const AiFeedbackAssistant: React.FC<AiFeedbackAssistantProps> = ({
         }),
       });
 
-      const data = (await response.json().catch(() => ({}))) as Partial<AiFeedbackResult> & {
-        error?: string;
-      };
+      const rawText = await response.text();
+      let data: Partial<AiFeedbackResult> & { error?: string } = {};
+      try {
+        data = rawText ? (JSON.parse(rawText) as Partial<AiFeedbackResult> & { error?: string }) : {};
+      } catch {
+        data = {};
+      }
 
       if (!response.ok) {
-        throw new Error(data.error || 'Could not draft AI feedback right now. Please try again.');
+        if (data.error) {
+          throw new Error(data.error);
+        }
+        if (response.status === 504 || response.status === 502) {
+          throw new Error('The AI server timed out. Please tap Try again.');
+        }
+        if (response.status === 413) {
+          throw new Error('The attachment was too large to send. Please tap Try again.');
+        }
+        throw new Error(
+          `Could not draft AI feedback (HTTP ${response.status}). Please try again.`
+        );
       }
 
       const nextResult: AiFeedbackResult = {
