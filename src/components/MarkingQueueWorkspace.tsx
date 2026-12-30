@@ -45,6 +45,7 @@ import {
   UnifiedMarkingItem,
 } from '../utils/markingQueue';
 import { isFirestoreAssetUrl, useResolvedAssetUrlMap } from '../utils/firestoreAssetStorage';
+import { AiFeedbackAssistant } from './AiFeedbackAssistant';
 
 interface MarkingQueueWorkspaceProps {
   submissions: Submission[];
@@ -1384,6 +1385,103 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                         ))}
                     </div>
                   )}
+
+                  {!isReadOnly && (() => {
+                    const reviewTextParts = (activeItem.reviewAnswers || [])
+                      .map((ans, idx) => {
+                        const raw = (ans.userAnswer || '').trim();
+                        if (!raw || raw.startsWith('data:audio/') || raw.startsWith('https://') || isFirestoreAssetUrl(raw)) {
+                          return '';
+                        }
+                        return ans.questionPrompt ? `Part ${idx + 1} (${ans.questionPrompt}): ${raw}` : raw;
+                      })
+                      .filter(Boolean);
+                    const combinedStudentText = (
+                      activeItem.contentText ||
+                      reviewTextParts.join('\n\n')
+                    ).trim();
+
+                    // Resolve first audio/image media URL if present (for multimodal AI review)
+                    let mediaUrlCandidate: string | undefined;
+                    const attachmentNotes: string[] = [];
+                    if (activeItem.linkUrl) {
+                      const rawLink = activeItem.linkUrl;
+                      const resolved = resolvedAssetUrls[rawLink] || rawLink;
+                      if (
+                        rawLink.startsWith('data:audio/') ||
+                        rawLink.startsWith('data:image/') ||
+                        resolved.startsWith('blob:')
+                      ) {
+                        mediaUrlCandidate = resolved;
+                      }
+                      attachmentNotes.push(
+                        activeItem.rubricType === 'speaking'
+                          ? 'Student voice recording attached.'
+                          : `Student attached file or link: ${rawLink.slice(0, 120)}`
+                      );
+                    }
+                    if (!mediaUrlCandidate && activeItem.reviewAnswers?.length) {
+                      for (const ans of activeItem.reviewAnswers) {
+                        const raw = (ans.userAnswer || '').trim();
+                        const resolved = resolvedAssetUrls[raw] || raw;
+                        if (
+                          raw.startsWith('data:audio/') ||
+                          raw.startsWith('data:image/') ||
+                          resolved.startsWith('blob:')
+                        ) {
+                          mediaUrlCandidate = resolved;
+                          attachmentNotes.push('Student voice/media response attached.');
+                          break;
+                        }
+                      }
+                    }
+
+                    return (
+                      <AiFeedbackAssistant
+                        contextKey={`${activeItem.id}:${isEditingReturned ? 'edit' : 'mark'}`}
+                        studentName={activeItem.studentName}
+                        levelId={activeItem.levelId}
+                        assignmentTitle={activeItem.shortLessonName || activeItem.title}
+                        assessmentType={
+                          activeItem.rubricType === 'speaking' ? 'Speaking' : activeItem.assessmentType || 'Writing'
+                        }
+                        taskInstructions={activeItem.taskInstructions || activeItem.title}
+                        studentText={combinedStudentText}
+                        attachmentInfo={attachmentNotes.join(' ')}
+                        mediaUrl={mediaUrlCandidate}
+                        scoreSummary={
+                          totalScore !== null ? `${totalScore} / ${maxRubricPoints}` : undefined
+                        }
+                        currentScores={cleanNumericScores}
+                        rubricCriteria={activeCriteria.map((c) => ({
+                          key: c.key,
+                          label: c.label,
+                          maxPoints: c.maxPoints,
+                        }))}
+                        currentFeedback={feedbackText}
+                        onChangeFeedback={(next) => {
+                          userTouchedRef.current = true;
+                          setFeedbackText(next);
+                          if (confirmNoFeedback && next.trim()) {
+                            setConfirmNoFeedback(false);
+                          }
+                        }}
+                        onApplySuggestedScores={(scores) => {
+                          userTouchedRef.current = true;
+                          setRubricScores((prev) => {
+                            const updated = { ...prev };
+                            activeCriteria.forEach((c) => {
+                              if (typeof scores[c.key] === 'number') {
+                                updated[c.key] = Math.max(0, Math.min(c.maxPoints, Math.round(scores[c.key])));
+                              }
+                            });
+                            return updated;
+                          });
+                        }}
+                        disabled={saving}
+                      />
+                    );
+                  })()}
 
                   {isReadOnly ? (
                     <div className="rounded-xl border border-[#EFE5E3] dark:border-[#2E272B] bg-[#FCF8F7] dark:bg-[#191518] p-4 text-sm leading-relaxed whitespace-pre-wrap break-words text-[#1F1A1C] dark:text-[#F4EDEF]">

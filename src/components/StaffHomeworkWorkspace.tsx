@@ -50,6 +50,7 @@ import {
   formatDeadlineInTimeZone,
   zonedDateTimeToUtcIso,
 } from '../utils/worldTime';
+import { AiFeedbackAssistant } from './AiFeedbackAssistant';
 
 interface StaffHomeworkWorkspaceProps {
   role: 'teacher' | 'owner' | 'admin';
@@ -1698,6 +1699,67 @@ export const StaffHomeworkWorkspace: React.FC<StaffHomeworkWorkspaceProps> = ({
                 </span>
               </div>
             </div>
+
+            {/* AI Feedback Assistant (works for text, audio, photo, file & link homework) */}
+            <AiFeedbackAssistant
+              contextKey={`hw_${markingTarget.homework.id}_${markingTarget.submission.id}`}
+              studentName={markingTarget.submission.studentName}
+              levelId={markingTarget.homework.levelId}
+              assignmentTitle={markingTarget.homework.title}
+              assessmentType={`Homework (${markingTarget.homework.taskType || 'assignment'})`}
+              taskInstructions={markingTarget.homework.instructions}
+              studentText={markingTarget.submission.contentText || ''}
+              attachmentInfo={[
+                markingTarget.submission.attachmentName
+                  ? `Attached file: ${markingTarget.submission.attachmentName} (${markingTarget.submission.attachmentMime || 'file'})`
+                  : '',
+                markingTarget.submission.linkUrl
+                  ? `Submitted link: ${markingTarget.submission.linkUrl}`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+              mediaUrl={
+                markingTarget.submission.attachmentUrl &&
+                (markingTarget.submission.attachmentUrl.startsWith('data:image/') ||
+                  markingTarget.submission.attachmentUrl.startsWith('data:audio/') ||
+                  markingTarget.submission.attachmentUrl.startsWith('blob:'))
+                  ? markingTarget.submission.attachmentUrl
+                  : undefined
+              }
+              scoreSummary={`${markScore} / ${markingTarget.homework.maxScore || markingTarget.submission.maxScore || 20}`}
+              currentScores={markRubricScores}
+              rubricCriteria={activeRubricCriteria.map((c) => ({
+                key: c.key,
+                label: c.label,
+                maxPoints: c.maxPoints || 5,
+              }))}
+              currentFeedback={markComment}
+              onChangeFeedback={(next) => setMarkComment(next)}
+              onApplyCorrections={(corr) => setMarkCorrections(corr)}
+              onApplySuggestedScores={
+                activeRubricCriteria.length > 0
+                  ? (scores) => {
+                      const updated: Record<string, number> = { ...markRubricScores };
+                      activeRubricCriteria.forEach((c) => {
+                        if (typeof scores[c.key] === 'number') {
+                          updated[c.key] = Math.max(
+                            0,
+                            Math.min(c.maxPoints || 5, Math.round(scores[c.key]))
+                          );
+                        }
+                      });
+                      setMarkRubricScores(updated);
+                      const total = activeRubricCriteria.reduce(
+                        (sum, c) => sum + (updated[c.key] ?? 0),
+                        0
+                      );
+                      setMarkScore(total);
+                    }
+                  : undefined
+              }
+              disabled={savingMark}
+            />
 
             {/* Comment + Comment Bank */}
             <div className="space-y-2">

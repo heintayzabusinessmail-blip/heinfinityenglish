@@ -5,6 +5,9 @@
     },
     "api/exam/drive-audio.ts": {
       "maxDuration": 30
+    },
+    "api/gemini/draft-feedback.ts": {
+      "maxDuration": 30
     }
   },
   "headers": [

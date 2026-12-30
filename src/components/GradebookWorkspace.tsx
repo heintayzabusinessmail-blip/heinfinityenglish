@@ -3,6 +3,7 @@ import {
   Award,
   CheckCircle2,
   FileText,
+  Pencil,
   Plus,
   ShieldCheck,
   Trash2,
@@ -31,6 +32,7 @@ import {
 import { StatusChip } from './StatusChip';
 import { PrintableReportCard } from './PrintableReportCard';
 import { PrintableCertificate } from './PrintableCertificate';
+import { AiFeedbackAssistant } from './AiFeedbackAssistant';
 
 interface GradebookWorkspaceProps {
   classes: ClassCohort[];
@@ -101,8 +103,9 @@ export const GradebookWorkspace: React.FC<GradebookWorkspaceProps> = ({
 }) => {
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || '');
 
-  // Record Score modal state
+  // Record / Edit Score modal state
   const [showAddScore, setShowAddScore] = useState(false);
+  const [editingGradeId, setEditingGradeId] = useState<string | null>(null);
   const [formStudentId, setFormStudentId] = useState('');
   const [formType, setFormType] = useState<GradeAssessmentType>('Progress Test');
   const [formTitle, setFormTitle] = useState('');
@@ -213,6 +216,7 @@ export const GradebookWorkspace: React.FC<GradebookWorkspaceProps> = ({
   const selectedPreset = ASSESSMENT_PRESETS.find((p) => p.type === formType) || ASSESSMENT_PRESETS[5];
 
   const openAddScoreModal = (preselectStudentUid?: string) => {
+    setEditingGradeId(null);
     setFormStudentId(preselectStudentUid || classStudents[0]?.uid || '');
     setFormType('Progress Test');
     setFormTitle('Progress Test 2 (Units 4–6)');
@@ -220,6 +224,26 @@ export const GradebookWorkspace: React.FC<GradebookWorkspaceProps> = ({
     setFormMaxScore(100);
     setFormSkills({ listening: 16, reading: 16, grammar: 16, vocabulary: 16, speaking: 16 });
     setFormFeedback('');
+    setShowAddScore(true);
+  };
+
+  const openEditScoreModal = (grade: Grade) => {
+    setEditingGradeId(grade.id);
+    setFormStudentId(grade.studentId);
+    setFormType(grade.assessmentType);
+    setFormTitle(grade.title);
+    setFormScore(grade.score);
+    setFormMaxScore(grade.maxScore);
+    setFormSkills(
+      grade.skillBreakdown || {
+        listening: 16,
+        reading: 16,
+        grammar: 16,
+        vocabulary: 16,
+        speaking: 16,
+      }
+    );
+    setFormFeedback(grade.feedback || '');
     setShowAddScore(true);
   };
 
@@ -255,6 +279,7 @@ export const GradebookWorkspace: React.FC<GradebookWorkspaceProps> = ({
     setSavingScore(true);
     try {
       await onSaveGrade({
+        ...(editingGradeId ? { id: editingGradeId } : {}),
         studentId: stu.uid,
         studentName: stu.displayName,
         guardianUid: stu.guardianUid || '',
@@ -270,7 +295,10 @@ export const GradebookWorkspace: React.FC<GradebookWorkspaceProps> = ({
         skillBreakdown: selectedPreset.has5Skills ? formSkills : undefined,
         feedback: formFeedback.trim(),
       });
-      setStatusNotice(`Saved ${formTitle.trim()} (${computedScore}/${selectedPreset.has5Skills ? 100 : formMaxScore}) for ${stu.displayName}.`);
+      setStatusNotice(
+        `${editingGradeId ? 'Updated' : 'Saved'} ${formTitle.trim()} (${computedScore}/${selectedPreset.has5Skills ? 100 : formMaxScore}) for ${stu.displayName}.`
+      );
+      setEditingGradeId(null);
       setShowAddScore(false);
     } finally {
       setSavingScore(false);
@@ -711,6 +739,15 @@ export const GradebookWorkspace: React.FC<GradebookWorkspaceProps> = ({
                   <span className={`px-2.5 py-1 rounded-lg border ${scoreCellClasses(g.scorePct)}`}>
                     {g.score}/{g.maxScore} ({g.scorePct}%)
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => openEditScoreModal(g)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#EFE5E3] dark:border-[#2E272B] hover:border-[#8A1F31] text-[11px] font-medium cursor-pointer"
+                    aria-label="Edit grade and feedback"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    Edit
+                  </button>
                   {canDeleteGrades && onDeleteGrade && (
                     <button
                       type="button"
@@ -736,10 +773,15 @@ export const GradebookWorkspace: React.FC<GradebookWorkspaceProps> = ({
             className="w-full max-w-lg bg-white dark:bg-[#1F1A1D] border border-[#EFE5E3] dark:border-[#2E272B] rounded-2xl shadow-[0_16px_44px_rgba(31,26,28,0.14)] p-5 sm:p-6 space-y-4 my-auto"
           >
             <div className="flex items-center justify-between">
-              <h4 className="font-bold text-lg">Record Score or Exam Mark</h4>
+              <h4 className="font-bold text-lg">
+                {editingGradeId ? 'Edit Score & Feedback' : 'Record Score or Exam Mark'}
+              </h4>
               <button
                 type="button"
-                onClick={() => setShowAddScore(false)}
+                onClick={() => {
+                  setEditingGradeId(null);
+                  setShowAddScore(false);
+                }}
                 className="w-9 h-9 rounded-full hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center"
               >
                 <X className="w-5 h-5" />
@@ -858,10 +900,34 @@ export const GradebookWorkspace: React.FC<GradebookWorkspaceProps> = ({
               </div>
             )}
 
-            <div>
-              <label className="block text-xs font-bold mb-1">Short Note / Feedback (Optional)</label>
+            <div className="space-y-2">
+              <label className="block text-xs font-bold">Short Note / Feedback (Optional)</label>
+              <AiFeedbackAssistant
+                compact
+                contextKey={`gb_${editingGradeId || 'new'}_${formStudentId}_${formType}`}
+                studentName={
+                  classStudents.find((s) => s.uid === formStudentId)?.displayName || 'Student'
+                }
+                levelId={selectedClass?.levelId}
+                assignmentTitle={formTitle.trim() || formType}
+                assessmentType={formType}
+                scoreSummary={
+                  selectedPreset.has5Skills
+                    ? `Total ${
+                        Number(formSkills.listening) +
+                        Number(formSkills.reading) +
+                        Number(formSkills.grammar) +
+                        Number(formSkills.vocabulary) +
+                        Number(formSkills.speaking)
+                      }/100 (Listening ${formSkills.listening}/20, Reading ${formSkills.reading}/20, Grammar ${formSkills.grammar}/20, Vocabulary ${formSkills.vocabulary}/20, Speaking ${formSkills.speaking}/20)`
+                    : `${formScore}/${formMaxScore}`
+                }
+                currentFeedback={formFeedback}
+                onChangeFeedback={(next) => setFormFeedback(next)}
+                disabled={savingScore}
+              />
               <textarea
-                rows={2}
+                rows={3}
                 value={formFeedback}
                 onChange={(e) => setFormFeedback(e.target.value)}
                 placeholder="e.g. Strong reading comprehension; review verb tenses."
@@ -950,8 +1016,34 @@ export const GradebookWorkspace: React.FC<GradebookWorkspaceProps> = ({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold mb-1">Teacher Comment</label>
+            <div className="space-y-2">
+              <label className="block text-xs font-bold">Teacher Comment</label>
+              {(() => {
+                const activeRow = rows.find((r) => r.student.uid === editingReportStudent.uid);
+                return (
+                  <AiFeedbackAssistant
+                    compact
+                    contextKey={`rc_${selectedClass.id}_${editingReportStudent.uid}`}
+                    studentName={editingReportStudent.displayName}
+                    levelId={selectedClass.levelId}
+                    assignmentTitle={`${rcTermLabel || 'Term'} Report Card`}
+                    assessmentType="Report Card"
+                    taskInstructions={
+                      rcAchievedCanDos.length > 0
+                        ? `Achieved CEFR Can-Do milestones: ${rcAchievedCanDos.join('; ')}`
+                        : undefined
+                    }
+                    scoreSummary={
+                      activeRow
+                        ? `Attendance: ${activeRow.summary.attendancePct}%, Continuous: ${activeRow.summary.continuousPct ?? 0}%, Progress Tests: ${activeRow.summary.progressTestsPct ?? 0}%, Midterm: ${activeRow.summary.midtermPct ?? 0}%, Final: ${activeRow.summary.finalPct ?? 0}%, Overall Weighted: ${activeRow.summary.weightedTotalPct}% (${activeRow.summary.passed ? 'Passed' : 'Needs consolidation'})`
+                        : undefined
+                    }
+                    currentFeedback={rcComment}
+                    onChangeFeedback={(next) => setRcComment(next)}
+                    disabled={savingReport}
+                  />
+                );
+              })()}
               <textarea
                 rows={3}
                 value={rcComment}

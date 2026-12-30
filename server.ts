@@ -9,6 +9,7 @@ import { gradeSingleQuestion } from './src/utils/quizEngine';
 import type { QuizAnswerRecord, QuizQuestion } from './src/types/hq';
 import { handleYouTubeQuestionsRequest } from './api/exam/youtube-questions';
 import { handleDriveAudioRequest } from './api/exam/drive-audio';
+import { handleDraftFeedbackRequest } from './api/gemini/draft-feedback';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -145,7 +146,7 @@ async function startServer() {
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
     next();
   });
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'heinfinity-hq' });
@@ -250,111 +251,26 @@ async function startServer() {
    * Teachers MUST review, edit, and explicitly approve this draft before students see it.
    */
   app.post('/api/gemini/draft-feedback', async (req, res) => {
-    const body = req.body as {
-      studentName?: string;
-      levelId?: string;
-      assignmentTitle?: string;
-      title?: string;
-      assessmentType?: string;
-      writingText?: string;
-      contentText?: string;
-      rubricCriteria?: { key?: string; name?: string; label?: string; maxScore?: number; maxPoints?: number }[];
-      criteria?: { key?: string; name?: string; label?: string; maxScore?: number; maxPoints?: number }[];
-    };
-
-    const textToMark = (body.writingText || body.contentText || '').trim();
-    if (textToMark.length < 6) {
-      res.status(400).json({
-        error: 'Please provide student response text (at least 6 characters) to draft feedback.',
-      });
-      return;
-    }
-
-    const rawCriteria = body.criteria || body.rubricCriteria || [];
-    const criteriaList =
-      Array.isArray(rawCriteria) && rawCriteria.length > 0
-        ? rawCriteria.map((c) => ({
-            key: c.key || (c.label || c.name || 'criterion').toLowerCase(),
-            label: c.label || c.name || 'Criterion',
-            maxPoints: c.maxPoints ?? c.maxScore ?? 5,
-          }))
-        : [
-            { key: 'content', label: 'Content', maxPoints: 5 },
-            { key: 'organisation', label: 'Organisation', maxPoints: 5 },
-            { key: 'language', label: 'Language', maxPoints: 5 },
-            { key: 'accuracy', label: 'Accuracy', maxPoints: 5 },
-          ];
-
-    try {
-      const prompt = [
-        `Student: ${body.studentName || 'Student'} (CEFR Level: ${body.levelId || 'B2'})`,
-        `Task: ${body.title || body.assignmentTitle || body.assessmentType || 'Student Submission'}`,
-        `Rubric Criteria: ${criteriaList.map((c) => `${c.key} (${c.label}, 0-${c.maxPoints})`).join(', ')}`,
-        '',
-        'Student Response:',
-        textToMark.slice(0, 6000),
-      ].join('\n');
-
-      const parsed = await runGeminiJsonInteraction<{
-        draftFeedback?: string;
-        highlights?: { goodPoint: string; fix: string; nextStep: string };
-        suggestedScoresList?: { key: string; criterion: string; score: number; reason: string }[];
-      }>({
-        input: prompt,
-        systemInstruction:
-          'You are an encouraging CELTA & TESOL certified English teacher assistant at Heinfinity English in Myanmar. Draft concise, warm, constructive feedback in clear British/International English tailored to the CEFR level. Provide: (1) a 2-3 sentence overall feedback paragraph, (2) structured highlights: goodPoint, fix (with corrected example), and nextStep, and (3) fair suggested scores matching each rubric key. Return valid JSON only.',
-        schema: {
-          type: 'object',
-          properties: {
-            draftFeedback: {
-              type: 'string',
-              description: 'Warm, constructive feedback paragraph for the teacher to edit and approve.',
+    await handleDraftFeedbackRequest(
+      { method: 'POST', body: req.body },
+      {
+        status: (code: number) => {
+          res.status(code);
+          return {
+            status: (nextCode: number) => {
+              res.status(nextCode);
+              return res as never;
             },
-            highlights: {
-              type: 'object',
-              properties: {
-                goodPoint: { type: 'string' },
-                fix: { type: 'string' },
-                nextStep: { type: 'string' },
-              },
-              required: ['goodPoint', 'fix', 'nextStep'],
+            json: (payload: unknown) => {
+              res.json(payload);
             },
-            suggestedScoresList: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  key: { type: 'string' },
-                  criterion: { type: 'string' },
-                  score: { type: 'number' },
-                  reason: { type: 'string' },
-                },
-                required: ['key', 'criterion', 'score', 'reason'],
-              },
-            },
-          },
-          required: ['draftFeedback', 'highlights', 'suggestedScoresList'],
+          };
         },
-      });
-
-      const suggestedScoresMap: Record<string, number> = {};
-      (parsed.suggestedScoresList || []).forEach((item) => {
-        suggestedScoresMap[item.key] = item.score;
-      });
-
-      res.json({
-        draftFeedback: parsed.draftFeedback || '',
-        highlights: parsed.highlights,
-        suggestedScores: suggestedScoresMap,
-        suggestedScoresList: parsed.suggestedScoresList || [],
-      });
-    } catch (error) {
-      const rawMessage = error instanceof Error ? error.message : 'Failed to generate draft feedback.';
-      console.error('Gemini draft-feedback error:', rawMessage);
-      res.status(getHttpStatusForError(rawMessage)).json({
-        error: formatGeminiErrorMessage(rawMessage),
-      });
-    }
+        json: (payload: unknown) => {
+          res.json(payload);
+        },
+      }
+    );
   });
 
   /**

@@ -44,6 +44,7 @@ import {
 } from '../../services/examService';
 
 import { loadPrivateCameraExceptionReason } from '../../utils/proctorEngine';
+import { AiFeedbackAssistant } from '../AiFeedbackAssistant';
 
 interface ExamMarkingWorkspaceProps {
   exams: ExamDoc[];
@@ -669,6 +670,60 @@ export const ExamMarkingWorkspace: React.FC<ExamMarkingWorkspaceProps> = ({
                     />
                   </div>
                 </div>
+
+                <AiFeedbackAssistant
+                  contextKey={`exam_${selectedAttempt.id}`}
+                  studentName={selectedAttempt.studentName}
+                  levelId={selectedExam.levelId}
+                  assignmentTitle={`${selectedExam.title} — Part 8 Essay`}
+                  assessmentType="Exam Essay"
+                  taskInstructions={
+                    essayTopics[selectedAttempt.assignedEssayTopicIndex]
+                      ? `${essayTopics[selectedAttempt.assignedEssayTopicIndex].title}: ${essayTopics[selectedAttempt.assignedEssayTopicIndex].prompt}`
+                      : essayItem.prompt
+                  }
+                  studentText={
+                    typeof selectedAttempt.answers?.[essayItem.id] === 'string'
+                      ? (selectedAttempt.answers[essayItem.id] as string)
+                      : ''
+                  }
+                  scoreSummary={`Parts 1–7: ${liveGraded.autoScore}/${liveGraded.autoMaxScore} · Essay: ${liveGraded.essayScore}/${liveGraded.essayMaxScore} · Total: ${liveGraded.totalScore}/${liveGraded.maxScore} (${liveGraded.scorePct}%)`}
+                  currentScores={{
+                    taskAndContent: essayRubric.taskAndContent,
+                    organisation: essayRubric.organisation,
+                    grammarAndAccuracy: essayRubric.grammarAndAccuracy,
+                    vocabularyAndTone: essayRubric.vocabularyAndTone,
+                  }}
+                  rubricCriteria={[
+                    { key: 'taskAndContent', label: 'Task & Content', maxPoints: 3, step: 0.5 },
+                    { key: 'organisation', label: 'Organisation', maxPoints: 2, step: 0.5 },
+                    { key: 'grammarAndAccuracy', label: 'Grammar & Accuracy', maxPoints: 3, step: 0.5 },
+                    { key: 'vocabularyAndTone', label: 'Vocabulary & Tone', maxPoints: 2, step: 0.5 },
+                  ]}
+                  currentFeedback={essayFeedback}
+                  onChangeFeedback={(next) => setEssayFeedback(next)}
+                  onApplySuggestedScores={(scores) => {
+                    setEssayRubric((prev) => ({
+                      taskAndContent:
+                        typeof scores.taskAndContent === 'number'
+                          ? Math.max(0, Math.min(3, Math.round(scores.taskAndContent * 2) / 2))
+                          : prev.taskAndContent,
+                      organisation:
+                        typeof scores.organisation === 'number'
+                          ? Math.max(0, Math.min(2, Math.round(scores.organisation * 2) / 2))
+                          : prev.organisation,
+                      grammarAndAccuracy:
+                        typeof scores.grammarAndAccuracy === 'number'
+                          ? Math.max(0, Math.min(3, Math.round(scores.grammarAndAccuracy * 2) / 2))
+                          : prev.grammarAndAccuracy,
+                      vocabularyAndTone:
+                        typeof scores.vocabularyAndTone === 'number'
+                          ? Math.max(0, Math.min(2, Math.round(scores.vocabularyAndTone * 2) / 2))
+                          : prev.vocabularyAndTone,
+                    }));
+                  }}
+                  disabled={saving}
+                />
 
                 <div>
                   <label className="block text-xs font-medium text-stone-700 mb-1">
