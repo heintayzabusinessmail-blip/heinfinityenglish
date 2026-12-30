@@ -2347,9 +2347,50 @@ export async function saveGeneralSettings(
   settings: GeneralSettings,
   actor?: { uid: string; email: string; role: string }
 ): Promise<GeneralSettings> {
+  // Strictly pick only valid GeneralSettings keys allowed by firestore.rules isValidSettings()
+  // so any stray/legacy keys loaded from Firestore never cause a hasOnly() rejection.
   const payload: GeneralSettings = {
-    ...settings,
-    allowedPracticeDomains: (settings.allowedPracticeDomains || []).slice(0, 30),
+    schoolName: (settings.schoolName || 'Heinfinity English').trim().slice(0, 140),
+    tagline: (settings.tagline || 'Say it out loud.').trim().slice(0, 240),
+    timezone: (settings.timezone || 'Asia/Yangon').trim().slice(0, 80),
+    currency: (settings.currency || 'MMK').trim().slice(0, 16),
+    allowedPracticeDomains: Array.isArray(settings.allowedPracticeDomains)
+      ? settings.allowedPracticeDomains.map((d) => String(d).trim()).filter(Boolean).slice(0, 30)
+      : [],
+    ...(settings.setupChecklistDismissed !== undefined
+      ? { setupChecklistDismissed: Boolean(settings.setupChecklistDismissed) }
+      : {}),
+    ...(Array.isArray(settings.customFieldDefinitions)
+      ? { customFieldDefinitions: settings.customFieldDefinitions }
+      : {}),
+    ...(settings.internationalPaymentsEnabled !== undefined
+      ? { internationalPaymentsEnabled: Boolean(settings.internationalPaymentsEnabled) }
+      : {}),
+    ...(Array.isArray(settings.internationalCurrencies)
+      ? { internationalCurrencies: settings.internationalCurrencies }
+      : {}),
+    ...(Array.isArray(settings.internationalPaymentMethods)
+      ? { internationalPaymentMethods: settings.internationalPaymentMethods }
+      : {}),
+    ...(settings.developerDemoEnabled !== undefined
+      ? { developerDemoEnabled: Boolean(settings.developerDemoEnabled) }
+      : {}),
+    ...(typeof settings.activityRetentionDays === 'number'
+      ? { activityRetentionDays: settings.activityRetentionDays }
+      : {}),
+    ...(settings.examPortalMode === 'off' ||
+    settings.examPortalMode === 'test_students' ||
+    settings.examPortalMode === 'on'
+      ? { examPortalMode: settings.examPortalMode }
+      : {}),
+    ...(Array.isArray(settings.examPortalTestStudentIds)
+      ? {
+          examPortalTestStudentIds: settings.examPortalTestStudentIds
+            .map((id) => String(id).trim())
+            .filter(Boolean)
+            .slice(0, 100),
+        }
+      : {}),
     updatedAt: new Date().toISOString(),
   };
   try {
@@ -2362,7 +2403,7 @@ export async function saveGeneralSettings(
         'general',
         '',
         `${payload.schoolName} (${payload.timezone})`
-      );
+      ).catch(() => undefined);
     }
     return payload;
   } catch (error) {

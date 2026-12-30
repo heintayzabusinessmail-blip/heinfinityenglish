@@ -8710,6 +8710,7 @@ export const AdminDashboard: React.FC = () => {
             onDemoSaveGeneral={(s) =>
               setDemoData((prev) => ({ ...prev, generalSettings: s }))
             }
+            onGeneralSaved={(s) => setGeneralSettings(s)}
             onDemoSavePublic={(c) =>
               setDemoData((prev) => ({ ...prev, publicSiteConfig: c }))
             }

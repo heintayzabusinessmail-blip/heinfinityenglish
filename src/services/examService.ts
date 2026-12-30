@@ -1265,7 +1265,11 @@ export async function loadStaffExamsHomeData(params: {
     ? (settingsSnap.data() as { examPortalMode?: string }).examPortalMode
     : undefined;
   const examPortalMode: 'off' | 'test_only' | 'on' =
-    rawMode === 'on' || rawMode === 'test_only' ? rawMode : 'off';
+    rawMode === 'on'
+      ? 'on'
+      : rawMode === 'test_students' || rawMode === 'test_only'
+        ? 'test_only'
+        : 'off';
 
   return {
     exams: exSnap.docs.map((d) => ({ ...(d.data() as ExamDoc), id: d.id })),

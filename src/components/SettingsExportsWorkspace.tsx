@@ -75,6 +75,7 @@ interface SettingsExportsWorkspaceProps {
   actor: { uid: string; email: string; role: string };
   isDemoSandbox: boolean;
   onDemoSaveGeneral: (s: GeneralSettings) => void;
+  onGeneralSaved?: (s: GeneralSettings) => void;
   onDemoSavePublic: (c: PublicSiteConfig) => void;
   onDemoSaveTemplate: (t: MessageTemplate) => void;
   onDemoDeleteTemplate: (id: string) => void;
@@ -114,6 +115,7 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
   actor,
   isDemoSandbox,
   onDemoSaveGeneral,
+  onGeneralSaved,
   onDemoSavePublic,
   onDemoSaveTemplate,
   onDemoDeleteTemplate,
@@ -228,6 +230,7 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
       : []
   );
   const [examStudentSearch, setExamStudentSearch] = useState('');
+  const [settingsSaveError, setSettingsSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     setExamPortalMode(generalSettings.examPortalMode || 'off');
@@ -362,13 +365,22 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
 
   const persistGeneralSettings = async (next: GeneralSettings, toastMsg: string) => {
     setBusy(true);
+    setSettingsSaveError(null);
     try {
       if (isDemoSandbox) {
         onDemoSaveGeneral(next);
       } else {
-        await saveGeneralSettings(next, actor);
+        const saved = await saveGeneralSettings(next, actor);
+        onGeneralSaved?.(saved);
       }
       onToast(toastMsg);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not save settings. Please try again.';
+      setSettingsSaveError(msg);
+      onToast(msg);
     } finally {
       setBusy(false);
     }
@@ -858,9 +870,15 @@ export const SettingsExportsWorkspace: React.FC<SettingsExportsWorkspaceProps> =
                 className="hq-btn-primary text-xs shrink-0"
               >
                 <Save className="w-4 h-4" />
-                Save Exam Portal setting
+                {busy ? 'Saving...' : 'Save Exam Portal setting'}
               </button>
             </div>
+
+            {settingsSaveError && (
+              <div className="p-3 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-800 dark:text-rose-200">
+                {settingsSaveError}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               {(
