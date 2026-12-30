@@ -31,6 +31,7 @@ import {
   updateExamAssignmentSettings,
   updateExamAssignmentStudents,
 } from '../../services/examService';
+import { isSameLevel, normalizeLevelId } from '../../utils/quizEngine';
 
 interface ExamAssignManagerModalProps {
   mode: 'assign' | 'manage';
@@ -57,9 +58,18 @@ function normalizeLevelTag(raw: string | undefined, levels: Level[]): string {
       l.id.toLowerCase() === trimmed.toLowerCase() ||
       l.code.toLowerCase() === trimmed.toLowerCase()
   );
-  if (match) return match.code.toUpperCase();
-  const ceMatch = trimmed.toUpperCase().match(/(A1|A2|B1\+|B1|B2|C1)/);
-  return ceMatch ? ceMatch[1] : trimmed.toUpperCase();
+  if (match) {
+    return normalizeLevelId(match.code || match.id);
+  }
+  const upper = trimmed.toUpperCase();
+  if (/^(A1|A2|B1\+|B1P|B1|B2|C1|L[1-6]|LEVEL\s*[1-6])$/.test(upper)) {
+    return normalizeLevelId(upper);
+  }
+  const ceMatch = upper.match(/(A1|A2|B1\+|B1P|B1|B2|C1)/);
+  if (ceMatch) return normalizeLevelId(ceMatch[1]);
+  const lvlNumMatch = upper.match(/(?:^|[\s_-])L(?:EVEL)?[\s_-]*([1-6])(?:$|[\s_-])/);
+  if (lvlNumMatch) return normalizeLevelId(`L${lvlNumMatch[1]}`);
+  return upper;
 }
 
 function toDatetimeLocalValue(date: Date): string {
@@ -108,6 +118,7 @@ export const ExamAssignManagerModal: React.FC<ExamAssignManagerModalProps> = ({
   const [selectedClassId, setSelectedClassId] = useState('');
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   const [cameraExcIds, setCameraExcIds] = useState<string[]>([]);
+  const [showAllLevels, setShowAllLevels] = useState(false);
   const [opensAtLocal, setOpensAtLocal] = useState(() => toDatetimeLocalValue(new Date()));
   const [closesAtLocal, setClosesAtLocal] = useState(() =>
     toDatetimeLocalValue(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000))
@@ -143,27 +154,35 @@ export const ExamAssignManagerModal: React.FC<ExamAssignManagerModalProps> = ({
   const matchingClasses = useMemo(() => {
     const examLvl = normalizeLevelTag(exam.levelId, levels);
     return classes.filter((c) => {
-      const clsLvl = normalizeLevelTag(c.levelId, levels);
-      if (examLvl && clsLvl && examLvl !== clsLvl) return false;
       if (!isOwnerOrAdmin && !(c.teacherIds || []).includes(actorUid) && c.teacherUid !== actorUid) {
         return false;
       }
+      if (showAllLevels) return true;
+      const clsLvl = normalizeLevelTag(c.levelId, levels);
+      if (examLvl && clsLvl && !isSameLevel(examLvl, clsLvl) && examLvl !== clsLvl) return false;
       return true;
     });
-  }, [exam.levelId, classes, levels, isOwnerOrAdmin, actorUid]);
+  }, [exam.levelId, classes, levels, isOwnerOrAdmin, actorUid, showAllLevels]);
 
   const eligibleStudents = useMemo(() => {
     const examLvl = normalizeLevelTag(exam.levelId, levels);
     return students.filter((s) => {
       if (s.role !== 'student' || s.status !== 'Active') return false;
-      if (!examLvl) return true;
-      const lvlMatch = (s.activeLevelIds || []).some(
-        (id) => normalizeLevelTag(id, levels) === examLvl
-      );
+      if (showAllLevels || !examLvl) return true;
+      const lvlMatch = (s.activeLevelIds || []).some((id) => {
+        const stuLvl = normalizeLevelTag(id, levels);
+        return stuLvl === examLvl || isSameLevel(stuLvl, examLvl);
+      });
       if (lvlMatch) return true;
-      return matchingClasses.some((c) => getClassStudentIds(c).includes(s.uid));
+      if (matchingClasses.some((c) => getClassStudentIds(c).includes(s.uid))) return true;
+      return enrollments.some(
+        (e) =>
+          e.studentId === s.uid &&
+          e.status === 'Active' &&
+          (normalizeLevelTag(e.levelId, levels) === examLvl || isSameLevel(e.levelId, examLvl))
+      );
     });
-  }, [exam.levelId, students, levels, matchingClasses]);
+  }, [exam.levelId, students, levels, matchingClasses, enrollments, showAllLevels]);
 
   // Under-18 parentProctorAgreed check
   const under18MissingConsent = useMemo(() => {
@@ -333,9 +352,24 @@ export const ExamAssignManagerModal: React.FC<ExamAssignManagerModalProps> = ({
 
             {/* Class Picker */}
             <div className="space-y-1.5">
-              <label className="block text-xs font-medium text-stone-700 dark:text-slate-300">
-                {isMy ? 'အတန်း ရွေးပါ (အဆင့်တူကျောင်းသားများ)' : `Choose a class (Level ${exam.levelId})`}
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-stone-700 dark:text-slate-300">
+                  {isMy
+                    ? 'အတန်း ရွေးပါ (အဆင့်တူကျောင်းသားများ)'
+                    : showAllLevels
+                      ? 'Choose a class (All levels)'
+                      : `Choose a class (Level ${exam.levelId})`}
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-stone-600 dark:text-slate-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showAllLevels}
+                    onChange={(e) => setShowAllLevels(e.target.checked)}
+                    className="accent-rose-800"
+                  />
+                  Show all levels
+                </label>
+              </div>
               <select
                 value={selectedClassId}
                 onChange={(e) => {
@@ -353,13 +387,18 @@ export const ExamAssignManagerModal: React.FC<ExamAssignManagerModalProps> = ({
                   </option>
                 ))}
               </select>
+              {classes.length === 0 && (
+                <p className="text-[11px] text-amber-800 dark:text-amber-200">
+                  No classes could be loaded from Firebase right now (if the daily read limit is full, classes will reappear after it resets at midnight Pacific).
+                </p>
+              )}
             </div>
 
             {/* Students Picker */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-stone-700 dark:text-slate-300">
-                  Same-level students ({selectedStudentIds.length} selected)
+                  {showAllLevels ? 'All active students' : 'Same-level students'} ({selectedStudentIds.length} selected)
                 </span>
                 {eligibleStudents.length > 0 && (
                   <button
@@ -382,7 +421,11 @@ export const ExamAssignManagerModal: React.FC<ExamAssignManagerModalProps> = ({
               <div className="border border-stone-200 dark:border-slate-700 rounded-md max-h-40 overflow-y-auto divide-y divide-stone-100 dark:divide-slate-800">
                 {eligibleStudents.length === 0 ? (
                   <p className="p-3 text-xs text-stone-500">
-                    No active students matched Level {exam.levelId}.
+                    {students.length === 0
+                      ? 'No students could be loaded from Firebase right now.'
+                      : showAllLevels
+                        ? 'No active students found.'
+                        : `No active students matched Level ${exam.levelId}. Tick "Show all levels" above to pick from other levels.`}
                   </p>
                 ) : (
                   eligibleStudents.map((s) => {

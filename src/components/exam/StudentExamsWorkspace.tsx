@@ -23,6 +23,7 @@ import {
   timestampToMs,
 } from '../../services/examService';
 import { detectInAppBrowser, playSoundCheckTone } from '../../utils/proctorEngine';
+import { isFirestoreQuotaError } from '../../firebase/config';
 import { ExamTakingScreen } from './ExamTakingScreen';
 import { ExamResultView } from './ExamResultView';
 
@@ -95,7 +96,13 @@ export const StudentExamsWorkspace: React.FC<StudentExamsWorkspaceProps> = ({
       setAttempts(data.attempts);
       setResults(data.results);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load exams right now.');
+      if (isFirestoreQuotaError(err)) {
+        setError(
+          'Exams are temporarily unavailable because the daily database read limit is full. It resets automatically at midnight Pacific time—please try again later.'
+        );
+      } else {
+        setError(err instanceof Error ? err.message : 'Could not load exams right now.');
+      }
     } finally {
       setLoading(false);
     }
