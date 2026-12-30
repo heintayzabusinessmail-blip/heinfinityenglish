@@ -887,30 +887,70 @@ export async function loadExamContentAndKeyForStaff(examId: string): Promise<{
   items: ExamStudentItem[];
   keyDoc: ExamKeyDoc | null;
 }> {
-  const [chunkSnap, keySnap] = await Promise.all([
-    getDocs(query(collection(db, 'examContent'), where('examId', '==', examId), limit(6))),
-    getDoc(doc(db, 'examKeys', examId)),
+  const loadChunks = async (): Promise<ExamContentChunkDoc[]> => {
+    try {
+      const chunkSnap = await getDocs(
+        query(collection(db, 'examContent'), where('examId', '==', examId), limit(6))
+      );
+      return chunkSnap.docs.map((d) => d.data() as ExamContentChunkDoc);
+    } catch {
+      // Fallback for non-admin teachers (who cannot list without teacherIds filter) or partial drafts:
+      // read deterministic chunk IDs via getDoc, which uses allow get with isAdminOrTeacher(existing()).
+      const firstSnap = await getDoc(doc(db, 'examContent', `${examId}_chunk_0`)).catch(() => null);
+      if (!firstSnap || !firstSnap.exists()) return [];
+      const first = firstSnap.data() as ExamContentChunkDoc;
+      const total = clampInt(first.chunkCount || 1, 1, 6);
+      const rest = await Promise.all(
+        Array.from({ length: total - 1 }, (_, i) =>
+          getDoc(doc(db, 'examContent', `${examId}_chunk_${i + 1}`)).catch(() => null)
+        )
+      );
+      return [
+        first,
+        ...rest
+          .filter((s): s is NonNullable<typeof s> => Boolean(s && s.exists()))
+          .map((s) => s.data() as ExamContentChunkDoc),
+      ];
+    }
+  };
+
+  // Note: firestore.rules enforces `resource != null` on `examKeys` get, so a missing key doc
+  // (e.g. a partial draft where Step 3 did not finish yet) returns permission-denied on getDoc.
+  // Treat a missing/unreadable key doc as null here so the staff member can still open and save the draft.
+  const [chunksRaw, keySnap] = await Promise.all([
+    loadChunks(),
+    getDoc(doc(db, 'examKeys', examId)).catch(() => null),
   ]);
-  recordSessionReadUnits(Math.max(2, chunkSnap.size * 3 + 2), 'staffExams:loadContentKey');
-  const chunks = chunkSnap.docs
-    .map((d) => d.data() as ExamContentChunkDoc)
-    .sort((a, b) => a.chunkIndex - b.chunkIndex);
+  recordSessionReadUnits(Math.max(2, chunksRaw.length * 3 + 2), 'staffExams:loadContentKey');
+  const chunks = chunksRaw.sort((a, b) => a.chunkIndex - b.chunkIndex);
   const items = chunks.flatMap((c) => c.items || []).sort((a, b) => a.orderIndex - b.orderIndex);
   return {
     chunks,
     items,
-    keyDoc: keySnap.exists() ? (keySnap.data() as ExamKeyDoc) : null,
+    keyDoc: keySnap && keySnap.exists() ? (keySnap.data() as ExamKeyDoc) : null,
   };
 }
 
 export async function loadProctorPhotosForAttempt(attemptId: string): Promise<ExamProctorPhotoDoc[]> {
-  const snap = await getDocs(
-    query(collection(db, 'examProctorPhotos'), where('attemptId', '==', attemptId), limit(12))
-  );
-  recordSessionReadUnits(Math.max(1, snap.size * 4), 'examProctorPhotos:staffView');
-  return snap.docs
-    .map((d) => d.data() as ExamProctorPhotoDoc)
-    .sort((a, b) => a.photoIndex - b.photoIndex);
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'examProctorPhotos'), where('attemptId', '==', attemptId), limit(12))
+    );
+    recordSessionReadUnits(Math.max(1, snap.size * 4), 'examProctorPhotos:staffView');
+    return snap.docs
+      .map((d) => d.data() as ExamProctorPhotoDoc)
+      .sort((a, b) => a.photoIndex - b.photoIndex);
+  } catch {
+    // Fallback for non-admin teachers via deterministic photo IDs `${attemptId}_${idx}`
+    const photos: ExamProctorPhotoDoc[] = [];
+    for (let idx = 0; idx < 12; idx += 1) {
+      const snap = await getDoc(doc(db, 'examProctorPhotos', `${attemptId}_${idx}`)).catch(() => null);
+      if (!snap || !snap.exists()) break;
+      photos.push(snap.data() as ExamProctorPhotoDoc);
+    }
+    recordSessionReadUnits(Math.max(1, photos.length * 4), 'examProctorPhotos:staffViewFallback');
+    return photos.sort((a, b) => a.photoIndex - b.photoIndex);
+  }
 }
 
 // Teacher Monitor disjoint-field actions
@@ -1319,8 +1359,13 @@ export async function loadExamForStudioEditor(params: {
   packedChunks: Array<Omit<ExamContentChunkDoc, 'updatedAt'>>;
   hasAttempts: boolean;
 }> {
+  if (typeof auth.authStateReady === 'function') {
+    await auth.authStateReady();
+  }
   const [examSnap, contentAndKey, hasAttempts] = await Promise.all([
-    getDoc(doc(db, 'exams', params.examId)),
+    getDoc(doc(db, 'exams', params.examId)).catch((err) => {
+      throw tagExamQueryError('exams:get', err);
+    }),
     loadExamContentAndKeyForStaff(params.examId),
     checkExamHasAttempts(params),
   ]);
@@ -1364,7 +1409,9 @@ export async function createExamDraftInFirestore(draft: ExamStudioDraft): Promis
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
-  await setDoc(examRef, examPayload);
+  await setDoc(examRef, examPayload).catch((err) => {
+    throw tagExamQueryError('exams:create', err);
+  });
   recordSessionWriteUnits(estimatePayloadWriteUnits(examPayload), 'exams:studioCreate');
 
   // Step 2 & 3: Create chunks and key doc
@@ -1566,6 +1613,8 @@ export async function setExamStatusInFirestore(
   await updateDoc(doc(db, 'exams', examId), {
     status,
     updatedAt: serverTimestamp(),
+  }).catch((err) => {
+    throw tagExamQueryError(`exams:setStatus(${status})`, err);
   });
   recordSessionWriteUnits(2, `exams:setStatus_${status}`);
 }
