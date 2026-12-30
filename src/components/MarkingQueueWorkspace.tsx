@@ -167,6 +167,8 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
   // Mobile detail view toggle
   const [mobileShowDetail, setMobileShowDetail] = useState<boolean>(Boolean(initialItemId));
   const [selectedId, setSelectedId] = useState<string | null>(initialItemId || null);
+  // Keeps the currently edited item on screen when auto-save moves its status between To mark <-> Draft
+  const [pinnedEditingId, setPinnedEditingId] = useState<string | null>(null);
   const [collapsedStudents, setCollapsedStudents] = useState<Record<string, boolean>>({});
 
   // Device-local drafts (never visible to students)
@@ -289,7 +291,12 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = visibleBaseItems.filter((item) => {
-      if (item.displayStatus !== activeTab) return false;
+      const isPinnedActiveItem =
+        pinnedEditingId !== null &&
+        item.id === pinnedEditingId &&
+        ((activeTab === 'to_mark' && item.displayStatus === 'draft') ||
+          (activeTab === 'draft' && item.displayStatus === 'to_mark'));
+      if (item.displayStatus !== activeTab && !isPinnedActiveItem) return false;
       if (classFilter !== 'ALL' && item.classId !== classFilter && item.className !== classFilter) {
         return false;
       }
@@ -322,7 +329,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
       }
       return a.submittedAtMs - b.submittedAtMs;
     });
-  }, [visibleBaseItems, activeTab, classFilter, studentFilter, skillFilter, searchQuery]);
+  }, [visibleBaseItems, activeTab, pinnedEditingId, classFilter, studentFilter, skillFilter, searchQuery]);
 
   // Group filtered items by student (ordered by oldest waiting item in each group)
   const studentGroups = useMemo(() => {
@@ -506,10 +513,14 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
         savedByName: actorName,
       };
       if (hasNonEmptyDraft(draftPayload)) {
+        setPinnedEditingId(activeItem.id);
+        setSelectedId(activeItem.id);
         const nextMap = saveMarkingDraft(activeItem.id, draftPayload, actorUid);
         setDraftsMap(nextMap);
         setDraftSavedAtIso(nowIso);
       } else {
+        setPinnedEditingId(activeItem.id);
+        setSelectedId(activeItem.id);
         const nextMap = clearMarkingDraft(activeItem.id, actorUid);
         setDraftsMap(nextMap);
         setDraftSavedAtIso(null);
@@ -524,6 +535,9 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
   }, [activeItem, cleanNumericScores, feedbackText, actorUid, actorName]);
 
   const handleSelectItem = (item: UnifiedMarkingItem) => {
+    if (item.id !== pinnedEditingId) {
+      setPinnedEditingId(null);
+    }
     setSelectedId(item.id);
     setMobileShowDetail(true);
     setConfirmNoFeedback(false);
@@ -553,6 +567,8 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
       setStatusToast('Select at least one score or write a note to save a draft.');
       return;
     }
+    setPinnedEditingId(activeItem.id);
+    setSelectedId(activeItem.id);
     const nextMap = saveMarkingDraft(activeItem.id, draftPayload, actorUid);
     setDraftsMap(nextMap);
     setDraftSavedAtIso(nowIso);
@@ -609,6 +625,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
         setDraftsMap(nextDrafts);
         userTouchedRef.current = false;
         hydratedItemIdRef.current = null;
+        setPinnedEditingId(null);
         setStatusToast(`Returned to ${activeItem.studentName}`);
         setSelectedId(nextCandidateId);
         if (!nextCandidateId) {
@@ -723,6 +740,7 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                 aria-selected={selected}
                 onClick={() => {
                   setActiveTab(tab.id);
+                  setPinnedEditingId(null);
                   setSelectedId(null);
                   setMobileShowDetail(false);
                   setConfirmNoFeedback(false);
@@ -1322,6 +1340,8 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                                   onClick={() => {
                                     if (isReadOnly) return;
                                     userTouchedRef.current = true;
+                                    setPinnedEditingId(activeItem.id);
+                                    setSelectedId(activeItem.id);
                                     setRubricScores((prev) => ({ ...prev, [criterion.key]: pt }));
                                   }}
                                   className={`min-w-[36px] min-h-[36px] rounded-lg text-xs font-semibold border transition-colors tabular-nums ${
@@ -1370,6 +1390,8 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                             type="button"
                             onClick={() => {
                               userTouchedRef.current = true;
+                              setPinnedEditingId(activeItem.id);
+                              setSelectedId(activeItem.id);
                               setFeedbackText((prev) =>
                                 prev.trim() ? `${prev.trim()} ${cb.text}` : cb.text
                               );
@@ -1461,6 +1483,8 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                         currentFeedback={feedbackText}
                         onChangeFeedback={(next) => {
                           userTouchedRef.current = true;
+                          setPinnedEditingId(activeItem.id);
+                          setSelectedId(activeItem.id);
                           setFeedbackText(next);
                           if (confirmNoFeedback && next.trim()) {
                             setConfirmNoFeedback(false);
@@ -1468,6 +1492,8 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                         }}
                         onApplySuggestedScores={(scores) => {
                           userTouchedRef.current = true;
+                          setPinnedEditingId(activeItem.id);
+                          setSelectedId(activeItem.id);
                           setRubricScores((prev) => {
                             const updated = { ...prev };
                             activeCriteria.forEach((c) => {
@@ -1494,6 +1520,8 @@ export const MarkingQueueWorkspace: React.FC<MarkingQueueWorkspaceProps> = ({
                       value={feedbackText}
                       onChange={(e) => {
                         userTouchedRef.current = true;
+                        setPinnedEditingId(activeItem.id);
+                        setSelectedId(activeItem.id);
                         setFeedbackText(e.target.value);
                         if (confirmNoFeedback && e.target.value.trim()) {
                           setConfirmNoFeedback(false);
